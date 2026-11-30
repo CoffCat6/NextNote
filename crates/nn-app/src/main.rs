@@ -408,6 +408,7 @@ fn editor_prefs(settings: &Settings) -> EditorPrefs {
         line_height: settings.line_height,
         tab_width: settings.tab_width,
         insert_spaces: settings.insert_spaces,
+        word_wrap: settings.word_wrap,
     }
 }
 

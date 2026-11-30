@@ -135,6 +135,9 @@ impl RenderOnce for SearchBar {
 
         div()
             .id("search-bar")
+            // 与通用的 TextInput 上下文分开：Enter 只在查找栏里表示“下一个匹配”，
+            // 快速打开等其它输入框可以各自绑定 Enter。
+            .key_context("SearchBar")
             .absolute()
             .top(px(6.))
             .right(px(12.))

@@ -1,22 +1,26 @@
-//! 编辑区渲染：虚拟化多行绘制（仅 shape 可见行）。
+//! 编辑区渲染：虚拟化多视觉行绘制。
 //!
-//! 行高恒定（M0 无软换行）：第 `n` 行的 y = `n * line_height - scroll_y`，
-//! 可见范围直接由滚动位置算出，无需行高表。
+//! 软换行关闭时每个逻辑行恰好一个视觉行；开启后行高不再恒定，由
+//! `WrapLayout` 维护「每逻辑行几个视觉行 + 前缀和」，可见范围按视觉行
+//! 计算，绘制仍以逻辑行为单位（`WrappedLine::paint` 一次画完该行的所有
+//! 视觉行），选区 / 搜索 / 光标 / IME 下划线按视觉行切片。
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     App, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, Pixels, ShapedLine, Style, TextRun, Window, fill, point,
-    prelude::*, px, relative, rgb, rgba,
+    InspectorElementId, LayoutId, Pixels, ShapedLine, Style, TextAlign, TextRun, Window, fill,
+    point, prelude::*, px, relative, rgb, rgba,
 };
 
 use super::{CodeEditor, LineLayout};
 
 pub(crate) struct PreparedLine {
-    pub(crate) line: usize,
-    pub(crate) shaped: ShapedLine,
+    pub(crate) layout: Rc<LineLayout>,
     pub(crate) number: ShapedLine,
+    /// gutter 折叠标记（v 已折叠 / > 可折叠）。
+    pub(crate) marker: Option<ShapedLine>,
 }
 
 pub(crate) struct PrepaintState {
@@ -56,7 +60,7 @@ impl Element for EditorElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        // 撑满父容器（flex_1），高度即视口高度；内容按 scroll_y 虚拟化绘制
+        // 撑满父容器（flex_1），高度即视口高度；内容按 scroll 虚拟化绘制
         style.size.height = relative(1.).into();
         (window.request_layout(style, [], cx), ())
     }
@@ -70,27 +74,18 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let (line_count, line_height, font_size, scroll_y, mono_font, theme) = {
+        let (line_count, line_height, font_size, mono_font, theme, wrap_enabled, show_line_numbers) = {
             let e = self.editor.read(cx);
             (
                 e.doc.line_count(),
                 e.line_height,
                 e.font_size,
-                e.scroll.offset(),
                 e.mono_font.clone(),
                 e.theme,
+                e.prefs.word_wrap,
+                e.show_line_numbers,
             )
         };
-
-        // 视口高度钳制滚动（窗口缩小时 scroll_y 可能越界）
-        let view_h = f32::from(bounds.size.height).max(line_height);
-        let max_scroll = (line_count as f32 * line_height - view_h).max(0.0);
-        let scroll_y = scroll_y.min(max_scroll);
-
-        let first =
-            ((scroll_y / line_height).floor().max(0.0) as usize).min(line_count.saturating_sub(1));
-        let visible_rows = (view_h / line_height).ceil() as usize + 1;
-        let last = (first + visible_rows).min(line_count - 1);
 
         // gutter 宽度：按行号位数用等宽 "0" 的实测宽度
         let digits = format!("{}", line_count.max(1)).len();
@@ -107,44 +102,107 @@ impl Element for EditorElement {
         let zero = window
             .text_system()
             .shape_line("0".into(), font_px, &muted_run, None);
-        let show_line_numbers = self.editor.read(cx).show_line_numbers;
         let gutter_w = if show_line_numbers {
-            zero.width * (digits.max(2) as f32) + px(28.)
+            // 左侧留出折叠标记（约 14px），随后才是行号
+            zero.width * (digits.max(2) as f32) + px(32.)
         } else {
-            px(8.)
+            // 行号关闭时仍留出折叠标记的位置
+            px(18.)
         };
 
-        let mut lines = Vec::with_capacity(last - first + 1);
-        let mut layouts: Vec<LineLayout> = Vec::with_capacity(last - first + 1);
         let text_x = bounds.origin.x + gutter_w;
-        let top = bounds.origin.y;
+        let text_width = (f32::from(bounds.size.width - gutter_w)).max(1.0);
+        let view_h = f32::from(bounds.size.height).max(line_height);
 
-        self.editor.update(cx, |editor, _| {
-            // 渲染层回写滚动上限与钳制后的位置：滚动条据此计算滑块
-            editor.scroll.set_max(max_scroll);
-            editor.scroll.set_offset(scroll_y);
-            editor.element_bounds.set(Some(bounds));
-            editor.gutter_width.set(f32::from(gutter_w));
-        });
+        // 软换行布局：宽度 / 文档修订 / 开关变化时重新测量（测量用常规字形，
+        // 实际绘制用高亮字形；等宽字体下换行点一致，偏差由 fix_row_count 兜底）。
+        let text_system = window.text_system().clone();
+        let (total_rows, scroll_y, wrap_width) = {
+            let mut total_rows = 0;
+            let mut scroll = 0.0;
+            let mut wrap_width = text_width;
+            self.editor.update(cx, |editor, _| {
+                editor.ensure_wrap_layout(wrap_enabled, text_width, &text_system);
+                wrap_width = if wrap_enabled {
+                    editor.wrap.width().max(1.0)
+                } else {
+                    text_width
+                };
+                // 会话恢复时先记下了逻辑行；布局就绪后再换算成视觉行偏移
+                if let Some(line) = editor.pending_scroll_line.take() {
+                    let row = editor.wrap.line_start_row(line);
+                    editor.scroll.set_offset(row as f32 * editor.line_height);
+                }
+                total_rows = editor.wrap.total_rows(editor.doc.line_count());
+                let max_scroll = (total_rows as f32 * editor.line_height - view_h).max(0.0);
+                let clamped = editor.scroll.offset().min(max_scroll);
+                editor.scroll.set_max(max_scroll);
+                editor.scroll.set_offset(clamped);
+                scroll = clamped;
+            });
+            (total_rows, scroll, wrap_width)
+        };
 
-        for line in first..=last {
-            let y = top + px(line as f32 * line_height - scroll_y);
+        let first_row =
+            ((scroll_y / line_height).floor().max(0.0) as u64).min(total_rows.saturating_sub(1));
+        let visible_rows = ((view_h / line_height).ceil() as u64 + 1).max(1);
+        let (first_line, _) = self.editor.read(cx).wrap.row_to_line(first_row, line_count);
+        let (last_line, _) = self
+            .editor
+            .read(cx)
+            .wrap
+            .row_to_line(first_row + visible_rows, line_count);
+
+        let mut lines = Vec::with_capacity(last_line - first_line + 1);
+        let mut layouts: Vec<Rc<LineLayout>> = Vec::with_capacity(last_line - first_line + 1);
+
+        for line in first_line..=last_line {
+            // 被折叠的正文行不绘制（起始行仍可见）
+            if self.editor.read(cx).wrap.is_hidden(line) {
+                continue;
+            }
             // 高亮 + 文本（一次 update 内完成，避免重复借用）
-            let (content, runs) = self.editor.update(cx, |editor, _| {
-                let content = editor
-                    .doc
-                    .text_slice(editor.doc.line_start(line)..editor.doc.line_end(line));
+            let (content, runs, start, end) = self.editor.update(cx, |editor, _| {
+                let start = editor.doc.line_start(line);
+                let end = editor.doc.line_end(line);
+                let content = editor.doc.text_slice(start..end);
                 let spans = editor.hl.highlight(line, |l| {
                     editor
                         .doc
                         .text_slice(editor.doc.line_start(l)..editor.doc.line_end(l))
                 });
                 let runs = spans_to_runs(&spans, &mono, theme.fg);
-                (content, runs)
+                (content, runs, start, end)
             });
-            let shaped = window
-                .text_system()
-                .shape_line(content.into(), font_px, &runs, None);
+
+            let shaped_wrap_width = wrap_enabled.then_some(px(wrap_width));
+            let wrapped = text_system
+                .shape_text(content.into(), font_px, &runs, shaped_wrap_width, None)
+                .ok()
+                .and_then(|wrapped| wrapped.first().cloned());
+            let Some(wrapped) = wrapped else {
+                continue;
+            };
+
+            let rows = wrapped.wrap_boundaries().len() + 1;
+            let top = {
+                let mut top = px(0.);
+                self.editor.update(cx, |editor, _| {
+                    // 实际字形与测量字形略有差异时修正行高表（少见）
+                    editor.wrap.fix_row_count(line, rows as u32);
+                    let start_row = editor.wrap.line_start_row(line);
+                    top = bounds.origin.y + px(start_row as f32 * line_height - scroll_y);
+                });
+                top
+            };
+
+            let layout = Rc::new(LineLayout::new(
+                line,
+                start,
+                end,
+                point(text_x, top),
+                wrapped,
+            ));
             let number_text = format!("{:>width$}", line + 1, width = digits.max(2));
             let mut number_run = muted_run.clone();
             number_run[0].len = number_text.len();
@@ -152,20 +210,33 @@ impl Element for EditorElement {
                 window
                     .text_system()
                     .shape_line(number_text.into(), font_px, &number_run, None);
-            layouts.push(LineLayout {
-                line,
-                origin: point(text_x, y),
-                shaped: shaped.clone(),
+            let fold = {
+                let e = self.editor.read(cx);
+                e.folds
+                    .start_at(line)
+                    .map(|range| (range.end, e.folds.is_folded(line)))
+            };
+            let marker = fold.map(|(_, folded)| {
+                let glyph = if folded { "v" } else { ">" };
+                let mut marker_run = muted_run.clone();
+                marker_run[0].len = glyph.len();
+                marker_run[0].color = rgb(if folded { theme.blue } else { theme.muted }).into();
+                window
+                    .text_system()
+                    .shape_line(glyph.into(), font_px, &marker_run, None)
             });
             lines.push(PreparedLine {
-                line,
-                shaped,
+                layout: layout.clone(),
                 number,
+                marker,
             });
+            layouts.push(layout);
         }
 
         self.editor.update(cx, |editor, _| {
-            *editor.layout.borrow_mut() = Some(std::rc::Rc::new(layouts));
+            editor.element_bounds.set(Some(bounds));
+            editor.gutter_width.set(f32::from(gutter_w));
+            *editor.layout.borrow_mut() = Some(Rc::new(layouts));
         });
 
         PrepaintState { lines }
@@ -188,19 +259,16 @@ impl Element for EditorElement {
             cx,
         );
 
-        let show_line_numbers = self.editor.read(cx).show_line_numbers;
         let search = self.editor.read(cx).search.clone();
-        let (focused, theme, line_height, scroll_y, gutter_w, head, head_line, sel, marked) = {
+        let (focused, theme, line_height, show_line_numbers, head, sel, marked) = {
             let e = self.editor.read(cx);
             let head = e.sel.head.min(e.doc.len_bytes());
             (
                 e.focus_handle.is_focused(window),
                 e.theme,
                 e.line_height,
-                e.scroll.offset(),
-                px(e.gutter_width.get()),
+                e.show_line_numbers,
                 head,
-                e.doc.line_of(head),
                 e.sel.range(),
                 e.marked_range.clone(),
             )
@@ -208,159 +276,187 @@ impl Element for EditorElement {
 
         window.paint_quad(fill(bounds, rgb(theme.body_bg)));
 
-        // 选区跨行时，行首/行尾到换行符的部分也要高亮（宽度 = 1 个字符位）
         for line in &prepaint.lines {
-            let idx = line.line;
-            let y = bounds.origin.y + px(idx as f32 * line_height - scroll_y);
-            if y + px(line_height) < bounds.origin.y || y > bounds.origin.y + bounds.size.height {
+            let layout = &line.layout;
+            let top = layout.origin.y;
+            let text_x = layout.origin.x;
+            let rows = layout.row_count();
+            let line_height_px = px(line_height);
+            let total_height = px(rows as f32 * line_height);
+            if top + total_height < bounds.origin.y || top > bounds.origin.y + bounds.size.height {
                 continue;
             }
-            let (ls, le) = {
-                let e = self.editor.read(cx);
-                (e.doc.line_start(idx), e.doc.line_end(idx))
-            };
-            let text_x = bounds.origin.x + gutter_w;
 
-            // 当前行高亮
-            if focused && idx == head_line {
+            // 当前行高亮（整行所有视觉行）
+            if focused && layout.line == self.editor.read(cx).doc.line_of(head) {
                 let mut current: Hsla = rgba(theme.selection).into();
                 current.a *= 0.3;
                 window.paint_quad(fill(
                     Bounds::new(
-                        point(bounds.origin.x, y),
-                        gpui::size(bounds.size.width, px(line_height)),
+                        point(bounds.origin.x, top),
+                        gpui::size(bounds.size.width, total_height),
                     ),
                     current,
                 ));
             }
 
-            // 行号
+            // 行号只画在逻辑行第一个视觉行
             if show_line_numbers {
                 line.number
                     .paint(
-                        point(bounds.origin.x + px(12.), y),
-                        px(line_height),
+                        point(bounds.origin.x + px(16.), top),
+                        line_height_px,
+                        window,
+                        cx,
+                    )
+                    .ok();
+            }
+            // 折叠标记画在 gutter 最左侧（行号之前）
+            if let Some(marker) = &line.marker {
+                marker
+                    .paint(
+                        point(bounds.origin.x + px(2.), top),
+                        line_height_px,
                         window,
                         cx,
                     )
                     .ok();
             }
 
-            // 查找匹配高亮：全部匹配淡色，当前匹配亮色
+            // 查找匹配：全部匹配淡色，当前匹配亮色；跨视觉行时按行切片
             if search.open {
                 for (index, m) in search.matches.iter().enumerate() {
-                    if m.end <= ls || m.start >= le {
+                    let seg_start = m.start.max(layout.start);
+                    let seg_end = m.end.min(layout.end);
+                    if seg_end <= seg_start {
                         continue;
                     }
-                    let ms = m.start.max(ls);
-                    let me = m.end.min(le);
-                    if me <= ms {
-                        continue;
-                    }
-                    let x0 = line.shaped.x_for_index(ms - ls);
-                    let x1 = line.shaped.x_for_index(me - ls);
-                    let (bg, fg) = if index == search.current {
+                    let (bg, _fg) = if index == search.current {
                         (theme.blue, theme.bg)
                     } else {
                         (theme.muted, theme.fg)
                     };
-                    let mut quad = fill(
-                        Bounds::new(
-                            point(text_x + x0, y + px(line_height * 0.15)),
-                            gpui::size((x1 - x0).max(px(2.)), px(line_height * 0.7)),
-                        ),
-                        rgb(bg),
-                    );
-                    quad.corner_radii = px(2.).into();
-                    window.paint_quad(quad);
-                    let _ = fg;
-                }
-            }
-
-            // 选区
-            if sel.end > sel.start {
-                let is = sel.start.max(ls).min(le);
-                let ie = sel.end.min(le).max(is);
-                if ie > is {
-                    let x0 = line.shaped.x_for_index(is - ls);
-                    let x1 = line.shaped.x_for_index(ie - ls);
-                    let mut w = x1 - x0;
-                    // 选区延伸到行尾之外（跨行）：把换行符位置也算进去
-                    if sel.end > le && idx + 1 < usize::MAX {
-                        w += px(line_height * 0.5);
+                    for (row, range) in layout.rows.iter().enumerate() {
+                        let a = seg_start.max(layout.start + range.start);
+                        let b = seg_end.min(layout.start + range.end);
+                        if b <= a {
+                            continue;
+                        }
+                        let x0 = layout.x_for_offset(a - layout.start, row, line_height);
+                        let x1 = layout.x_for_offset(b - layout.start, row, line_height);
+                        let y = top + px(row as f32 * line_height);
+                        let mut quad = fill(
+                            Bounds::new(
+                                point(text_x + x0, y + px(line_height * 0.15)),
+                                gpui::size((x1 - x0).max(px(2.)), px(line_height * 0.7)),
+                            ),
+                            rgb(bg),
+                        );
+                        quad.corner_radii = px(2.).into();
+                        window.paint_quad(quad);
                     }
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(text_x + x0, y),
-                            gpui::size(w.max(px(1.)), px(line_height)),
-                        ),
-                        rgba(theme.selection),
-                    ));
                 }
             }
 
-            // 行文本
-            line.shaped
-                .paint(point(text_x, y), px(line_height), window, cx)
+            // 选区：按视觉行切片；跨行选区在行尾额外补半格宽
+            if sel.end > sel.start {
+                let is = sel.start.max(layout.start);
+                let ie = sel.end.min(layout.end);
+                if ie > is {
+                    for (row, range) in layout.rows.iter().enumerate() {
+                        let a = is.max(layout.start + range.start);
+                        let b = ie.min(layout.start + range.end);
+                        if b <= a {
+                            continue;
+                        }
+                        let x0 = layout.x_for_offset(a - layout.start, row, line_height);
+                        let x1 = layout.x_for_offset(b - layout.start, row, line_height);
+                        let mut w = x1 - x0;
+                        // 选区延伸到行尾之外（跨逻辑行）：把换行符位置也算进去
+                        let last_row = row + 1 == layout.row_count();
+                        if last_row && sel.end > layout.end {
+                            w += px(line_height * 0.5);
+                        }
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(text_x + x0, top + px(row as f32 * line_height)),
+                                gpui::size(w.max(px(1.)), line_height_px),
+                            ),
+                            rgba(theme.selection),
+                        ));
+                    }
+                }
+            }
+
+            // 行文本（WrappedLine 一次画完该逻辑行的所有视觉行）
+            layout
+                .wrapped
+                .paint(
+                    layout.origin,
+                    line_height_px,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
                 .ok();
 
             // 光标
-            if focused && sel.is_empty() && idx == head_line {
-                let cursor_x = line.shaped.x_for_index(head - ls);
+            if focused && sel.is_empty() && layout.line == self.editor.read(cx).doc.line_of(head) {
+                let local = head - layout.start;
+                let row = layout.row_for_offset(local);
+                let cursor_x = layout.x_for_offset(local, row, line_height);
                 window.paint_quad(fill(
                     Bounds::new(
-                        point(text_x + cursor_x, y),
-                        gpui::size(px(2.), px(line_height)),
+                        point(text_x + cursor_x, top + px(row as f32 * line_height)),
+                        gpui::size(px(2.), line_height_px),
                     ),
                     rgb(theme.blue),
                 ));
             }
 
-            // IME 组词下划线
+            // IME 组词下划线（按视觉行切片）
             if let Some(marked) = &marked {
-                paint_marked(
-                    window,
-                    marked,
-                    ls,
-                    le,
-                    &line.shaped,
-                    text_x,
-                    y,
-                    line_height,
-                    theme.blue,
-                );
+                paint_marked(window, marked, layout, text_x, top, line_height, theme.blue);
             }
         }
     }
 }
 
-/// 组词范围在行内的部分画下划线。
-#[allow(clippy::too_many_arguments)]
+/// 组词范围在逻辑行上的部分按视觉行画下划线。
 fn paint_marked(
     window: &mut Window,
     marked: &Range<usize>,
-    ls: usize,
-    le: usize,
-    shaped: &ShapedLine,
+    layout: &LineLayout,
     text_x: Pixels,
-    y: Pixels,
+    top: Pixels,
     line_height: f32,
     color: u32,
 ) {
-    let ms = marked.start.max(ls).min(le);
-    let me = marked.end.min(le).max(ms);
-    if me <= ms {
+    let a = marked.start.max(layout.start);
+    let b = marked.end.min(layout.end);
+    if b <= a {
         return;
     }
-    let x0 = shaped.x_for_index(ms - ls);
-    let x1 = shaped.x_for_index(me - ls).max(x0);
-    window.paint_quad(fill(
-        Bounds::new(
-            point(text_x + x0, y + px(line_height - 2.)),
-            gpui::size((x1 - x0).max(px(1.)), px(2.)),
-        ),
-        rgb(color),
-    ));
+    let start = a - layout.start;
+    let end = b - layout.start;
+    for (row, range) in layout.rows.iter().enumerate() {
+        let from = start.max(range.start);
+        let to = end.min(range.end);
+        if to <= from {
+            continue;
+        }
+        let x0 = layout.x_for_offset(from, row, line_height);
+        let x1 = layout.x_for_offset(to, row, line_height).max(x0);
+        let y = top + px(row as f32 * line_height) + px(line_height - 2.);
+        window.paint_quad(fill(
+            Bounds::new(
+                point(text_x + x0, y),
+                gpui::size((x1 - x0).max(px(1.)), px(2.)),
+            ),
+            rgb(color),
+        ));
+    }
 }
 
 /// 样式片段 → gpui TextRun（总长 == 文本字节长）。
@@ -391,7 +487,7 @@ fn spans_to_runs(
         });
     }
     if runs.is_empty() {
-        // 空行 / 纯回退：给一个 0 长占位，避免 shape_line 对空 runs 的断言
+        // 空行 / 纯回退：给一个 0 长占位，避免 shape_text 对空 runs 的断言
         runs.push(TextRun {
             len: 0,
             font: mono.clone(),

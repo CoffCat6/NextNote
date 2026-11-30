@@ -236,17 +236,23 @@ impl EntityInputHandler for CodeEditor {
         let start_line = self.doc.line_of(start);
         let layout = self.layout.borrow().clone()?;
         let entry = layout.iter().find(|e| e.line == start_line)?;
-        let ls = self.doc.line_start(start_line);
-        let x0 = entry.shaped.x_for_index(start - ls);
-        let x1 = if self.doc.line_of(end) == start_line {
-            entry.shaped.x_for_index(end - ls)
+        let ls = entry.start;
+        let local_start = start.saturating_sub(ls);
+        let row = entry.row_for_offset(local_start);
+        let x0 = entry.x_for_offset(local_start, row, self.line_height);
+        let local_end = end.saturating_sub(ls);
+        let end_row = entry.row_for_offset(local_end);
+        let x1 = if self.doc.line_of(end) == start_line && end_row == row {
+            entry.x_for_offset(local_end, row, self.line_height)
         } else {
-            entry.shaped.width
+            // 组词跨视觉行 / 跨逻辑行：候选框贴在本行第一段末尾
+            entry.row_width(row, self.line_height)
         };
+        let y = entry.origin.y + px(row as f32 * self.line_height);
         let height = px(self.line_height);
         Some(Bounds::from_corners(
-            point(entry.origin.x + x0, entry.origin.y),
-            point(entry.origin.x + x1.max(x0), entry.origin.y + height),
+            point(entry.origin.x + x0, y),
+            point(entry.origin.x + x1.max(x0), y + height),
         ))
     }
 
@@ -257,11 +263,16 @@ impl EntityInputHandler for CodeEditor {
         _cx: &mut gpui::Context<Self>,
     ) -> Option<usize> {
         let layout = self.layout.borrow().clone()?;
-        let entry = layout
-            .iter()
-            .find(|e| point.y >= e.origin.y && point.y < e.origin.y + px(self.line_height))?;
-        let idx = entry.shaped.index_for_x(point.x - entry.origin.x)?;
-        let offset = self.doc.line_start(entry.line) + idx;
+        let entry = layout.iter().find(|e| {
+            let height = px(e.row_count() as f32 * self.line_height);
+            point.y >= e.origin.y && point.y < e.origin.y + height
+        })?;
+        let row = ((f32::from(point.y - entry.origin.y) / self.line_height)
+            .floor()
+            .max(0.0) as usize)
+            .min(entry.row_count() - 1);
+        let idx = entry.index_for_point(point.x - entry.origin.x, row, self.line_height);
+        let offset = entry.start + idx.min(entry.end - entry.start);
         Some(self.offset_to_utf16(offset))
     }
 }

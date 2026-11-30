@@ -20,7 +20,9 @@ pub use highlight_bridge::{
 pub use scrollbar::{
     Scrollbar, ScrollbarAxis, ScrollbarState, compute_thumb_metrics, scroll_pos_from_pointer,
 };
-pub use text_input::{TextInput, TextInputChanged, TextInputSubmitted, TextInputTab};
+pub use text_input::{
+    TextInput, TextInputChanged, TextInputMoved, TextInputSubmitted, TextInputTab,
+};
 pub use theme::{
     BODY_FONT_CANDIDATES, DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID, FONT_SIZE_MAX_UI,
     FONT_SIZE_MIN_UI, MONO_FONT_CANDIDATES, THEMES, Theme, ThemeEntry, ThemeMode, UiPrefs,

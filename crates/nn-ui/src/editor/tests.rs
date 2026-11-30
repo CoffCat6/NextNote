@@ -531,3 +531,336 @@ async fn editor_commands_match_shortcut_behavior(cx: &mut TestAppContext) {
         "查找应打开面板"
     );
 }
+
+// ---------------------------------------------------------------------------
+// 软换行：视觉行 ↔ 逻辑行映射、命中测试、滚动
+// ---------------------------------------------------------------------------
+
+fn wrap_prefs() -> super::EditorPrefs {
+    super::EditorPrefs {
+        word_wrap: true,
+        ..Default::default()
+    }
+}
+
+fn enable_wrap(cx: &mut VisualTestContext, editor: &gpui::Entity<CodeEditor>) {
+    editor.update(cx, |editor, cx| editor.set_prefs(wrap_prefs(), cx));
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+}
+
+/// 一条超长逻辑行折成多视觉行；点击第二视觉行，光标仍在该逻辑行更靠后的位置。
+#[gpui::test]
+async fn soft_wrap_maps_visual_rows_to_offsets(cx: &mut TestAppContext) {
+    let text = "0123456789".repeat(30);
+    let (mut cx, editor) = open(cx, &text).await;
+    enable_wrap(&mut cx, &editor);
+    let (bounds, total_rows, line_count) = editor.read_with(&cx, |e, _| {
+        (
+            e.element_bounds.get().expect("首帧边界"),
+            e.wrap.total_rows(e.doc.line_count()),
+            e.doc.line_count(),
+        )
+    });
+    assert_eq!(line_count, 1, "没有换行符 → 一个逻辑行");
+    assert!(total_rows > 1, "长行应折成多个视觉行：{total_rows}");
+
+    let line_height = editor.read_with(&cx, |e, _| e.line_height);
+    let position = point(
+        bounds.origin.x + px(20.),
+        bounds.origin.y + px(1.5 * line_height),
+    );
+    cx.simulate_click(position, Modifiers::default());
+    let (line, col, offset) = editor.read_with(&cx, |e, _| {
+        let (line, col) = e.line_col();
+        (line, col, e.cursor_offset())
+    });
+    assert_eq!(line, 1, "仍在第一个逻辑行");
+    assert!(
+        col > 1,
+        "应落在第二视觉行靠后的列：col={col} offset={offset}"
+    );
+}
+
+/// 逻辑行 → 视觉行前缀：设置首个可见行后，读回仍是同一逻辑行。
+#[gpui::test]
+async fn soft_wrap_scroll_line_roundtrips(cx: &mut TestAppContext) {
+    let long = "long-line-content-".repeat(40);
+    let text = (0..40).map(|_| long.clone()).collect::<Vec<_>>().join("\n");
+    let (mut cx, editor) = open(cx, &text).await;
+    enable_wrap(&mut cx, &editor);
+    let start_of_line_2 = editor.read_with(&cx, |e, _| e.wrap.line_start_row(2));
+    assert!(start_of_line_2 > 2, "前两行已折行：{start_of_line_2}");
+    assert!(editor.read_with(&cx, |e, _| e.wrap.line_start_row(2)) > 2);
+    editor.update(&mut cx, |e, cx| e.set_scroll_line(2, cx));
+    assert_eq!(editor.read_with(&cx, |e, _| e.scroll_line()), 2);
+}
+
+/// 光标在折行后的靠后视觉行时，ensure 会按视觉行滚动，而不是按逻辑行。
+#[gpui::test]
+async fn soft_wrap_cursor_visibility_uses_visual_row(cx: &mut TestAppContext) {
+    let long = "very-long-line-".repeat(30);
+    let text = (0..20).map(|_| long.clone()).collect::<Vec<_>>().join("\n");
+    let (mut cx, editor) = open(cx, &text).await;
+    enable_wrap(&mut cx, &editor);
+    let end = editor.read_with(&cx, |e, _| e.doc.len_bytes());
+    editor.update(&mut cx, |e, cx| {
+        e.set_cursor_for_test(end, cx);
+        e.ensure_cursor_visible();
+    });
+    let scroll = editor.read_with(&cx, |e, _| e.scroll.offset());
+    assert!(scroll > 0.0, "光标在文档末尾时应滚动到下方：{scroll}");
+    // 末尾可见：滚动位置不超过内容高度 - 视口
+    let max = editor.read_with(&cx, |e, _| e.scroll.max());
+    assert!(scroll <= max);
+}
+
+/// 软换行的行内几何：行首偏移归下一行、x 归零、点命中落在对应视觉行。
+#[gpui::test]
+async fn soft_wrap_line_geometry_helpers(cx: &mut TestAppContext) {
+    let text = "hello world hello world";
+    let (mut cx, _editor) = open(cx, "").await;
+    let (layout, wrapped_len) = cx.update(|window, _| {
+        let run = gpui::TextRun {
+            len: text.len(),
+            font: gpui::font("DejaVu Sans Mono"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let wrapped = window
+            .text_system()
+            .shape_text(
+                text.to_string().into(),
+                px(14.),
+                &[run],
+                Some(px(60.)),
+                None,
+            )
+            .unwrap()
+            .first()
+            .cloned()
+            .unwrap();
+        let len = wrapped.len();
+        (
+            super::LineLayout::new(0, 0, len, point(px(0.), px(0.)), wrapped),
+            len,
+        )
+    });
+    assert!(
+        layout.row_count() >= 3,
+        "应折成多行：{}",
+        layout.row_count()
+    );
+    assert_eq!(wrapped_len, text.len());
+    for row in 1..layout.row_count() {
+        let start = layout.rows[row].start;
+        assert_eq!(layout.row_for_offset(start), row, "行首偏移应归下一视觉行");
+        assert_eq!(
+            layout.x_for_offset(start, row, 14.),
+            px(0.),
+            "行首 x 必须归零（不能沿用上一行末尾）"
+        );
+        assert!(
+            f32::from(layout.row_width(row, 14.)) > 0.0,
+            "非空视觉行宽度为正"
+        );
+    }
+    let index = layout.index_for_point(px(10.), 1, 14.);
+    assert!(
+        index >= layout.rows[1].start,
+        "第二行点击应落在第二行的范围：index={index} ranges={:?}",
+        layout.rows
+    );
+}
+
+/// 软换行下 IME 候选框跟随**正确的视觉行**（而不是逻辑行首）。
+#[gpui::test]
+async fn soft_wrap_ime_bounds_follow_visual_row(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let text = "0123456789".repeat(30);
+    let (mut cx, editor) = open(cx, &text).await;
+    enable_wrap(&mut cx, &editor);
+    let (row1_start, line_top, line_height, element_bounds) = editor.read_with(&cx, |e, _| {
+        let layout = e.layout.borrow().clone().expect("首帧布局");
+        let entry = layout.first().expect("第一行").clone();
+        (
+            entry.rows[1].start,
+            entry.origin.y,
+            e.line_height,
+            e.element_bounds.get().expect("边界"),
+        )
+    });
+    let offset = row1_start.max(1);
+    let bounds = cx
+        .update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.bounds_for_range(offset..offset + 1, element_bounds, window, cx)
+            })
+        })
+        .expect("第二视觉行应有候选框位置");
+    let expected_min = f32::from(line_top) + line_height * 0.9;
+    assert!(
+        f32::from(bounds.origin.y) >= expected_min,
+        "候选框应落在第二视觉行：y={} expected >={expected_min}",
+        f32::from(bounds.origin.y)
+    );
+}
+
+/// 软换行布局尚未测量时设置首行：布局就绪后必须按视觉行应用。
+#[gpui::test]
+async fn soft_wrap_pending_scroll_applies_after_measure(cx: &mut TestAppContext) {
+    let long = "pending-scroll-line-".repeat(30);
+    let text = (0..40).map(|_| long.clone()).collect::<Vec<_>>().join("\n");
+    let (mut cx, editor) = open(cx, &text).await;
+    // 同一帧内打开换行并设置首行：wrap 尚未测量 → 必须走 pending 分支
+    editor.update(&mut cx, |e, cx| {
+        e.set_prefs(wrap_prefs(), cx);
+        e.set_scroll_line(10, cx);
+    });
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let (scroll_line, pending) =
+        editor.read_with(&cx, |e, _| (e.scroll_line(), e.pending_scroll_line));
+    assert_eq!(scroll_line, 10, "布局就绪后应按视觉行应用首行");
+    assert!(pending.is_none(), "应用后应清空 pending");
+}
+
+/// 单条编辑只重排受影响的行：第一行变长后行高表更新，第二行保持 1 行。
+#[gpui::test]
+async fn soft_wrap_single_edit_reflows_only_affected_line(cx: &mut TestAppContext) {
+    use nn_engine::commands;
+    let text = format!("{}\nshort second line", "x".repeat(90));
+    let (mut cx, editor) = open(cx, &text).await;
+    enable_wrap(&mut cx, &editor);
+    let before = editor.read_with(&cx, |e, _| e.wrap.rows_in_line(0));
+    editor.update(&mut cx, |e, cx| {
+        let end = e.doc.line_end(0);
+        e.set_cursor_for_test(end, cx);
+        e.edit(cx, |doc, sel, history| {
+            commands::insert_text(
+                doc,
+                sel,
+                history,
+                &"y".repeat(200),
+                std::time::Instant::now(),
+            );
+        });
+    });
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let (first, second) =
+        editor.read_with(&cx, |e, _| (e.wrap.rows_in_line(0), e.wrap.rows_in_line(1)));
+    assert!(
+        first > before,
+        "第一行应变长：before={before} after={first}"
+    );
+    assert_eq!(second, 1, "未受影响的行不应重新测量错位");
+}
+
+/// 首次打开查找面板：焦点必须落到查询框（Enter 走“下一个匹配”，不能编辑文档）。
+#[gpui::test]
+async fn first_open_search_focuses_query_input(cx: &mut TestAppContext) {
+    let text = "alpha beta alpha";
+    let (mut cx, editor) = open(cx, text).await;
+    cx.simulate_keystrokes("secondary-f");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_search_query("alpha", cx);
+        });
+        let _ = window.draw(cx);
+    });
+    let before = editor.read_with(&cx, |e, _| e.selection());
+    cx.simulate_keystrokes("enter");
+    let (after, doc) = editor.read_with(&cx, |e, _| (e.selection(), e.text()));
+    assert_ne!(before, after, "Enter 应跳到下一个匹配");
+    assert_eq!(doc, text, "Enter 不应编辑文档");
+}
+
+// ---------------------------------------------------------------------------
+// 代码折叠
+// ---------------------------------------------------------------------------
+
+/// 折叠隐藏正文、起始行仍可见；展开恢复。
+#[gpui::test]
+async fn folding_hides_body_and_unfold_restores(cx: &mut TestAppContext) {
+    let text = "root:\n  a\n  b\nafter\n";
+    let (mut cx, editor) = open(cx, text).await;
+    let line_count = editor.read_with(&cx, |e, _| e.doc.line_count());
+    assert_eq!(editor.read_with(&cx, |e, _| e.fold_state()), (0, 0));
+
+    cx.simulate_keystrokes("secondary-shift-bracketleft");
+    let dbg = editor.read_with(&cx, |e, _| {
+        (
+            e.fold_state(),
+            e.wrap.is_hidden(1),
+            e.wrap.total_rows(line_count),
+            line_count,
+        )
+    });
+    println!("DBG fold {dbg:?}");
+    assert_eq!(editor.read_with(&cx, |e, _| e.fold_state()), (1, 2));
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.wrap.total_rows(line_count)),
+        3,
+        "只剩起始行、尾行与末尾空行"
+    );
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        text,
+        "折叠不改变文本"
+    );
+
+    cx.simulate_keystrokes("secondary-shift-bracketright");
+    assert_eq!(editor.read_with(&cx, |e, _| e.fold_state()), (0, 0));
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.wrap.total_rows(line_count)),
+        5
+    );
+}
+
+/// 点击 gutter 的折叠标记切换折叠，且不移动光标。
+#[gpui::test]
+async fn clicking_fold_marker_toggles(cx: &mut TestAppContext) {
+    let text = "root:\n  a\n  b\nafter\n";
+    let (mut cx, editor) = open(cx, text).await;
+    let (bounds, line_height) = editor.read_with(&cx, |e, _| {
+        (e.element_bounds.get().expect("首帧边界"), e.line_height)
+    });
+    let position = point(
+        bounds.origin.x + px(5.),
+        bounds.origin.y + px(line_height * 0.5),
+    );
+    cx.simulate_click(position, Modifiers::default());
+    assert_eq!(editor.read_with(&cx, |e, _| e.fold_state()), (1, 2));
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.cursor_offset()),
+        0,
+        "点折叠标记不应移动光标"
+    );
+    cx.simulate_click(position, Modifiers::default());
+    assert_eq!(editor.read_with(&cx, |e, _| e.fold_state()), (0, 0));
+}
+
+/// 光标移动进折叠区时自动展开，避免光标不可见。
+#[gpui::test]
+async fn moving_cursor_into_fold_unfolds(cx: &mut TestAppContext) {
+    let text = "root:\n  a\n  b\nafter\n";
+    let (mut cx, editor) = open(cx, text).await;
+    cx.simulate_keystrokes("secondary-shift-bracketleft");
+    assert_eq!(editor.read_with(&cx, |e, _| e.fold_state()), (1, 2));
+    let hidden_offset = editor.read_with(&cx, |e, _| e.doc.line_start(1));
+    editor.update(&mut cx, |editor, cx| {
+        editor.set_cursor_for_test(hidden_offset, cx);
+        editor.after_move(cx);
+    });
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.fold_state()),
+        (0, 0),
+        "光标进入折叠区应自动展开"
+    );
+}

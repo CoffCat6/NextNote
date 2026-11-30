@@ -13,11 +13,15 @@
 //! 路径（见 `tests` 模块），可在 headless CI 跑。
 
 mod element;
+mod fold;
 mod highlight;
 mod ime;
 mod search;
 mod search_bar;
+mod wrap;
+pub(crate) use fold::FoldState;
 pub use search::SearchState;
+pub(crate) use wrap::WrapLayout;
 #[cfg(test)]
 mod tests;
 
@@ -29,7 +33,8 @@ use std::time::Instant;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta,
-    ScrollWheelEvent, ShapedLine, Window, actions, div, prelude::*, px, rgb,
+    ScrollWheelEvent, TextRun, Window, WindowTextSystem, WrappedLine, actions, div, prelude::*, px,
+    rgb,
 };
 use nn_core::{EncodingId, Language, LineEnding, TextDocument};
 use nn_engine::commands::SmartPairs;
@@ -81,6 +86,10 @@ actions!(
         ToggleFindCase,
         ToggleFindRegex,
         ToggleFindWholeWord,
+        FoldAtCursor,
+        UnfoldAtCursor,
+        FoldAll,
+        UnfoldAll,
     ]
 );
 
@@ -103,6 +112,8 @@ pub struct EditorPrefs {
     pub tab_width: usize,
     /// Tab 键插入空格（false = 插入制表符）。
     pub insert_spaces: bool,
+    /// 自动换行（软换行）。
+    pub word_wrap: bool,
 }
 
 impl Default for EditorPrefs {
@@ -113,16 +124,110 @@ impl Default for EditorPrefs {
             line_height: 21.0,
             tab_width: 4,
             insert_spaces: true,
+            word_wrap: false,
         }
     }
 }
 
-/// 每帧可见行的布局（IME 候选框定位 / 鼠标命中测试）。
+/// 每帧可见逻辑行的布局（软换行后可能占多个视觉行）。
 pub(crate) struct LineLayout {
     pub line: usize,
-    /// 行内容左上角的窗口绝对坐标（已含 gutter 偏移与滚动位移）。
+    /// 逻辑行在文档中的字节范围。
+    pub start: usize,
+    pub end: usize,
+    /// 行内容（第一视觉行）左上角的窗口绝对坐标（已含 gutter 与滚动位移）。
     pub origin: Point<Pixels>,
-    pub shaped: ShapedLine,
+    /// 带换行信息的整形结果；软换行关闭时只有一个视觉行。
+    pub wrapped: WrappedLine,
+    /// 各视觉行在行内文本中的字节范围；长度即视觉行数。
+    pub rows: Vec<Range<usize>>,
+}
+
+impl LineLayout {
+    pub(crate) fn new(
+        line: usize,
+        start: usize,
+        end: usize,
+        origin: Point<Pixels>,
+        wrapped: WrappedLine,
+    ) -> Self {
+        let rows = row_ranges(&wrapped);
+        Self {
+            line,
+            start,
+            end,
+            origin,
+            wrapped,
+            rows,
+        }
+    }
+
+    pub(crate) fn row_count(&self) -> usize {
+        self.rows.len().max(1)
+    }
+
+    /// 行内字节偏移 → 视觉行号（行首偏移归下一行）。
+    pub(crate) fn row_for_offset(&self, offset: usize) -> usize {
+        let index = self.rows.partition_point(|row| row.start <= offset);
+        index.saturating_sub(1).min(self.row_count() - 1)
+    }
+
+    /// 行内字节偏移在该视觉行上的 x（行首偏移特判为 0，而不是上一行末尾）。
+    pub(crate) fn x_for_offset(&self, offset: usize, row: usize, line_height: f32) -> Pixels {
+        if row > 0 && self.rows.get(row).is_some_and(|r| r.start == offset) {
+            return px(0.);
+        }
+        self.wrapped
+            .position_for_index(offset, px(line_height))
+            .map(|position| position.x)
+            .unwrap_or(px(0.))
+    }
+
+    /// 该视觉行的右边界 x（用于选区 / IME 跨行时的终点）。
+    pub(crate) fn row_width(&self, row: usize, line_height: f32) -> Pixels {
+        let end = self
+            .rows
+            .get(row)
+            .map(|r| r.end)
+            .unwrap_or(self.wrapped.len());
+        self.wrapped
+            .position_for_index(end, px(line_height))
+            .map(|position| position.x)
+            .unwrap_or(px(0.))
+    }
+
+    /// 行内坐标（x, 该视觉行内的 y）→ 行内字节偏移。
+    pub(crate) fn index_for_point(&self, x: Pixels, row: usize, line_height: f32) -> usize {
+        let y = px(row as f32 * line_height);
+        self.wrapped
+            .closest_index_for_position(Point { x, y }, px(line_height))
+            .unwrap_or_else(|index| index)
+    }
+}
+
+/// 从 `WrappedLine` 的换行边界推导每个视觉行的字节范围。
+fn row_ranges(wrapped: &WrappedLine) -> Vec<Range<usize>> {
+    let len = wrapped.len();
+    let mut starts = vec![0];
+    for boundary in wrapped.wrap_boundaries() {
+        let index = wrapped
+            .runs()
+            .get(boundary.run_ix)
+            .and_then(|run| run.glyphs.get(boundary.glyph_ix))
+            .map(|glyph| glyph.index);
+        if let Some(index) = index
+            && index > *starts.last().unwrap()
+            && index < len
+        {
+            starts.push(index);
+        }
+    }
+    starts
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, start)| start..starts.get(i + 1).copied().unwrap_or(len))
+        .collect()
 }
 
 /// 菜单 / 命令入口可调用的编辑命令（与快捷键共用同一套动作实现）。
@@ -165,6 +270,12 @@ pub struct CodeEditor {
     pub(crate) mono_font: String,
     /// 滚动位置与上限（滚动条 / 滚轮 / 光标跟随共用）。
     pub(crate) scroll: ScrollState,
+    /// 软换行布局（每逻辑行几个视觉行 + 前缀和）。
+    pub(crate) wrap: WrapLayout,
+    /// 代码折叠状态（区间、已折叠集合、隐藏行）。
+    pub(crate) folds: FoldState,
+    /// 会话恢复 / 软换行开启前请求的首个可见逻辑行，等布局就绪后应用。
+    pub(crate) pending_scroll_line: Option<usize>,
     /// 滚动条拖拽状态（跨帧）。
     pub(crate) scrollbar: ScrollbarState,
     pub(crate) is_dragging: Cell<bool>,
@@ -172,7 +283,7 @@ pub struct CodeEditor {
     pub(crate) status_message: Option<String>,
     pub(crate) hl: highlight::LineHighlighter,
     /// 渲染层回写（paint 期间更新；IME / 命中测试读取）。
-    pub(crate) layout: std::cell::RefCell<Option<std::rc::Rc<Vec<LineLayout>>>>,
+    pub(crate) layout: std::cell::RefCell<Option<std::rc::Rc<Vec<std::rc::Rc<LineLayout>>>>>,
     pub(crate) element_bounds: Cell<Option<gpui::Bounds<Pixels>>>,
     pub(crate) gutter_width: Cell<f32>,
     pub(crate) pairs: SmartPairs,
@@ -209,6 +320,9 @@ impl CodeEditor {
             font_size: 14.0,
             mono_font: "Maple Mono NF CN".to_string(),
             scroll: ScrollState::default(),
+            wrap: WrapLayout::default(),
+            folds: FoldState::default(),
+            pending_scroll_line: None,
             scrollbar: ScrollbarState::new(),
             is_dragging: Cell::new(false),
             dirty: false,
@@ -274,6 +388,9 @@ impl CodeEditor {
             self.line_height = (prefs.font_size.clamp(8.0, 48.0)
                 * (prefs.line_height / prefs.font_size.max(1.0)))
             .max(prefs.font_size + 2.0);
+            // 字体 / 行高 / 换行开关都会改变折行位置：让渲染层重新测量
+            self.wrap = WrapLayout::default();
+            self.pending_scroll_line = None;
             cx.notify();
         }
     }
@@ -330,6 +447,9 @@ impl CodeEditor {
         self.marked_range = None;
         self.dirty = false;
         self.hl.reset();
+        self.wrap = WrapLayout::default();
+        self.pending_scroll_line = None;
+        self.scroll.set_offset(0.0);
         cx.notify();
     }
 
@@ -408,6 +528,7 @@ impl CodeEditor {
         let log = self.doc.take_edit_log();
         if log.overflow {
             self.hl.reset();
+            self.wrap.invalidate_all();
             return;
         }
         let Some(first) = log.records.first() else {
@@ -420,6 +541,14 @@ impl CodeEditor {
             .min()
             .unwrap_or(first.first_line);
         self.hl.invalidate_from(start_line);
+        // 软换行行高表：单条编辑增量更新，多条编辑（撤销组 / 全部替换）整体重测
+        if log.records.len() == 1 {
+            let record = &log.records[0];
+            self.wrap
+                .note_edit(record.first_line, record.last_line, record.line_delta);
+        } else {
+            self.wrap.invalidate_all();
+        }
     }
 
     // ---- 光标 / 选区 ----
@@ -431,6 +560,13 @@ impl CodeEditor {
             self.search.matches.len(),
             self.sel.range(),
         )
+    }
+
+    /// 诊断：焦点是否在查找输入框里。
+    pub fn search_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.search_inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.query.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// 诊断信息（真实窗口自测用）：(文档行数, 高亮缓存行数, 光标偏移)。
@@ -448,7 +584,8 @@ impl CodeEditor {
 
     /// 顶部可见行号（会话恢复用，0 起）。
     pub fn scroll_line(&self) -> usize {
-        (self.scroll.offset() / self.line_height).floor().max(0.0) as usize
+        let row = (self.scroll.offset() / self.line_height).floor().max(0.0) as u64;
+        self.wrap.row_to_line(row, self.doc.line_count()).0
     }
 
     /// 恢复光标到 (行, 列)（**0 起**，与 `SessionState` 一致；测试 / 会话恢复用）。
@@ -467,7 +604,15 @@ impl CodeEditor {
     pub fn set_scroll_line(&mut self, line: usize, cx: &mut Context<Self>) {
         let last = self.doc.line_count().saturating_sub(1);
         let line = line.min(last);
-        self.scroll.set_offset(line as f32 * self.line_height);
+        if self.prefs.word_wrap && !self.wrap.ready(true, self.doc.line_count()) {
+            // 软换行布局尚未测量（首帧前）：先记下来，等 prepaint 换算视觉行
+            self.pending_scroll_line = Some(line);
+            self.scroll.set_offset(line as f32 * self.line_height);
+        } else {
+            let row = self.wrap.line_start_row(line);
+            self.scroll.set_offset(row as f32 * self.line_height);
+            self.pending_scroll_line = None;
+        }
         cx.notify();
     }
 
@@ -512,21 +657,151 @@ impl CodeEditor {
 
     // ---- 滚动 ----
 
-    fn content_height(&self) -> f32 {
-        self.doc.line_count() as f32 * self.line_height
+    /// 按当前宽度与字体测量每行折成几个视觉行（缓存到 `WrapLayout`）。
+    ///
+    /// 只在开关 / 宽度 / 文档修订变化时全量重测；测量使用常规字形，实际
+    /// 绘制用高亮字形（等宽字体下换行点一致，偏差由渲染层 `fix_row_count` 修正）。
+    pub(crate) fn ensure_wrap_layout(
+        &mut self,
+        enabled: bool,
+        width: f32,
+        text_system: &WindowTextSystem,
+    ) {
+        let width = width.round();
+        let line_count = self.doc.line_count();
+        // 折叠区间随文档修订重算；隐藏行会同时影响行高表
+        let folds_changed = self.folds.ensure(&self.doc, self.prefs.tab_width);
+        let hidden = self.folds.hidden().to_vec();
+        if !enabled {
+            if self.wrap.is_enabled() || folds_changed {
+                let hidden = if hidden.iter().any(|hidden| *hidden) {
+                    hidden.as_slice()
+                } else {
+                    &[]
+                };
+                self.wrap.rebuild(false, width, Vec::new(), hidden);
+            }
+            return;
+        }
+        let first_measure = !self.wrap.is_enabled() || self.wrap.rows_len() == 0;
+        let width_changed = (width - self.wrap.width()).abs() > 0.5;
+        // 连续拖动窗口时宽度每帧都在变：先不测量，等稳定一帧再全量重测，
+        // 期间沿用旧宽度的行高表（绘制也用旧宽度，避免行数/高度错位）。
+        if width_changed && !first_measure && !self.wrap.width_stable(width) {
+            return;
+        }
+        self.wrap.width_stable(width);
+
+        let mismatch = self.wrap.rows_len() != line_count;
+        let need_full = first_measure
+            || width_changed
+            || self.wrap.is_full_stale()
+            || (mismatch && !self.wrap.has_pending_edit());
+        // 绘制 / 测量共用同一套字形设置（常规字形测量；等宽字体下与高亮
+        // 粗斜体的换行点一致，偏差由渲染层 fix_row_count 修正）。
+        let font = gpui::font(self.mono_font.clone());
+        let font_px = px(self.font_size);
+        let mut run = TextRun {
+            len: 0,
+            font,
+            color: rgb(0xffffff).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        if need_full {
+            let rows =
+                self.measure_wrap_lines(0, line_count, text_system, width, font_px, &mut run);
+            self.wrap.rebuild(true, width, rows, &hidden);
+            return;
+        }
+        if let Some(span) = self.wrap.take_pending_edit() {
+            let measured = self.measure_wrap_lines(
+                span.first,
+                span.last.saturating_add(1),
+                text_system,
+                width,
+                font_px,
+                &mut run,
+            );
+            if !self.wrap.apply_edit(span, measured, line_count) {
+                let rows =
+                    self.measure_wrap_lines(0, line_count, text_system, width, font_px, &mut run);
+                self.wrap.rebuild(true, width, rows, &hidden);
+            } else {
+                self.wrap.set_hidden(&hidden);
+            }
+        } else if folds_changed {
+            self.wrap.set_hidden(&hidden);
+        }
     }
 
-    /// 让光标行保持可见。
+    /// 测量行区间 `[first, last)` 的视觉行数（`last` 不含）。
+    fn measure_wrap_lines(
+        &self,
+        first: usize,
+        last: usize,
+        text_system: &WindowTextSystem,
+        width: f32,
+        font_px: Pixels,
+        run: &mut TextRun,
+    ) -> Vec<u32> {
+        let last = last.min(self.doc.line_count());
+        let mut rows = Vec::with_capacity(last.saturating_sub(first));
+        for line in first.min(last)..last {
+            let text = self
+                .doc
+                .text_slice(self.doc.line_start(line)..self.doc.line_end(line));
+            if text.is_empty() {
+                rows.push(1);
+                continue;
+            }
+            run.len = text.len();
+            let count = text_system
+                .shape_text(
+                    text.into(),
+                    font_px,
+                    std::slice::from_ref(run),
+                    Some(px(width.max(1.0))),
+                    None,
+                )
+                .ok()
+                .and_then(|wrapped| {
+                    wrapped
+                        .first()
+                        .map(|line| (line.wrap_boundaries().len() + 1) as u32)
+                })
+                .unwrap_or(1);
+            rows.push(count.max(1));
+        }
+        rows
+    }
+
+    fn content_height(&self) -> f32 {
+        self.wrap.total_rows(self.doc.line_count()) as f32 * self.line_height
+    }
+
+    /// 让光标所在的**视觉行**保持可见（软换行后一行可能占多屏）。
     pub fn ensure_cursor_visible(&self) {
         let Some(bounds) = self.element_bounds.get() else {
             return;
         };
         let head = self.sel.head.min(self.doc.len_bytes());
         let line = self.doc.line_of(head);
-        let (line_top, line_bottom) = (
-            line as f32 * self.line_height,
-            (line + 1) as f32 * self.line_height,
-        );
+        let line_start = self.doc.line_start(line);
+        let row_in_line = if self.prefs.word_wrap {
+            self.layout
+                .borrow()
+                .as_ref()
+                .and_then(|layout| layout.iter().find(|entry| entry.line == line))
+                .map(|entry| entry.row_for_offset(head.saturating_sub(line_start)) as u64)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let row = self.wrap.line_start_row(line) + row_in_line;
+        let line_top = row as f32 * self.line_height;
+        let line_bottom = line_top + self.line_height;
         let view_h = f32::from(bounds.size.height);
         let mut scroll = self.scroll.offset();
         if line_top < scroll {
@@ -541,6 +816,10 @@ impl CodeEditor {
     // ---- 鼠标 ----
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // gutter 折叠标记优先于光标定位
+        if self.fold_marker_clicked(event.position, cx) {
+            return;
+        }
         self.is_dragging.set(true);
         let offset = self.offset_at(event.position);
         if event.modifiers.shift {
@@ -594,16 +873,98 @@ impl CodeEditor {
         let Some(layout) = self.layout.borrow().clone() else {
             return 0;
         };
-        // y → 行号（先按行高估算，再用布局记录校正到可见范围）
+        // y → 视觉行 → 逻辑行；x → 该视觉行内的字节偏移
         let local_y = f32::from(position.y - bounds.origin.y) + self.scroll.offset();
-        let line =
-            ((local_y / self.line_height).floor().max(0.0) as usize).min(self.doc.line_count() - 1);
+        let row = (local_y / self.line_height).floor().max(0.0) as u64;
+        let (line, row_in_line) = self.wrap.row_to_line(row, self.doc.line_count());
         let Some(entry) = layout.iter().find(|entry| entry.line == line) else {
             return self.doc.line_start(line);
         };
+        let row_in_line = (row_in_line as usize).min(entry.row_count() - 1);
         let x = position.x - entry.origin.x;
-        let idx = entry.shaped.closest_index_for_x(x);
-        self.doc.line_start(line) + idx.min(self.doc.line_end(line) - self.doc.line_start(line))
+        let idx = entry.index_for_point(x, row_in_line, self.line_height);
+        entry.start + idx.min(entry.end - entry.start)
+    }
+
+    // ---- 代码折叠 ----
+
+    /// 折叠 / 展开当前光标所在的折叠区间。
+    fn toggle_fold_at(&mut self, line: usize, cx: &mut Context<Self>, fold: bool) {
+        let line_count = self.doc.line_count();
+        self.folds.ensure(&self.doc, self.prefs.tab_width);
+        let changed = if fold {
+            self.folds.fold_at(line, line_count)
+        } else {
+            self.folds.unfold_at(line, line_count)
+        };
+        if changed {
+            self.apply_fold_state(cx);
+        }
+    }
+
+    fn apply_fold_state(&mut self, cx: &mut Context<Self>) {
+        self.wrap.set_hidden(self.folds.hidden());
+        self.ensure_cursor_visible();
+        cx.notify();
+    }
+
+    fn on_fold_at_cursor(&mut self, _: &FoldAtCursor, _: &mut Window, cx: &mut Context<Self>) {
+        let line = self.doc.line_of(self.sel.head.min(self.doc.len_bytes()));
+        self.toggle_fold_at(line, cx, true);
+    }
+
+    fn on_unfold_at_cursor(&mut self, _: &UnfoldAtCursor, _: &mut Window, cx: &mut Context<Self>) {
+        let line = self.doc.line_of(self.sel.head.min(self.doc.len_bytes()));
+        self.toggle_fold_at(line, cx, false);
+    }
+
+    fn on_fold_all(&mut self, _: &FoldAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.folds.ensure(&self.doc, self.prefs.tab_width);
+        if self.folds.folded_count() < self.folds_foldable_count() {
+            self.folds.fold_all(self.doc.line_count());
+            self.apply_fold_state(cx);
+        }
+    }
+
+    fn on_unfold_all(&mut self, _: &UnfoldAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.folds.ensure(&self.doc, self.prefs.tab_width);
+        if self.folds.folded_count() > 0 {
+            self.folds.unfold_all(self.doc.line_count());
+            self.apply_fold_state(cx);
+        }
+    }
+
+    fn folds_foldable_count(&self) -> usize {
+        (0..self.doc.line_count())
+            .filter(|line| self.folds.start_at(*line).is_some())
+            .count()
+    }
+
+    /// 折叠 / 展开诊断（真实窗口自测用）：(已折叠区间数, 隐藏行数)。
+    pub fn fold_state(&self) -> (usize, usize) {
+        (self.folds.folded_count(), self.folds.hidden_count())
+    }
+
+    /// 点击 gutter 的折叠标记时切换；返回是否消费了这次点击。
+    fn fold_marker_clicked(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(bounds) = self.element_bounds.get() else {
+            return false;
+        };
+        let x = f32::from(position.x - bounds.origin.x);
+        // 折叠标记画在 gutter 最左侧（行号之前）
+        if x < 0.0 || x > 14.0 {
+            return false;
+        }
+        let local_y = f32::from(position.y - bounds.origin.y) + self.scroll.offset();
+        let row = (local_y / self.line_height).floor().max(0.0) as u64;
+        let line_count = self.doc.line_count();
+        self.folds.ensure(&self.doc, self.prefs.tab_width);
+        let (line, _) = self.wrap.row_to_line(row, line_count);
+        if self.folds.start_at(line).is_some() && self.folds.toggle(line, line_count) {
+            self.apply_fold_state(cx);
+            return true;
+        }
+        false
     }
 
     // ---- 视图 ----
@@ -624,7 +985,7 @@ impl Focusable for CodeEditor {
 }
 
 impl Render for CodeEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let status = self.status_message.clone();
         let (line, col) = self.line_col();
@@ -638,7 +999,14 @@ impl Render for CodeEditor {
             .unwrap_or_else(|| "（未保存）".into());
 
         let search_bar = if self.search.open {
+            let had_inputs = self.search_inputs.is_some();
             self.ensure_search_inputs(cx);
+            // 首次打开时输入框是懒创建的：创建后立刻把焦点从编辑器移到查询框，
+            // 否则第一帧之前输入的文字会落进文档（Enter 也会变成换行）。
+            if !had_inputs {
+                let focus = self.search_query_focus(cx);
+                window.focus(&focus);
+            }
             self.sync_query_into_input(cx);
             self.make_search_bar(cx)
                 .map(gpui::IntoElement::into_any_element)
@@ -701,6 +1069,10 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_toggle_case))
             .on_action(cx.listener(Self::on_toggle_regex))
             .on_action(cx.listener(Self::on_toggle_whole_word))
+            .on_action(cx.listener(Self::on_fold_at_cursor))
+            .on_action(cx.listener(Self::on_unfold_at_cursor))
+            .on_action(cx.listener(Self::on_fold_all))
+            .on_action(cx.listener(Self::on_unfold_all))
             .text_size(px(self.font_size))
             .font_family(self.mono_font.clone())
             .line_height(px(self.line_height))
@@ -736,16 +1108,10 @@ impl Render for CodeEditor {
                     .child(format!("行 {line}, 列 {col}"))
                     .child(format!("{line_count} 行 · {bytes} B"))
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_color(rgb(theme.blue))
-                            .child(status.unwrap_or_else(|| {
-                                if self.dirty {
-                                    "已修改 · Ctrl+S 保存".into()
-                                } else {
-                                    "Ctrl+S 保存 · Ctrl+Z 撤销".into()
-                                }
-                            })),
+                    .children(
+                        status
+                            .or_else(|| self.dirty.then(|| "已修改".to_string()))
+                            .map(|message| div().text_color(rgb(theme.blue)).child(message)),
                     ),
             )
     }
@@ -757,14 +1123,30 @@ impl Render for CodeEditor {
 
 impl CodeEditor {
     /// 光标移动收尾：同步期望列（水平移动）、光标行可见。
-    fn after_move(&self, cx: &mut Context<Self>) {
+    fn after_move(&mut self, cx: &mut Context<Self>) {
+        self.unfold_cursor_if_hidden();
         self.sync_desired_col();
         self.ensure_cursor_visible();
         cx.notify();
     }
 
+    /// 光标因移动 / 搜索 / 撤销落入折叠区时自动展开（否则光标不可见）。
+    pub(crate) fn unfold_cursor_if_hidden(&mut self) -> bool {
+        if self.folds.folded_count() == 0 {
+            return false;
+        }
+        self.folds.ensure(&self.doc, self.prefs.tab_width);
+        let line = self.doc.line_of(self.sel.head.min(self.doc.len_bytes()));
+        if self.folds.unfold_containing(line, self.doc.line_count()) {
+            self.wrap.set_hidden(self.folds.hidden());
+            return true;
+        }
+        false
+    }
+
     /// 垂直移动收尾：保留期望列。
-    fn after_vertical_move(&self, cx: &mut Context<Self>) {
+    fn after_vertical_move(&mut self, cx: &mut Context<Self>) {
+        self.unfold_cursor_if_hidden();
         self.ensure_cursor_visible();
         cx.notify();
     }
@@ -1051,8 +1433,13 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         // 查找导航（与菜单同名命令共用实现）
         KeyBinding::new("f3", FindNext, C),
         KeyBinding::new("shift-f3", FindPrev, C),
-        // 面板打开时在输入框里按 Enter / Shift+Enter（上下文 TextInput）
-        KeyBinding::new("enter", FindNext, Some("TextInput")),
-        KeyBinding::new("shift-enter", FindPrev, Some("TextInput")),
+        // 代码折叠：xkb 的键名是 bracketleft/right，部分平台按字符上报
+        KeyBinding::new("secondary-shift-bracketleft", FoldAtCursor, C),
+        KeyBinding::new("secondary-shift-bracketright", UnfoldAtCursor, C),
+        KeyBinding::new("secondary-shift-[", FoldAtCursor, C),
+        KeyBinding::new("secondary-shift-]", UnfoldAtCursor, C),
+        // 面板打开时在输入框里按 Enter / Shift+Enter（上下文 SearchBar）
+        KeyBinding::new("enter", FindNext, Some("SearchBar")),
+        KeyBinding::new("shift-enter", FindPrev, Some("SearchBar")),
     ]
 }

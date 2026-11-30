@@ -32,6 +32,8 @@ actions!(
         Copy,
         Submit,
         TabNext,
+        Up,
+        Down,
     ]
 );
 
@@ -43,6 +45,10 @@ pub struct TextInputSubmitted;
 
 /// 按下 Tab（切换输入框焦点）。
 pub struct TextInputTab;
+
+/// 上下方向键（快速打开等列表型输入框用来移动选中项）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextInputMoved(pub i32);
 
 /// 单行输入实体。
 pub struct TextInput {
@@ -191,6 +197,14 @@ impl TextInput {
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(TextInputSubmitted);
+    }
+
+    fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputMoved(-1));
+    }
+
+    fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(TextInputMoved(1));
     }
 
     fn on_mouse_down(
@@ -371,6 +385,10 @@ impl EntityInputHandler for TextInput {
             .map(|range| self.range_from_utf16(range))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        // 单行输入：平台在某些未绑定 Enter 的情况下会把换行当文本送进来，
+        // 直接剔除，避免 shape_line 对含换行的文本 panic。
+        let new_text = new_text.replace(['\n', '\r'], "");
+        let new_text = new_text.as_str();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -453,6 +471,7 @@ impl Focusable for TextInput {
 impl EventEmitter<TextInputChanged> for TextInput {}
 impl EventEmitter<TextInputSubmitted> for TextInput {}
 impl EventEmitter<TextInputTab> for TextInput {}
+impl EventEmitter<TextInputMoved> for TextInput {}
 
 impl Render for TextInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -483,6 +502,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

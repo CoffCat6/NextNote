@@ -173,6 +173,7 @@ impl CodeEditor {
             anchor: range.start,
             head: range.end,
         };
+        self.unfold_cursor_if_hidden();
         self.ensure_cursor_visible();
         cx.notify();
     }
