@@ -17,7 +17,7 @@ pub fn acquire() -> bool {
     if ACQUIRED.get().is_some() {
         return true;
     }
-    let lock_path = nn_platform::cache_dir().join("nextnote.lock");
+    let lock_path = nextnote::storage::cache_dir().join("nextnote.lock");
     // 缓存目录不可用：不阻塞启动（多实例风险自担，正常环境不会发生）
     if fs::create_dir_all(lock_path.parent().unwrap_or(Path::new("."))).is_err() {
         return true;

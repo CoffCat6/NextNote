@@ -31,6 +31,10 @@ pub(super) fn run(
     let test_path =
         std::env::temp_dir().join(format!("nn-selftest-save-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&test_path);
+    // 快捷键保存探针：焦点在查找框里时 Ctrl+S 也必须保存
+    let shortcut_path =
+        std::env::temp_dir().join(format!("nn-selftest-shortcut-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&shortcut_path);
     cx.spawn(async move |cx| {
         // 首帧必须真实绘制过（paint 阶段注册输入处理器）
         cx.background_executor()
@@ -46,13 +50,40 @@ pub(super) fn run(
                 let root = view.downcast::<Root>().expect("根视图类型为 Root");
                 let mut probes = run_probes(window, &editor, cx);
                 probes.extend(run_tab_probes(window, &root, cx));
+                // 焦点移到查找输入框再按全局 Ctrl+S
+                editor.update(cx, |editor, cx| {
+                    editor.meta_mut().path = Some(shortcut_path.clone());
+                    editor.replace_all_text("快捷键保存\n", cx);
+                });
+                key(window, "secondary-f", cx);
+                key(window, "secondary-s", cx);
+                // 关掉查找面板、把焦点还给编辑器，避免影响后续阶段
+                editor.read(cx).focus(window);
+                key(window, "escape", cx);
+                probes
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+
+        // ---- 阶段 1b：快捷键保存已落盘；再准备原子保存探针（换路径会改变
+        // 未派发事件的写入目标，必须放到下一个 update）----
+        let shortcut_saved = any
+            .update(cx, |_, _, cx| {
+                let saved = std::fs::read_to_string(&shortcut_path)
+                    .ok()
+                    .is_some_and(|text| text == "快捷键保存\n");
                 editor.update(cx, |editor, cx| {
                     editor.meta_mut().path = Some(test_path.clone());
                     editor.replace_all_text("保存测试 saved\n", cx);
                 });
-                probes
+                saved
             })
             .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
         let mut probes = probes;
         cx.background_executor()
             .timer(std::time::Duration::from_millis(50))
@@ -60,8 +91,14 @@ pub(super) fn run(
 
         // ---- 阶段 2 ----
         any.update(cx, |_, window, cx| {
-                let recovery_with_path = nextnote::storage::load_recovery()
-                    .is_some_and(|r| r.doc_path.as_deref() == Some(test_path.as_path()));
+                probes.push(Probe {
+                    name: "焦点在查找框时 Ctrl+S 仍保存",
+                    pass: shortcut_saved,
+                    detail: format!("saved={shortcut_saved}"),
+                });
+                let recovery_with_path = nextnote::storage::load_recovery_docs()
+                    .iter()
+                    .any(|doc| doc.path.as_deref() == Some(test_path.as_path()));
                 probes.push(Probe {
                     name: "编辑写崩溃恢复快照（带路径）",
                     pass: recovery_with_path,
@@ -78,7 +115,9 @@ pub(super) fn run(
         any.update(cx, |_, _, cx| {
                 let on_disk = std::fs::read_to_string(&test_path).ok();
                 let dirty = editor.read(cx).is_dirty();
-                let recovery_after = nextnote::storage::load_recovery().is_some();
+                let recovery_after = nextnote::storage::load_recovery_docs()
+                    .iter()
+                    .any(|doc| doc.path.as_deref() == Some(test_path.as_path()));
                 let tmp_leftover = std::fs::read_dir(test_path.parent().unwrap())
                     .map(|rd| {
                         rd.filter_map(Result::ok)
@@ -96,7 +135,10 @@ pub(super) fn run(
                     ),
                 });
                 write_report(&probes, &report_path);
+                // 自测缓存目录是隔离的，清理不再需要的快照
+                nextnote::storage::clear_all_recovery();
                 let _ = std::fs::remove_file(&test_path);
+                let _ = std::fs::remove_file(&shortcut_path);
                 cx.quit();
             })
             .unwrap();
@@ -279,6 +321,22 @@ fn run_probes(window: &mut Window, editor: &Entity<CodeEditor>, cx: &mut App) ->
         open && count == 1 && sel == (6..10),
         format!("open={open} matches={count} selection={sel:?}"),
     );
+    // F3 / Shift+F3：循环跳到下 / 上一个匹配
+    editor.update(cx, |editor, cx| editor.set_search_query("alpha", cx));
+    let first = editor.read(cx).selection();
+    key(window, "f3", cx);
+    let next = editor.read(cx).selection();
+    key(window, "shift-f3", cx);
+    let prev = editor.read(cx).selection();
+    // 两个匹配（0..5 / 11..16）：F3 必须换到另一个，Shift+F3 回到原处
+    let both_matches =
+        (first == (0..5) && next == (11..16)) || (first == (11..16) && next == (0..5));
+    probe(
+        "F3 / Shift+F3 查找导航",
+        both_matches && prev == first,
+        format!("first={first:?} next={next:?} prev={prev:?}"),
+    );
+
     // Esc 关闭面板（焦点回到编辑器后按 Esc）
     editor.read(cx).focus(window);
     key(window, "escape", cx);
@@ -407,7 +465,29 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         ),
     );
 
-    // 4) Ctrl+Tab 切回新标签，清空内容后 Ctrl+W 关闭（空文本不弹另存为）
+    // 4) Ctrl+, 打开 / 再按关闭设置面板
+    key(window, "secondary-comma", cx);
+    let opened = root.read(cx).settings_is_open();
+    key(window, "secondary-comma", cx);
+    let closed = !root.read(cx).settings_is_open();
+    probe(
+        "Ctrl+, 打开 / 关闭设置面板",
+        opened && closed,
+        format!("opened={opened} closed_again={closed}"),
+    );
+
+    // 5) Alt+F 打开 / 关闭文件菜单
+    key(window, "alt-f", cx);
+    let menu_opened = root.read(cx).menu_is_open();
+    key(window, "alt-f", cx);
+    let menu_closed = !root.read(cx).menu_is_open();
+    probe(
+        "Alt+F 打开 / 关闭文件菜单",
+        menu_opened && menu_closed,
+        format!("opened={menu_opened} closed_again={menu_closed}"),
+    );
+
+    // 6) Ctrl+Tab 切回新标签，清空内容后 Ctrl+W 关闭（空文本不弹另存为）
     key(window, "secondary-tab", cx);
     for _ in 0..3 {
         key(window, "backspace", cx);

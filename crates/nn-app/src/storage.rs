@@ -2,8 +2,8 @@
 //!
 //! * **原子写盘**：写同目录临时文件 → fsync → rename 覆盖，任何一步
 //!   失败都不会破坏原文件
-//! * **崩溃恢复快照**：自动保存时同步写快照（首行 = 原文件路径，可为
-//!   空），启动时若存在即恢复；显式保存成功后清除
+//! * **崩溃恢复快照**：每个标签一份 JSON（`recovery/tab-<id>.json`），
+//!   编辑时同步写、保存成功后删；启动时若存在即提示恢复（多标签互不覆盖）
 //! * **最近文件**：每行一个路径，新在前，去重后截断到 10 条
 //! * **搜索历史**：查找替换 ↑/↓ 循环用，跨会话保留
 //! * **会话**：已打开文件、光标 / 滚动位置与窗口几何
@@ -14,11 +14,14 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-/// 自动保存的恢复快照文件名。
+/// 旧版单文件恢复快照（兼容读取，下次清空时删除）。
 const RECOVERY_FILE: &str = "recovery.txt";
+/// 多标签恢复快照目录。
+const RECOVERY_DIR: &str = "recovery";
 /// 最近文件列表文件名。
 const RECENTS_FILE: &str = "recent.txt";
 /// 搜索历史文件名（JSON 数组，新在后）。
@@ -92,64 +95,165 @@ fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// 崩溃恢复快照
+// 崩溃恢复快照（每个标签一份，多标签下互不覆盖）
 // ---------------------------------------------------------------------------
 
-/// 一份恢复快照。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Recovery {
+/// 一份恢复快照（对应一个标签）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RecoveryDoc {
+    /// 标签在写入会话里的稳定 id（决定快照文件名）。
+    pub id: u64,
     /// 快照对应的原文件路径（未命名文件为 None）。
-    pub doc_path: Option<PathBuf>,
+    pub path: Option<PathBuf>,
     pub content: String,
+    /// 写入时间（Unix 秒），加载时新的在前。
+    pub saved_at: u64,
+}
+
+impl RecoveryDoc {
+    /// 展示名：文件名；未命名为「未命名」。
+    pub fn display_name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "未命名".to_string())
+    }
 }
 
 /// 用户缓存目录（委托 nn-platform 的平台约定，Linux 为 `$XDG_CACHE_HOME/nextnote`）。
+///
+/// 真实窗口自测会把缓存目录重定向到临时目录（见 [`override_cache_dir`]），
+/// 避免污染用户的会话 / 最近文件 / 恢复快照。
 pub fn cache_dir() -> PathBuf {
-    nn_platform::cache_dir()
+    CACHE_DIR_OVERRIDE
+        .get()
+        .cloned()
+        .unwrap_or_else(nn_platform::cache_dir)
 }
 
-/// 写崩溃恢复快照。
-pub fn write_recovery(doc_path: Option<&Path>, content: &str) -> std::io::Result<()> {
-    write_recovery_in(&cache_dir(), doc_path, content)
+static CACHE_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// 把本进程的缓存目录重定向到 `dir`（仅首次调用生效）。
+pub fn override_cache_dir(dir: PathBuf) -> bool {
+    CACHE_DIR_OVERRIDE.set(dir).is_ok()
 }
 
-/// 读取崩溃恢复快照；不存在时返回 None。
-pub fn load_recovery() -> Option<Recovery> {
-    load_recovery_in(&cache_dir())
+/// 写一个标签的快照（覆盖同 id 的旧快照）。
+pub fn write_recovery_doc(id: u64, doc_path: Option<&Path>, content: &str) -> std::io::Result<()> {
+    write_recovery_doc_in(&cache_dir(), id, doc_path, content)
 }
 
-/// 清除崩溃恢复快照（显式保存成功 / 新建文件后调用）。
-pub fn clear_recovery() {
-    clear_recovery_in(&cache_dir());
+/// 读取全部恢复快照（新的在前）；没有时返回空列表。
+pub fn load_recovery_docs() -> Vec<RecoveryDoc> {
+    load_recovery_docs_in(&cache_dir())
 }
 
-fn write_recovery_in(dir: &Path, doc_path: Option<&Path>, content: &str) -> std::io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let meta = doc_path
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    atomic_write_bytes(
-        &dir.join(RECOVERY_FILE),
-        format!("{meta}\n{content}").as_bytes(),
-    )
+/// 删除一个标签的快照（保存成功后调用）。
+pub fn clear_recovery_doc(id: u64) {
+    clear_recovery_doc_in(&cache_dir(), id);
 }
 
-fn load_recovery_in(dir: &Path) -> Option<Recovery> {
-    let text = fs::read_to_string(dir.join(RECOVERY_FILE)).ok()?;
-    let (meta, content) = text.split_once('\n')?;
-    let doc_path = if meta.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(meta))
-    };
-    Some(Recovery {
-        doc_path,
+/// 删除所有快照（用户选择「丢弃」或「全部恢复」后调用）。
+pub fn clear_all_recovery() {
+    clear_all_recovery_in(&cache_dir());
+}
+
+/// 是否存在待处理的恢复快照。
+pub fn has_recovery() -> bool {
+    has_recovery_in(&cache_dir())
+}
+
+fn has_recovery_in(cache: &Path) -> bool {
+    !load_recovery_docs_in(cache).is_empty()
+}
+
+fn write_recovery_doc_in(
+    cache: &Path,
+    id: u64,
+    doc_path: Option<&Path>,
+    content: &str,
+) -> std::io::Result<()> {
+    let dir = recovery_dir_in(cache);
+    fs::create_dir_all(&dir)?;
+    let doc = RecoveryDoc {
+        id,
+        path: doc_path.map(Path::to_path_buf),
         content: content.to_string(),
+        saved_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+    };
+    let json = serde_json::to_vec(&doc).map_err(std::io::Error::other)?;
+    atomic_write_bytes(&dir.join(recovery_file_name(id)), &json)
+}
+
+fn load_recovery_docs_in(cache: &Path) -> Vec<RecoveryDoc> {
+    let mut docs = Vec::new();
+    if let Ok(entries) = fs::read_dir(recovery_dir_in(cache)) {
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue; // 损坏 / 无权限：跳过这一份，不影响其它标签
+            };
+            let Ok(doc) = serde_json::from_str::<RecoveryDoc>(&text) else {
+                continue;
+            };
+            docs.push(doc);
+        }
+    }
+    if let Some(legacy) = load_legacy_recovery(cache) {
+        docs.push(legacy);
+    }
+    // 新的在前；同一秒内按 id 兜底，保证顺序稳定
+    docs.sort_by(|a, b| b.saved_at.cmp(&a.saved_at).then(b.id.cmp(&a.id)));
+    docs
+}
+
+/// 旧版单文件快照（`recovery.txt`：首行路径 + 正文）：读一次并纳入恢复列表。
+fn load_legacy_recovery(cache: &Path) -> Option<RecoveryDoc> {
+    let path = cache.join(RECOVERY_FILE);
+    let text = fs::read_to_string(&path).ok()?;
+    let (meta, content) = text.split_once('\n')?;
+    let saved_at = fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some(RecoveryDoc {
+        id: 0,
+        path: (!meta.is_empty()).then(|| PathBuf::from(meta)),
+        content: content.to_string(),
+        saved_at,
     })
 }
 
-fn clear_recovery_in(dir: &Path) {
-    let _ = fs::remove_file(dir.join(RECOVERY_FILE));
+fn recovery_dir_in(cache: &Path) -> PathBuf {
+    cache.join(RECOVERY_DIR)
+}
+
+fn recovery_file_name(id: u64) -> String {
+    format!("tab-{id}.json")
+}
+
+fn clear_recovery_doc_in(cache: &Path, id: u64) {
+    let _ = fs::remove_file(recovery_dir_in(cache).join(recovery_file_name(id)));
+}
+
+fn clear_all_recovery_in(cache: &Path) {
+    // recovery/ 目录只存放本应用的快照（含原子写的临时文件），整体清掉即可
+    if let Ok(entries) = fs::read_dir(recovery_dir_in(cache)) {
+        for entry in entries.filter_map(Result::ok) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let _ = fs::remove_file(cache.join(RECOVERY_FILE));
 }
 
 // ---------------------------------------------------------------------------
@@ -527,40 +631,92 @@ mod tests {
     // --- 崩溃恢复快照 ---
 
     #[test]
-    fn recovery_roundtrip_with_and_without_path() {
-        let dir = temp_dir("recovery");
-        write_recovery_in(&dir, Some(Path::new("/home/zy/笔记.txt")), "内容甲").unwrap();
-        // 落盘文件名已改为纯文本后缀
-        assert!(dir.join("recovery.txt").is_file());
-        let rec = load_recovery_in(&dir).unwrap();
-        assert_eq!(rec.doc_path, Some(PathBuf::from("/home/zy/笔记.txt")));
-        assert_eq!(rec.content, "内容甲");
+    fn recovery_roundtrip_multiple_documents() {
+        let dir = temp_dir("recovery-multi");
+        // 两个标签先后写：互不覆盖
+        write_recovery_doc_in(&dir, 1, Some(Path::new("/home/zy/笔记.txt")), "内容甲").unwrap();
+        write_recovery_doc_in(&dir, 2, None, "\n首行为空的内容").unwrap();
+        let docs = load_recovery_docs_in(&dir);
+        assert_eq!(docs.len(), 2, "两个标签的快照都应保留");
+        // 新的在前（同一秒内按 id 兜底），且内容完整
+        assert_eq!(docs[0].id, 2);
+        assert_eq!(docs[0].path, None);
+        assert_eq!(docs[0].content, "\n首行为空的内容");
+        assert_eq!(docs[0].display_name(), "未命名");
+        assert_eq!(docs[1].id, 1);
+        assert_eq!(docs[1].path, Some(PathBuf::from("/home/zy/笔记.txt")));
+        assert_eq!(docs[1].display_name(), "笔记.txt");
 
-        // 未命名文件：meta 行为空
-        write_recovery_in(&dir, None, "\n首行为空的内容").unwrap();
-        let rec = load_recovery_in(&dir).unwrap();
-        assert_eq!(rec.doc_path, None);
-        assert_eq!(rec.content, "\n首行为空的内容");
-
-        // 多行 / 空正文都保持原样
-        write_recovery_in(&dir, Some(Path::new("/tmp/b.rs")), "fn main() {\n}\n").unwrap();
-        let rec = load_recovery_in(&dir).unwrap();
-        assert_eq!(rec.doc_path, Some(PathBuf::from("/tmp/b.rs")));
-        assert_eq!(rec.content, "fn main() {\n}\n");
-
-        clear_recovery_in(&dir);
-        assert!(load_recovery_in(&dir).is_none());
-        // 重复清除安全
-        clear_recovery_in(&dir);
+        // 同 id 重写 = 覆盖，不产生第二份
+        write_recovery_doc_in(&dir, 1, Some(Path::new("/tmp/b.rs")), "fn main() {\n}\n").unwrap();
+        let docs = load_recovery_docs_in(&dir);
+        assert_eq!(docs.len(), 2);
+        let b = docs.iter().find(|doc| doc.id == 1).unwrap();
+        assert_eq!(b.content, "fn main() {\n}\n");
+        assert_eq!(b.path, Some(PathBuf::from("/tmp/b.rs")));
     }
 
     #[test]
-    fn recovery_missing_or_malformed_returns_none() {
+    fn recovery_clear_single_and_all() {
+        let dir = temp_dir("recovery-clear");
+        write_recovery_doc_in(&dir, 1, Some(Path::new("/tmp/a")), "a").unwrap();
+        write_recovery_doc_in(&dir, 2, None, "b").unwrap();
+        clear_recovery_doc_in(&dir, 1);
+        let docs = load_recovery_docs_in(&dir);
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].id, 2);
+
+        clear_all_recovery_in(&dir);
+        assert!(load_recovery_docs_in(&dir).is_empty());
+        // 重复清除、清理不存在的目录都安全
+        clear_all_recovery_in(&dir);
+        assert!(!has_recovery_in(&dir));
+        // 目录里不留临时文件
+        let leftovers: Vec<_> = fs::read_dir(dir.join(RECOVERY_DIR))
+            .map(|entries| entries.filter_map(Result::ok).collect())
+            .unwrap_or_default();
+        assert!(leftovers.is_empty(), "残留：{leftovers:?}");
+    }
+
+    #[test]
+    fn recovery_reads_legacy_single_file_and_clears_it() {
+        let dir = temp_dir("recovery-legacy");
+        fs::write(dir.join(RECOVERY_FILE), "/tmp/old.md\n旧版内容\n第二行").unwrap();
+        let docs = load_recovery_docs_in(&dir);
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].id, 0);
+        assert_eq!(docs[0].path, Some(PathBuf::from("/tmp/old.md")));
+        assert_eq!(docs[0].content, "旧版内容\n第二行");
+        clear_all_recovery_in(&dir);
+        assert!(load_recovery_docs_in(&dir).is_empty());
+        assert!(!dir.join(RECOVERY_FILE).exists());
+    }
+
+    #[test]
+    fn recovery_skips_corrupt_snapshot_but_keeps_others() {
+        let dir = temp_dir("recovery-corrupt");
+        write_recovery_doc_in(&dir, 1, Some(Path::new("/tmp/good")), "good").unwrap();
+        fs::write(dir.join(RECOVERY_DIR).join("tab-2.json"), "{ 不是 json").unwrap();
+        fs::write(dir.join(RECOVERY_DIR).join("notes.txt"), "无关文件").unwrap();
+        let docs = load_recovery_docs_in(&dir);
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].id, 1);
+        // 缺字段的旧 JSON 也能读（全部字段有默认值）
+        fs::write(
+            dir.join(RECOVERY_DIR).join("tab-3.json"),
+            r#"{"content":"仅正文"}"#,
+        )
+        .unwrap();
+        let docs = load_recovery_docs_in(&dir);
+        assert_eq!(docs.len(), 2);
+        assert!(docs.iter().any(|doc| doc.content == "仅正文"));
+    }
+
+    #[test]
+    fn recovery_missing_dir_is_empty() {
         let dir = temp_dir("recovery-missing");
-        assert!(load_recovery_in(&dir).is_none(), "缺失");
-        // 没有换行分隔的 meta 行：格式不符，视为无快照
-        fs::write(dir.join("recovery.txt"), "没有换行").unwrap();
-        assert!(load_recovery_in(&dir).is_none(), "格式不符");
+        assert!(load_recovery_docs_in(&dir).is_empty());
+        assert!(!has_recovery_in(&dir));
     }
 
     // --- 最近文件 ---

@@ -40,8 +40,8 @@ fn default_settings_version() -> u32 {
 
 /// 用户设置：主题 / 字体 / 缩进 / 编辑器行为。
 ///
-/// 纯数据：只负责"存得住、读得回、文件损坏时留得住备份"；取值校验与钳位
-/// （如非法 `theme_mode` 回落 system、字号钳到 UI 可接受范围）留给消费方。
+/// 纯数据：只负责"存得住、读得回、文件损坏时留得住备份"；读取后由
+/// [`Settings::sanitize`] 钳制明显非法的数值，UI 侧再按控件范围约束输入。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -109,6 +109,34 @@ impl Settings {
     pub fn save(&self) -> io::Result<()> {
         save_in(&nn_platform::config_dir(), self)
     }
+
+    /// 自动保存防抖间隔；`0` 表示关闭自动保存（返回 `None`）。
+    pub fn autosave_delay(&self) -> Option<std::time::Duration> {
+        (self.autosave_delay_ms > 0)
+            .then(|| std::time::Duration::from_millis(self.autosave_delay_ms))
+    }
+
+    /// 钳制明显非法的数值（手改 settings.json / 旧版本残留）。
+    ///
+    /// 只处理会直接影响渲染的属性；主题 id 不校验（未知 id 由渲染层回退）。
+    pub fn sanitize(&mut self) {
+        if !self.font_size.is_finite() {
+            self.font_size = Settings::default().font_size;
+        }
+        self.font_size = self.font_size.clamp(8.0, 48.0);
+        if !self.line_height.is_finite() {
+            self.line_height = Settings::default().line_height;
+        }
+        self.line_height = self.line_height.clamp(self.font_size + 2.0, 64.0);
+        self.tab_width = self.tab_width.clamp(1, 8);
+        self.autosave_delay_ms = self.autosave_delay_ms.min(60_000);
+        if !matches!(self.theme_mode.as_str(), "system" | "light" | "dark") {
+            self.theme_mode = "system".into();
+        }
+        if self.font_family.trim().is_empty() {
+            self.font_family = Settings::default().font_family;
+        }
+    }
 }
 
 fn settings_file(dir: &Path) -> PathBuf {
@@ -140,6 +168,7 @@ fn load_in(dir: &Path) -> Settings {
         settings.version = SETTINGS_VERSION;
         let _ = save_in(dir, &settings);
     }
+    settings.sanitize();
 
     settings
 }
@@ -191,6 +220,48 @@ mod tests {
         assert_eq!(s.autosave_delay_ms, 800);
         assert!(s.restore_session);
         assert_eq!(s.version, SETTINGS_VERSION);
+    }
+
+    #[test]
+    fn sanitize_clamps_invalid_values() {
+        let mut s = Settings {
+            font_size: f32::NAN,
+            line_height: 1.0,
+            tab_width: 0,
+            autosave_delay_ms: 999_999,
+            theme_mode: "neon".into(),
+            font_family: "   ".into(),
+            ..Default::default()
+        };
+        s.sanitize();
+        assert_eq!(s.font_size, 14.0);
+        assert!(s.line_height >= s.font_size + 2.0);
+        assert_eq!(s.tab_width, 1);
+        assert_eq!(s.autosave_delay_ms, 60_000);
+        assert_eq!(s.theme_mode, "system");
+        assert_eq!(s.font_family, "Maple Mono NF CN");
+
+        // 行高必须给字号留出空间，否则文字会互相覆盖
+        let mut s = Settings {
+            font_size: 30.0,
+            line_height: 21.0,
+            ..Default::default()
+        };
+        s.sanitize();
+        assert_eq!(s.line_height, 32.0);
+    }
+
+    #[test]
+    fn autosave_zero_disables_and_positive_maps_to_duration() {
+        assert_eq!(
+            Settings::default().autosave_delay(),
+            Some(std::time::Duration::from_millis(800))
+        );
+        let off = Settings {
+            autosave_delay_ms: 0,
+            ..Default::default()
+        };
+        assert_eq!(off.autosave_delay(), None);
     }
 
     #[test]
