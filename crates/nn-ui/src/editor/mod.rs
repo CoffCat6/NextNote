@@ -35,6 +35,7 @@ use nn_core::{EncodingId, Language, LineEnding, TextDocument};
 use nn_engine::commands::SmartPairs;
 use nn_engine::{History, Selection, commands};
 
+use crate::scrollbar::{ScrollState, ScrollbarState};
 use crate::theme::Theme;
 
 actions!(
@@ -124,6 +125,21 @@ pub(crate) struct LineLayout {
     pub shaped: ShapedLine,
 }
 
+/// 菜单 / 命令入口可调用的编辑命令（与快捷键共用同一套动作实现）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorCommand {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    Find,
+    Replace,
+    FindNext,
+    FindPrev,
+}
+
 /// 编辑器事件（UI 不落盘：保存 / 脏标记变化推给 app 层）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorEvent {
@@ -147,7 +163,10 @@ pub struct CodeEditor {
     pub(crate) line_height: f32,
     pub(crate) font_size: f32,
     pub(crate) mono_font: String,
-    pub(crate) scroll_y: Cell<f32>,
+    /// 滚动位置与上限（滚动条 / 滚轮 / 光标跟随共用）。
+    pub(crate) scroll: ScrollState,
+    /// 滚动条拖拽状态（跨帧）。
+    pub(crate) scrollbar: ScrollbarState,
     pub(crate) is_dragging: Cell<bool>,
     pub(crate) dirty: bool,
     pub(crate) status_message: Option<String>,
@@ -189,7 +208,8 @@ impl CodeEditor {
             line_height: 21.0,
             font_size: 14.0,
             mono_font: "Maple Mono NF CN".to_string(),
-            scroll_y: Cell::new(0.0),
+            scroll: ScrollState::default(),
+            scrollbar: ScrollbarState::new(),
             is_dragging: Cell::new(false),
             dirty: false,
             status_message: None,
@@ -201,6 +221,27 @@ impl CodeEditor {
             show_line_numbers: true,
             search: search::SearchState::default(),
             search_inputs: None,
+        }
+    }
+
+    /// 执行菜单 / 命令面板命令；窗口参数用于查找面板等需要转移焦点的动作。
+    pub fn run_command(
+        &mut self,
+        command: EditorCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            EditorCommand::Undo => self.on_undo(&Undo, window, cx),
+            EditorCommand::Redo => self.on_redo(&Redo, window, cx),
+            EditorCommand::Cut => self.on_cut(&Cut, window, cx),
+            EditorCommand::Copy => self.on_copy(&Copy, window, cx),
+            EditorCommand::Paste => self.on_paste(&Paste, window, cx),
+            EditorCommand::SelectAll => self.on_select_all(&SelectAll, window, cx),
+            EditorCommand::Find => self.on_find(&Find, window, cx),
+            EditorCommand::Replace => self.on_replace(&Replace, window, cx),
+            EditorCommand::FindNext => self.on_find_next(&FindNext, window, cx),
+            EditorCommand::FindPrev => self.on_find_prev(&FindPrev, window, cx),
         }
     }
 
@@ -315,6 +356,31 @@ impl CodeEditor {
         cx.notify();
     }
 
+    /// 从恢复快照载入正文：替换文档、清空历史与滚动，标记为脏。
+    ///
+    /// **不**发 `EditorEvent::Changed`：恢复出来的内容不应该在用户还没确认时
+    /// 就被自动保存写回磁盘。用户下一次编辑会照常触发自动保存。
+    pub fn restore_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.doc = TextDocument::new(text);
+        self.sel = Selection::collapsed(0);
+        self.desired_col.set(0);
+        self.history = History::new();
+        self.marked_range = None;
+        self.dirty = true;
+        self.hl.reset();
+        self.scroll.set_offset(0.0);
+        self.scroll.set_max(0.0);
+        cx.notify();
+    }
+
+    /// 标记为脏（恢复快照 / 外部重载用；不发事件）。
+    pub fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+        if !self.dirty {
+            self.dirty = true;
+            cx.notify();
+        }
+    }
+
     pub fn encoding(&self) -> EncodingId {
         self.meta.encoding
     }
@@ -382,7 +448,7 @@ impl CodeEditor {
 
     /// 顶部可见行号（会话恢复用，0 起）。
     pub fn scroll_line(&self) -> usize {
-        (self.scroll_y.get() / self.line_height).floor().max(0.0) as usize
+        (self.scroll.offset() / self.line_height).floor().max(0.0) as usize
     }
 
     /// 恢复光标到 (行, 列)（**0 起**，与 `SessionState` 一致；测试 / 会话恢复用）。
@@ -401,7 +467,7 @@ impl CodeEditor {
     pub fn set_scroll_line(&mut self, line: usize, cx: &mut Context<Self>) {
         let last = self.doc.line_count().saturating_sub(1);
         let line = line.min(last);
-        self.scroll_y.set(line as f32 * self.line_height);
+        self.scroll.set_offset(line as f32 * self.line_height);
         cx.notify();
     }
 
@@ -462,14 +528,14 @@ impl CodeEditor {
             (line + 1) as f32 * self.line_height,
         );
         let view_h = f32::from(bounds.size.height);
-        let mut scroll = self.scroll_y.get();
+        let mut scroll = self.scroll.offset();
         if line_top < scroll {
             scroll = line_top;
         } else if line_bottom > scroll + view_h {
             scroll = line_bottom - view_h;
         }
-        self.scroll_y
-            .set(scroll.clamp(0.0, (self.content_height() - view_h).max(0.0)));
+        let scroll = scroll.clamp(0.0, (self.content_height() - view_h).max(0.0));
+        self.scroll.set_offset(scroll);
     }
 
     // ---- 鼠标 ----
@@ -515,8 +581,8 @@ impl CodeEditor {
             .get()
             .map_or(0.0, |b| f32::from(b.size.height));
         let max_scroll = (self.content_height() - viewport).max(0.0);
-        self.scroll_y
-            .set((self.scroll_y.get() - delta).clamp(0.0, max_scroll));
+        let scroll = (self.scroll.offset() - delta).clamp(0.0, max_scroll);
+        self.scroll.set_offset(scroll);
         cx.notify();
     }
 
@@ -529,7 +595,7 @@ impl CodeEditor {
             return 0;
         };
         // y → 行号（先按行高估算，再用布局记录校正到可见范围）
-        let local_y = f32::from(position.y - bounds.origin.y) + self.scroll_y.get();
+        let local_y = f32::from(position.y - bounds.origin.y) + self.scroll.offset();
         let line =
             ((local_y / self.line_height).floor().max(0.0) as usize).min(self.doc.line_count() - 1);
         let Some(entry) = layout.iter().find(|entry| entry.line == line) else {
@@ -638,9 +704,20 @@ impl Render for CodeEditor {
             .text_size(px(self.font_size))
             .font_family(self.mono_font.clone())
             .line_height(px(self.line_height))
-            .child(element::EditorElement {
-                editor: cx.entity(),
-            })
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(element::EditorElement {
+                        editor: cx.entity(),
+                    })
+                    .child(crate::scrollbar::Scrollbar::vertical(
+                        self.scroll.clone(),
+                        self.scrollbar.clone(),
+                        &theme,
+                    )),
+            )
             .children(search_bar)
             .child(
                 div()
@@ -971,6 +1048,9 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("secondary-shift-d", DuplicateLines, C),
         KeyBinding::new("secondary-f", Find, C),
         KeyBinding::new("escape", Escape, C),
+        // 查找导航（与菜单同名命令共用实现）
+        KeyBinding::new("f3", FindNext, C),
+        KeyBinding::new("shift-f3", FindPrev, C),
         // 面板打开时在输入框里按 Enter / Shift+Enter（上下文 TextInput）
         KeyBinding::new("enter", FindNext, Some("TextInput")),
         KeyBinding::new("shift-enter", FindPrev, Some("TextInput")),

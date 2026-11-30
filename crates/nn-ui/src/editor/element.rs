@@ -76,7 +76,7 @@ impl Element for EditorElement {
                 e.doc.line_count(),
                 e.line_height,
                 e.font_size,
-                e.scroll_y.get(),
+                e.scroll.offset(),
                 e.mono_font.clone(),
                 e.theme,
             )
@@ -120,7 +120,9 @@ impl Element for EditorElement {
         let top = bounds.origin.y;
 
         self.editor.update(cx, |editor, _| {
-            editor.scroll_y.set(scroll_y);
+            // 渲染层回写滚动上限与钳制后的位置：滚动条据此计算滑块
+            editor.scroll.set_max(max_scroll);
+            editor.scroll.set_offset(scroll_y);
             editor.element_bounds.set(Some(bounds));
             editor.gutter_width.set(f32::from(gutter_w));
         });
@@ -195,7 +197,7 @@ impl Element for EditorElement {
                 e.focus_handle.is_focused(window),
                 e.theme,
                 e.line_height,
-                e.scroll_y.get(),
+                e.scroll.offset(),
                 px(e.gutter_width.get()),
                 head,
                 e.doc.line_of(head),

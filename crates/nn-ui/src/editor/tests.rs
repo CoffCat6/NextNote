@@ -4,7 +4,10 @@
 //! 这些测试存在的理由：M0 spike 的"窗口能画出来但敲键盘没反应"类故障，
 //! 渲染正常时靠肉眼和日志都发现不了——必须用真实的按键派发来验证。
 
-use gpui::{TestAppContext, VisualTestContext, WindowAppearance, prelude::*};
+use gpui::{
+    Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowAppearance, point, prelude::*,
+    px,
+};
 use nn_core::{EncodingId, Language, LineEnding, TextDocument, detect_language};
 
 use super::{CodeEditor, DocumentMeta, EditorEvent};
@@ -381,4 +384,150 @@ async fn set_path_updates_path_and_language(cx: &mut TestAppContext) {
     });
     assert_eq!(lang, "markdown");
     assert_eq!(saved_path, Some(path));
+}
+
+/// 恢复快照：正文替换、光标归零、标记为脏。
+#[gpui::test]
+async fn restore_text_replaces_content_and_marks_dirty(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "旧内容").await;
+    editor.update(&mut cx, |e, cx| e.restore_text("恢复的标题\n正文", cx));
+    let (text, dirty, cursor) =
+        editor.read_with(&cx, |e, _| (e.text(), e.is_dirty(), e.cursor_offset()));
+    assert_eq!(text, "恢复的标题\n正文");
+    assert!(dirty, "恢复出来的内容必须标脏，等待用户保存");
+    assert_eq!(cursor, 0);
+    // 撤销历史被清空：恢复后 Ctrl+Z 不应把旧文档带回来
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "恢复的标题\n正文",
+        "恢复后撤销历史应为空"
+    );
+    cx.simulate_keystrokes("end");
+    let first_line_end = text.find('\n').unwrap_or(text.len());
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.cursor_offset()),
+        first_line_end
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 滚动条（真实鼠标事件链路）
+// ---------------------------------------------------------------------------
+
+/// 拖动右侧滚动条滑块应改变编辑器滚动位置（元素 / 命中测试 / 拖拽状态
+/// 都在真实窗口里跑一遍）。
+#[gpui::test]
+async fn dragging_scrollbar_thumb_scrolls_editor(cx: &mut TestAppContext) {
+    let text = (0..300).map(|i| format!("line {i}\n")).collect::<String>();
+    let (mut cx, editor) = open(cx, &text).await;
+    let bounds = editor
+        .read_with(&cx, |e, _| e.element_bounds.get())
+        .expect("首帧应写入布局边界");
+    // 滑块初始位于顶部：轨道左右各 4px 内边距，滑块最小长 32px
+    let x = bounds.origin.x + bounds.size.width - px(6.);
+    let y = bounds.origin.y + px(20.);
+    cx.simulate_mouse_down(point(x, y), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        point(x, y + px(120.)),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        point(x, y + px(120.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    let (scroll, max) = editor.read_with(&cx, |e, _| (e.scroll.offset(), e.scroll.max()));
+    assert!(max > 0.0, "长文档应有可滚动空间");
+    assert!(scroll > 0.0, "拖动滑块后应滚动，scroll={scroll}");
+    assert!(scroll <= max, "滚动位置不能超过上限");
+}
+
+/// 滚轮滚动后，滚动条读到的位置与内容偏移一致。
+#[gpui::test]
+async fn wheel_scroll_updates_shared_scroll_state(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase};
+    let text = (0..300).map(|i| format!("line {i}\n")).collect::<String>();
+    let (mut cx, editor) = open(cx, &text).await;
+    let bounds = editor
+        .read_with(&cx, |e, _| e.element_bounds.get())
+        .expect("首帧应写入布局边界");
+    cx.simulate_event(ScrollWheelEvent {
+        position: bounds.origin + point(px(40.), px(40.)),
+        delta: ScrollDelta::Lines(point(0., -3.)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Started,
+    });
+    let (scroll, max) = editor.read_with(&cx, |e, _| (e.scroll.offset(), e.scroll.max()));
+    assert!(scroll > 0.0, "向下滚轮应增加滚动位置");
+    assert!(scroll <= max, "滚动位置不能超过上限");
+}
+
+/// 点击轨道空白处（滑块之外）应跳转到对应比例位置。
+#[gpui::test]
+async fn clicking_scrollbar_track_jumps(cx: &mut TestAppContext) {
+    let text = (0..300).map(|i| format!("line {i}\n")).collect::<String>();
+    let (mut cx, editor) = open(cx, &text).await;
+    let bounds = editor
+        .read_with(&cx, |e, _| e.element_bounds.get())
+        .expect("首帧应写入布局边界");
+    let x = bounds.origin.x + bounds.size.width - px(6.);
+    let y = bounds.origin.y + bounds.size.height * 0.8;
+    cx.simulate_click(point(x, y), Modifiers::default());
+    let (scroll, max) = editor.read_with(&cx, |e, _| (e.scroll.offset(), e.scroll.max()));
+    assert!(
+        scroll > max * 0.5,
+        "点击轨道下半部应跳到靠后的位置：{scroll}/{max}"
+    );
+    assert!(scroll <= max);
+}
+
+/// 内容不足一屏时不显示滚动条，拖动也不会滚动。
+#[gpui::test]
+async fn short_document_has_no_scrollbar(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "只有两行\n第二行").await;
+    let bounds = editor
+        .read_with(&cx, |e, _| e.element_bounds.get())
+        .expect("首帧应写入布局边界");
+    let x = bounds.origin.x + bounds.size.width - px(6.);
+    let y = bounds.origin.y + px(40.);
+    cx.simulate_mouse_down(point(x, y), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        point(x, y + px(120.)),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        point(x, y + px(120.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    let (scroll, max) = editor.read_with(&cx, |e, _| (e.scroll.offset(), e.scroll.max()));
+    assert_eq!(max, 0.0, "内容不足一屏时上限应为 0");
+    assert_eq!(scroll, 0.0, "没有滚动条时拖动不应滚动");
+}
+
+/// 菜单命令入口与快捷键共用实现：查找会打开面板，撤销会回退编辑。
+#[gpui::test]
+async fn editor_commands_match_shortcut_behavior(cx: &mut TestAppContext) {
+    use super::EditorCommand;
+    let (mut cx, editor) = open(cx, "").await;
+    cx.simulate_input("abc");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.run_command(EditorCommand::Undo, window, cx)
+        });
+    });
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "", "撤销应回退输入");
+
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.run_command(EditorCommand::Find, window, cx)
+        });
+    });
+    assert!(
+        editor.read_with(&cx, |e, _| e.search_state().0),
+        "查找应打开面板"
+    );
 }

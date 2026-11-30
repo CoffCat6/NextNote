@@ -11,7 +11,7 @@ pub mod scrollbar;
 pub mod text_input;
 pub mod theme;
 
-pub use editor::{CodeEditor, DocumentMeta, EditorEvent, EditorPrefs};
+pub use editor::{CodeEditor, DocumentMeta, EditorCommand, EditorEvent, EditorPrefs};
 pub use highlight_bridge::{
     ItalicFontFallback, cached_italic_fallback, cached_italic_fallback_for_family, code_line_runs,
     code_syntax, ensure_italic_fallback, pick_italic_fallback_with_probe,

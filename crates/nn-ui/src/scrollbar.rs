@@ -18,6 +18,91 @@ pub enum ScrollbarAxis {
     Horizontal,
 }
 
+/// 滚动位置模型：滚动条只负责展示与拖拽，读写位置交给具体实现。
+///
+/// 这样既能接 GPUI 的 [`ScrollHandle`]（nextmd 的滚动容器），也能接编辑器
+/// 自己的滚动状态（[`ScrollState`]），不必两套滚动条。
+pub trait ScrollModel: Clone + 'static {
+    fn scroll_offset(&self, axis: ScrollbarAxis) -> f32;
+    fn scroll_max(&self, axis: ScrollbarAxis) -> f32;
+    fn scroll_to(&self, axis: ScrollbarAxis, value: f32);
+}
+
+impl ScrollModel for ScrollHandle {
+    fn scroll_offset(&self, axis: ScrollbarAxis) -> f32 {
+        let offset = self.offset();
+        match axis {
+            ScrollbarAxis::Vertical => (-f32::from(offset.y)).max(0.0),
+            ScrollbarAxis::Horizontal => (-f32::from(offset.x)).max(0.0),
+        }
+    }
+
+    fn scroll_max(&self, axis: ScrollbarAxis) -> f32 {
+        let max = self.max_offset();
+        match axis {
+            ScrollbarAxis::Vertical => f32::from(max.height),
+            ScrollbarAxis::Horizontal => f32::from(max.width),
+        }
+    }
+
+    fn scroll_to(&self, axis: ScrollbarAxis, value: f32) {
+        let cur = self.offset();
+        match axis {
+            ScrollbarAxis::Vertical => ScrollHandle::set_offset(self, point(cur.x, px(-value))),
+            ScrollbarAxis::Horizontal => ScrollHandle::set_offset(self, point(px(-value), cur.y)),
+        }
+    }
+}
+
+/// 自绘滚动状态（编辑器用）：不依赖 GPUI 的 `ScrollHandle`，由渲染层每帧
+/// 回写内容高度对应的上限，滚动条拖拽 / 滚轮 / 光标跟随共用同一份位置。
+#[derive(Clone, Default)]
+pub struct ScrollState {
+    inner: Rc<ScrollStateInner>,
+}
+
+#[derive(Default)]
+struct ScrollStateInner {
+    offset: Cell<f32>,
+    max: Cell<f32>,
+}
+
+impl ScrollState {
+    /// 当前滚动位置（px，>= 0）。
+    pub fn offset(&self) -> f32 {
+        self.inner.offset.get()
+    }
+
+    /// 当前可滚动上限（px，>= 0），由渲染层按内容高度与视口写入。
+    pub fn max(&self) -> f32 {
+        self.inner.max.get()
+    }
+
+    pub fn set_offset(&self, value: f32) {
+        self.inner.offset.set(value.max(0.0));
+    }
+
+    pub fn set_max(&self, value: f32) {
+        self.inner.max.set(value.max(0.0));
+    }
+}
+
+impl ScrollModel for ScrollState {
+    fn scroll_offset(&self, _axis: ScrollbarAxis) -> f32 {
+        self.offset()
+    }
+
+    fn scroll_max(&self, _axis: ScrollbarAxis) -> f32 {
+        self.max()
+    }
+
+    fn scroll_to(&self, _axis: ScrollbarAxis, value: f32) {
+        self.set_offset(value);
+        // 拖拽时 `Scrollbar` 会 window.refresh()，这里只需钳到上限
+        self.inner.offset.set(self.offset().min(self.max()));
+    }
+}
+
 /// 跨帧持久化的滚动条拖拽状态（轻量 `Rc<Cell>`，避免向各视图侵入额外事件处理）。
 #[derive(Clone, Default)]
 pub struct ScrollbarState {
@@ -63,10 +148,10 @@ pub fn scroll_pos_from_pointer(
     (thumb_pos / slack) * max_scroll
 }
 
-/// 绑定到 `ScrollHandle` 的轻量自绘滚动条元素，需置于对应滚动容器的同级覆盖位置。
-pub struct Scrollbar {
+/// 绑定到 [`ScrollModel`] 的轻量自绘滚动条元素，需置于对应滚动容器的同级覆盖位置。
+pub struct Scrollbar<M: ScrollModel = ScrollHandle> {
     axis: ScrollbarAxis,
-    handle: ScrollHandle,
+    model: M,
     state: ScrollbarState,
     thumb_rest: gpui::Hsla,
     thumb_hover: gpui::Hsla,
@@ -76,21 +161,16 @@ pub struct Scrollbar {
     track_hover: gpui::Hsla,
 }
 
-impl Scrollbar {
-    pub fn vertical(handle: ScrollHandle, state: ScrollbarState, theme: &Theme) -> Self {
-        Self::new(ScrollbarAxis::Vertical, handle, state, theme)
+impl<M: ScrollModel> Scrollbar<M> {
+    pub fn vertical(model: M, state: ScrollbarState, theme: &Theme) -> Self {
+        Self::new(ScrollbarAxis::Vertical, model, state, theme)
     }
 
-    pub fn horizontal(handle: ScrollHandle, state: ScrollbarState, theme: &Theme) -> Self {
-        Self::new(ScrollbarAxis::Horizontal, handle, state, theme)
+    pub fn horizontal(model: M, state: ScrollbarState, theme: &Theme) -> Self {
+        Self::new(ScrollbarAxis::Horizontal, model, state, theme)
     }
 
-    fn new(
-        axis: ScrollbarAxis,
-        handle: ScrollHandle,
-        state: ScrollbarState,
-        theme: &Theme,
-    ) -> Self {
+    fn new(axis: ScrollbarAxis, model: M, state: ScrollbarState, theme: &Theme) -> Self {
         let mut thumb_rest: gpui::Hsla = rgb(theme.muted).into();
         thumb_rest.a = 0.68;
         let mut thumb_hover: gpui::Hsla = rgb(theme.blue).into();
@@ -105,7 +185,7 @@ impl Scrollbar {
         track_hover.a = 0.45;
         Self {
             axis,
-            handle,
+            model,
             state,
             thumb_rest,
             thumb_hover,
@@ -117,20 +197,18 @@ impl Scrollbar {
     }
 
     fn axis_metrics(&self, bounds: Bounds<Pixels>) -> Option<(f32, f32, f32, f32, f32)> {
-        let max_offset = self.handle.max_offset();
-        let offset = self.handle.offset();
         let pad = 4.0;
         let (track_len, max_scroll, scroll_pos, min_thumb) = match self.axis {
             ScrollbarAxis::Vertical => (
                 (f32::from(bounds.size.height) - pad * 2.0).max(0.0),
-                f32::from(max_offset.height),
-                (-f32::from(offset.y)).max(0.0),
+                self.model.scroll_max(ScrollbarAxis::Vertical),
+                self.model.scroll_offset(ScrollbarAxis::Vertical),
                 32.0,
             ),
             ScrollbarAxis::Horizontal => (
                 (f32::from(bounds.size.width) - pad * 2.0).max(0.0),
-                f32::from(max_offset.width),
-                (-f32::from(offset.x)).max(0.0),
+                self.model.scroll_max(ScrollbarAxis::Horizontal),
+                self.model.scroll_offset(ScrollbarAxis::Horizontal),
                 28.0,
             ),
         };
@@ -139,16 +217,12 @@ impl Scrollbar {
         Some((pad, track_len, max_scroll, thumb_pos, thumb_len))
     }
 
-    fn apply_scroll_pos(handle: &ScrollHandle, axis: ScrollbarAxis, new_pos: f32) {
-        let cur = handle.offset();
-        match axis {
-            ScrollbarAxis::Vertical => handle.set_offset(point(cur.x, px(-new_pos))),
-            ScrollbarAxis::Horizontal => handle.set_offset(point(px(-new_pos), cur.y)),
-        }
+    fn apply_scroll_pos(model: &M, axis: ScrollbarAxis, new_pos: f32) {
+        model.scroll_to(axis, new_pos);
     }
 }
 
-impl gpui::IntoElement for Scrollbar {
+impl<M: ScrollModel> gpui::IntoElement for Scrollbar<M> {
     type Element = Self;
 
     fn into_element(self) -> Self::Element {
@@ -156,7 +230,7 @@ impl gpui::IntoElement for Scrollbar {
     }
 }
 
-impl Element for Scrollbar {
+impl<M: ScrollModel> Element for Scrollbar<M> {
     type RequestLayoutState = ();
     type PrepaintState = Option<Hitbox>;
 
@@ -205,11 +279,7 @@ impl Element for Scrollbar {
         window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
-        let max_offset = self.handle.max_offset();
-        let max_scroll = match self.axis {
-            ScrollbarAxis::Vertical => f32::from(max_offset.height),
-            ScrollbarAxis::Horizontal => f32::from(max_offset.width),
-        };
+        let max_scroll = self.model.scroll_max(self.axis);
         if max_scroll <= 1.0 && self.state.drag_grab_offset.get().is_none() {
             return None;
         }
@@ -266,7 +336,12 @@ impl Element for Scrollbar {
             }
         };
         let mut thumb_quad = fill(thumb_bounds, thumb_color);
-        thumb_quad.corner_radii = 999.0.into();
+        // 圆角取短边一半：999px 的半径在 gpui 0.2.2 的 SDF 里会退化，整个滑块画不出来
+        let radius = match self.axis {
+            ScrollbarAxis::Vertical => f32::from(thumb_bounds.size.width) * 0.5,
+            ScrollbarAxis::Horizontal => f32::from(thumb_bounds.size.height) * 0.5,
+        };
+        thumb_quad.corner_radii = px(radius).into();
         thumb_quad.border_widths = gpui::Edges::all(px(1.0));
         thumb_quad.border_color = if active_visual {
             thumb_color
@@ -288,7 +363,7 @@ impl Element for Scrollbar {
         };
 
         let hitbox = prepaint.clone();
-        let handle_down = self.handle.clone();
+        let model_down = self.model.clone();
         let drag_down = self.state.drag_grab_offset.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
@@ -304,7 +379,7 @@ impl Element for Scrollbar {
                 let centered = thumb_len * 0.5;
                 let new_pos =
                     scroll_pos_from_pointer(rel, centered, track_len, thumb_len, max_scroll);
-                Self::apply_scroll_pos(&handle_down, axis, new_pos);
+                Self::apply_scroll_pos(&model_down, axis, new_pos);
                 centered
             };
             drag_down.set(Some(grab));
@@ -312,7 +387,7 @@ impl Element for Scrollbar {
             window.refresh();
         });
 
-        let handle_move = self.handle.clone();
+        let model_move = self.model.clone();
         let drag_move = self.state.drag_grab_offset.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _cx| {
             if phase != DispatchPhase::Capture {
@@ -321,7 +396,7 @@ impl Element for Scrollbar {
             if let Some(grab) = drag_move.get() {
                 let rel = pointer_axis(event.position);
                 let new_pos = scroll_pos_from_pointer(rel, grab, track_len, thumb_len, max_scroll);
-                Self::apply_scroll_pos(&handle_move, axis, new_pos);
+                Self::apply_scroll_pos(&model_move, axis, new_pos);
                 window.refresh();
             }
         });
@@ -352,6 +427,22 @@ mod tests {
         let (pos, len) = compute_thumb_metrics(400.0, 10000.0, 5000.0, 28.0).unwrap();
         assert!((len - 28.0).abs() < 1e-4);
         assert!((pos - (400.0 - 28.0) * 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn scroll_state_clamps_drag_to_known_max() {
+        let state = ScrollState::default();
+        state.set_max(100.0);
+        state.scroll_to(ScrollbarAxis::Vertical, 150.0);
+        assert_eq!(state.offset(), 100.0, "拖拽不能超过已知上限");
+        state.scroll_to(ScrollbarAxis::Vertical, -20.0);
+        assert_eq!(state.offset(), 0.0);
+        state.set_offset(-5.0);
+        assert_eq!(state.offset(), 0.0, "负偏移归零");
+        // 上限未知（首帧前）时钳到 0，避免滚动条把内容推到空白
+        state.set_max(0.0);
+        state.scroll_to(ScrollbarAxis::Vertical, 80.0);
+        assert_eq!(state.offset(), 0.0);
     }
 
     #[test]
