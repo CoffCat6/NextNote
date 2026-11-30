@@ -18,6 +18,26 @@ pub enum LineEnding {
     Cr,
 }
 
+impl LineEnding {
+    /// 稳定 id（恢复快照 / 设置持久化用）。
+    pub fn id(self) -> &'static str {
+        match self {
+            LineEnding::Lf => "lf",
+            LineEnding::Crlf => "crlf",
+            LineEnding::Cr => "cr",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "lf" => Some(LineEnding::Lf),
+            "crlf" => Some(LineEnding::Crlf),
+            "cr" => Some(LineEnding::Cr),
+            _ => None,
+        }
+    }
+}
+
 /// 按主导换行检测文本风格；混合文件取出现次数最多者，无换行返回 `Lf`。
 pub fn detect_line_ending(text: &str) -> LineEnding {
     let crlf = text.matches("\r\n").count();
@@ -80,5 +100,18 @@ mod tests {
             apply_line_ending(&normalized, LineEnding::Cr),
             "# 标题\r\r正文甲\r正文乙\r"
         );
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+
+    #[test]
+    fn ids_roundtrip() {
+        for eol in [LineEnding::Lf, LineEnding::Crlf, LineEnding::Cr] {
+            assert_eq!(LineEnding::from_id(eol.id()), Some(eol));
+        }
+        assert_eq!(LineEnding::from_id("unknown"), None);
     }
 }

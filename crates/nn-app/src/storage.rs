@@ -109,6 +109,10 @@ pub struct RecoveryDoc {
     pub content: String,
     /// 写入时间（Unix 秒），加载时新的在前。
     pub saved_at: u64,
+    /// 快照写入时的编码 id（`EncodingId::id`）；旧快照为 None。
+    pub encoding: Option<String>,
+    /// 快照写入时的换行风格 id（`LineEnding::id`）；旧快照为 None。
+    pub eol: Option<String>,
 }
 
 impl RecoveryDoc {
@@ -141,8 +145,14 @@ pub fn override_cache_dir(dir: PathBuf) -> bool {
 }
 
 /// 写一个标签的快照（覆盖同 id 的旧快照）。
-pub fn write_recovery_doc(id: u64, doc_path: Option<&Path>, content: &str) -> std::io::Result<()> {
-    write_recovery_doc_in(&cache_dir(), id, doc_path, content)
+pub fn write_recovery_doc(
+    id: u64,
+    doc_path: Option<&Path>,
+    content: &str,
+    encoding: Option<&str>,
+    eol: Option<&str>,
+) -> std::io::Result<()> {
+    write_recovery_doc_in(&cache_dir(), id, doc_path, content, encoding, eol)
 }
 
 /// 读取全部恢复快照（新的在前）；没有时返回空列表。
@@ -174,6 +184,8 @@ fn write_recovery_doc_in(
     id: u64,
     doc_path: Option<&Path>,
     content: &str,
+    encoding: Option<&str>,
+    eol: Option<&str>,
 ) -> std::io::Result<()> {
     let dir = recovery_dir_in(cache);
     fs::create_dir_all(&dir)?;
@@ -181,6 +193,8 @@ fn write_recovery_doc_in(
         id,
         path: doc_path.map(Path::to_path_buf),
         content: content.to_string(),
+        encoding: encoding.map(str::to_string),
+        eol: eol.map(str::to_string),
         saved_at: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -231,6 +245,8 @@ fn load_legacy_recovery(cache: &Path) -> Option<RecoveryDoc> {
         path: (!meta.is_empty()).then(|| PathBuf::from(meta)),
         content: content.to_string(),
         saved_at,
+        encoding: None,
+        eol: None,
     })
 }
 
@@ -254,6 +270,35 @@ fn clear_all_recovery_in(cache: &Path) {
         }
     }
     let _ = fs::remove_file(cache.join(RECOVERY_FILE));
+}
+
+// ---------------------------------------------------------------------------
+// 文件戳（外部修改检测）
+// ---------------------------------------------------------------------------
+
+/// 文件的可比较指纹：修改时间 + 长度。
+///
+/// 只用于「是否发生外部修改」的快速判断，不读取文件内容；同长度且同一
+/// 时间戳（极少数粗粒度文件系统）可能漏检，后续轮询若时间戳变化仍会发现。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    mtime: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+impl FileStamp {
+    /// 读取文件戳；文件不存在 / 无权限时返回 None。
+    pub fn read(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            mtime: meta.modified().ok(),
+            len: meta.len(),
+        })
+    }
+
+    pub fn same(self, other: FileStamp) -> bool {
+        self.len == other.len && self.mtime == other.mtime
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -457,6 +502,16 @@ pub struct SessionState {
     /// 窗口几何；从未记录时为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
+    /// 侧边栏是否展开（旧文件缺字段时默认展开）。
+    #[serde(default = "default_sidebar_open")]
+    pub sidebar_open: bool,
+    /// 侧边栏的工作区根目录（旧文件为 None）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_root: Option<PathBuf>,
+}
+
+fn default_sidebar_open() -> bool {
+    true
 }
 
 fn is_zero(value: &usize) -> bool {
@@ -517,6 +572,8 @@ impl SessionState {
             cursor_col: view.1,
             scroll_line: view.2,
             window: None,
+            sidebar_open: default_sidebar_open(),
+            workspace_root: None,
         }
     }
 
@@ -634,8 +691,16 @@ mod tests {
     fn recovery_roundtrip_multiple_documents() {
         let dir = temp_dir("recovery-multi");
         // 两个标签先后写：互不覆盖
-        write_recovery_doc_in(&dir, 1, Some(Path::new("/home/zy/笔记.txt")), "内容甲").unwrap();
-        write_recovery_doc_in(&dir, 2, None, "\n首行为空的内容").unwrap();
+        write_recovery_doc_in(
+            &dir,
+            1,
+            Some(Path::new("/home/zy/笔记.txt")),
+            "内容甲",
+            Some("gbk"),
+            Some("crlf"),
+        )
+        .unwrap();
+        write_recovery_doc_in(&dir, 2, None, "\n首行为空的内容", None, None).unwrap();
         let docs = load_recovery_docs_in(&dir);
         assert_eq!(docs.len(), 2, "两个标签的快照都应保留");
         // 新的在前（同一秒内按 id 兜底），且内容完整
@@ -646,9 +711,21 @@ mod tests {
         assert_eq!(docs[1].id, 1);
         assert_eq!(docs[1].path, Some(PathBuf::from("/home/zy/笔记.txt")));
         assert_eq!(docs[1].display_name(), "笔记.txt");
+        // 编码 / 换行随快照保存，供恢复时保真
+        assert_eq!(docs[1].encoding.as_deref(), Some("gbk"));
+        assert_eq!(docs[1].eol.as_deref(), Some("crlf"));
+        assert_eq!(docs[0].encoding, None);
 
         // 同 id 重写 = 覆盖，不产生第二份
-        write_recovery_doc_in(&dir, 1, Some(Path::new("/tmp/b.rs")), "fn main() {\n}\n").unwrap();
+        write_recovery_doc_in(
+            &dir,
+            1,
+            Some(Path::new("/tmp/b.rs")),
+            "fn main() {\n}\n",
+            None,
+            None,
+        )
+        .unwrap();
         let docs = load_recovery_docs_in(&dir);
         assert_eq!(docs.len(), 2);
         let b = docs.iter().find(|doc| doc.id == 1).unwrap();
@@ -659,8 +736,8 @@ mod tests {
     #[test]
     fn recovery_clear_single_and_all() {
         let dir = temp_dir("recovery-clear");
-        write_recovery_doc_in(&dir, 1, Some(Path::new("/tmp/a")), "a").unwrap();
-        write_recovery_doc_in(&dir, 2, None, "b").unwrap();
+        write_recovery_doc_in(&dir, 1, Some(Path::new("/tmp/a")), "a", None, None).unwrap();
+        write_recovery_doc_in(&dir, 2, None, "b", None, None).unwrap();
         clear_recovery_doc_in(&dir, 1);
         let docs = load_recovery_docs_in(&dir);
         assert_eq!(docs.len(), 1);
@@ -695,7 +772,7 @@ mod tests {
     #[test]
     fn recovery_skips_corrupt_snapshot_but_keeps_others() {
         let dir = temp_dir("recovery-corrupt");
-        write_recovery_doc_in(&dir, 1, Some(Path::new("/tmp/good")), "good").unwrap();
+        write_recovery_doc_in(&dir, 1, Some(Path::new("/tmp/good")), "good", None, None).unwrap();
         fs::write(dir.join(RECOVERY_DIR).join("tab-2.json"), "{ 不是 json").unwrap();
         fs::write(dir.join(RECOVERY_DIR).join("notes.txt"), "无关文件").unwrap();
         let docs = load_recovery_docs_in(&dir);
@@ -709,7 +786,9 @@ mod tests {
         .unwrap();
         let docs = load_recovery_docs_in(&dir);
         assert_eq!(docs.len(), 2);
-        assert!(docs.iter().any(|doc| doc.content == "仅正文"));
+        let minimal = docs.iter().find(|doc| doc.content == "仅正文").unwrap();
+        assert_eq!(minimal.encoding, None, "旧快照缺字段按 None 处理");
+        assert_eq!(minimal.eol, None);
     }
 
     #[test]
@@ -720,6 +799,21 @@ mod tests {
     }
 
     // --- 最近文件 ---
+
+    #[test]
+    fn file_stamp_detects_missing_and_modified_files() {
+        let dir = temp_dir("stamp");
+        let path = dir.join("note.txt");
+        assert!(FileStamp::read(&path).is_none(), "不存在时无指纹");
+        fs::write(&path, "first").unwrap();
+        let first = FileStamp::read(&path).unwrap();
+        assert!(first.same(first));
+        // 长度变化必然被视为已修改
+        fs::write(&path, "second content").unwrap();
+        let second = FileStamp::read(&path).unwrap();
+        assert!(!first.same(second));
+        assert!(second.same(FileStamp::read(&path).unwrap()));
+    }
 
     #[test]
     fn recents_dedup_and_cap() {
@@ -810,6 +904,8 @@ mod tests {
                 x: Some(100.0),
                 y: Some(60.0),
             }),
+            sidebar_open: true,
+            workspace_root: None,
         };
         save_session_in(&dir, &state).unwrap();
         let loaded = load_session_in(&dir).unwrap();
@@ -984,6 +1080,8 @@ mod tests {
                 x: None,
                 y: None,
             }),
+            sidebar_open: true,
+            workspace_root: Some(PathBuf::from("/tmp/项目")),
         };
         save_session_in(&dir, &state).unwrap();
         let raw = fs::read_to_string(dir.join(SESSION_FILE)).unwrap();
@@ -1006,6 +1104,7 @@ mod tests {
             SessionState {
                 open_paths: vec![PathBuf::from("/tmp/only.txt")],
                 cursor_line: 3,
+                sidebar_open: true,
                 ..Default::default()
             }
         );

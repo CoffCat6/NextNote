@@ -15,9 +15,12 @@
 //! 标签：顺序 / 路径 / 活动索引由 `nextnote::tabs::TabSet` 管理（headless
 //! 可测），本文件只负责实体生命周期、焦点与持久化编排。
 
+mod encoding_picker;
 mod menu_bar;
+mod quick_open;
 mod selftest;
 mod settings_ui;
+mod sidebar;
 mod single_instance;
 mod watcher;
 
@@ -30,7 +33,7 @@ use gpui::{
     Window, WindowBounds, WindowOptions, actions, prelude::*, px, rgb, size,
 };
 use nextnote::settings::Settings;
-use nextnote::storage::{self, RecoveryDoc, SessionState};
+use nextnote::storage::{self, FileStamp, RecoveryDoc, SessionState};
 use nextnote::tabs::TabSet;
 use nn_core::{
     EncodingId, LineEnding, TextDocument, decode, detect_language, detect_line_ending, is_binary,
@@ -55,7 +58,11 @@ actions!(
         OpenMenuFile,
         OpenMenuEdit,
         OpenMenuView,
-        OpenMenuHelp
+        OpenMenuHelp,
+        QuickOpen,
+        QuickOpenAccept,
+        QuickOpenCancel,
+        ToggleSidebar
     ]
 );
 
@@ -72,6 +79,21 @@ struct Tab {
     id: u64,
     editor: Entity<CodeEditor>,
     autosave_task: Option<Task<()>>,
+    /// 上次从磁盘加载 / 写盘时的文件戳，用于外部修改检测。
+    stamp: Option<FileStamp>,
+}
+
+/// 外部修改引发的冲突（本地有未保存改动，不能直接重载）。
+struct FileConflict {
+    tab_id: u64,
+    path: PathBuf,
+}
+
+/// 冲突处理方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConflictAction {
+    Reload,
+    KeepLocal,
 }
 
 /// 等待「另存为」结果的标签。
@@ -107,6 +129,16 @@ struct Root {
     settings_open: bool,
     /// 当前展开的菜单（文件 / 编辑 / 视图 / 帮助）。
     open_menu: Option<menu_bar::MenuKind>,
+    /// 快速打开面板（`Ctrl+P`）。
+    quick_open: Option<quick_open::QuickOpenState>,
+    /// 编码选择面板。
+    encoding_picker: Option<encoding_picker::EncodingPickerState>,
+    /// 文件树侧栏（数据与展开状态）。
+    sidebar: sidebar::SidebarState,
+    /// 侧栏是否显示。
+    sidebar_open: bool,
+    /// 本地有改动、磁盘又被外部修改的文件（浮动提示，不抢焦点）。
+    conflicts: Vec<FileConflict>,
     /// 真实窗口自测模式：不写最近文件 / 会话（不污染用户数据）。
     selftest: bool,
 }
@@ -136,6 +168,7 @@ fn main() {
 
         cx.bind_keys(nn_ui::editor::keybindings());
         cx.bind_keys(app_keybindings());
+        cx.bind_keys(quick_open_keybindings());
 
         let session = (!selftest && settings.restore_session)
             .then(storage::load_session)
@@ -168,6 +201,33 @@ fn main() {
         let prefs = editor_prefs(&settings);
         let show_line_numbers = settings.show_line_numbers;
         let autosave_delay = settings.autosave_delay();
+        // 工作区根：命令行文件所在目录；否则沿用上次会话的工作区；最后退回当前目录
+        let first_file_dir = initial_tabs.iter().find_map(|tab| {
+            tab.loaded
+                .meta
+                .path
+                .as_deref()
+                .and_then(|path| path.parent())
+                .map(Path::to_path_buf)
+        });
+        let workspace_root = if args.is_empty() {
+            session
+                .as_ref()
+                .and_then(|session| session.workspace_root.clone())
+                .or(first_file_dir)
+        } else {
+            first_file_dir.or_else(|| {
+                session
+                    .as_ref()
+                    .and_then(|session| session.workspace_root.clone())
+            })
+        }
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+        let sidebar_open = session
+            .as_ref()
+            .map(|session| session.sidebar_open)
+            .unwrap_or(true);
 
         let root_settings = settings.clone();
         let root_prefs = prefs.clone();
@@ -203,6 +263,11 @@ fn main() {
                         modal_focus: cx.focus_handle(),
                         settings_open: false,
                         open_menu: None,
+                        quick_open: None,
+                        encoding_picker: None,
+                        sidebar: sidebar::SidebarState::new(workspace_root.clone()),
+                        sidebar_open,
+                        conflicts: Vec::new(),
                         selftest,
                     });
                     // Root 实体创建之后再建标签并订阅事件（§4.3：在实体构造
@@ -236,6 +301,32 @@ fn main() {
             })
             .unwrap();
 
+        // 外部修改检测：watcher 事件触发即时扫描，兜底每 ~1.2s 轮询一次。
+        // 扫描只比较 mtime + 长度；干净文档自动重载，脏文档弹冲突面板。
+        let poll_root = root_entity.clone();
+        cx.spawn(async move |cx| {
+            let mut last_event = watcher::epochs().0;
+            let mut ticks = 0u32;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                ticks = ticks.wrapping_add(1);
+                let (event, _) = watcher::epochs();
+                if event == last_event && !ticks.is_multiple_of(4) {
+                    continue;
+                }
+                last_event = event;
+                if poll_root
+                    .update(cx, |root, cx| root.check_external_changes(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         // 关窗：同步保存会话（打开的文件、光标 / 滚动、窗口几何）
         let close_root = root_entity.clone();
         window
@@ -265,6 +356,32 @@ fn main() {
                     other => eprintln!("未知 NN_RECOVERY_ACTION: {other}"),
                 })
                 .unwrap();
+        }
+
+        // 截图 / 自动化钩子：启动后折叠全部可折叠区域
+        if std::env::var_os("NN_FOLD").is_some() {
+            window
+                .update(cx, |root, window, cx| {
+                    if let Some(editor) = root.active_editor() {
+                        editor.read(cx).focus(window);
+                        window.dispatch_action(Box::new(nn_ui::editor::FoldAll), cx);
+                    }
+                })
+                .unwrap();
+        }
+
+        // 截图 / 自动化钩子：启动后直接打开编码选择面板
+        if std::env::var_os("NN_ENCODING").is_some() {
+            window
+                .update(cx, |root, window, cx| {
+                    encoding_picker::open(root, window, cx)
+                })
+                .unwrap();
+        }
+
+        // 截图 / 自动化钩子：启动后直接打开快速打开面板
+        if std::env::var_os("NN_QUICK_OPEN").is_some() {
+            window.update(cx, quick_open::open).unwrap();
         }
 
         // 截图 / 自动化钩子：启动后直接打开设置面板
@@ -327,6 +444,8 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-shift-tab", PrevTab, C),
         KeyBinding::new("secondary-shift-s", SaveAs, C),
         KeyBinding::new("secondary-comma", ToggleSettings, C),
+        KeyBinding::new("secondary-p", QuickOpen, C),
+        KeyBinding::new("secondary-b", ToggleSidebar, C),
         // 全局保存：焦点在查找框 / 状态栏时也能保存（编辑器内仍由 CodeEditor 处理）
         KeyBinding::new("secondary-s", SaveActive, C),
         KeyBinding::new("secondary-q", QuitApp, C),
@@ -339,6 +458,32 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-e", OpenMenuEdit, C),
         KeyBinding::new("alt-v", OpenMenuView, C),
         KeyBinding::new("alt-h", OpenMenuHelp, C),
+    ]
+}
+
+/// 快速打开面板的键位：编辑 / 上下选择 / Enter 打开 / Esc 关闭。
+///
+/// 只在 `QuickOpen` 上下文生效，查找栏与编辑器不受影响。
+fn quick_open_keybindings() -> Vec<KeyBinding> {
+    const C: Option<&str> = Some("QuickOpen");
+    use nn_ui::text_input as ti;
+    vec![
+        KeyBinding::new("enter", QuickOpenAccept, C),
+        KeyBinding::new("escape", QuickOpenCancel, C),
+        KeyBinding::new("up", ti::Up, C),
+        KeyBinding::new("down", ti::Down, C),
+        KeyBinding::new("backspace", ti::Backspace, C),
+        KeyBinding::new("delete", ti::Delete, C),
+        KeyBinding::new("left", ti::Left, C),
+        KeyBinding::new("right", ti::Right, C),
+        KeyBinding::new("shift-left", ti::SelectLeft, C),
+        KeyBinding::new("shift-right", ti::SelectRight, C),
+        KeyBinding::new("home", ti::Home, C),
+        KeyBinding::new("end", ti::End, C),
+        KeyBinding::new("secondary-a", ti::SelectAll, C),
+        KeyBinding::new("secondary-c", ti::Copy, C),
+        KeyBinding::new("secondary-x", ti::Cut, C),
+        KeyBinding::new("secondary-v", ti::Paste, C),
     ]
 }
 
@@ -428,6 +573,7 @@ impl Root {
         let id = self.next_id;
         self.next_id += 1;
         let LoadedFile { doc, meta, warning } = loaded;
+        let stamp = meta.path.as_deref().and_then(FileStamp::read);
         let theme = self.theme;
         let prefs = self.prefs.clone();
         let show_line_numbers = self.show_line_numbers;
@@ -451,6 +597,7 @@ impl Root {
             id,
             editor,
             autosave_task: None,
+            stamp,
         }
     }
 
@@ -478,6 +625,12 @@ impl Root {
         } else {
             self.tabs.activate(active);
         }
+        if let Some(path) = self
+            .active_editor()
+            .and_then(|editor| editor.read(cx).meta().path.clone())
+        {
+            self.sidebar.reveal(&path);
+        }
     }
 
     /// 新增未命名标签并激活，返回其 id。
@@ -498,6 +651,7 @@ impl Root {
             Ok(loaded) => {
                 let tab = self.make_tab(loaded, cx);
                 self.tabs.push(Some(path.clone()), tab);
+                self.sidebar.reveal(&path);
                 if !self.selftest {
                     let _ = storage::push_recent(&path);
                 }
@@ -654,6 +808,9 @@ impl Root {
             Ok(()) => {
                 watcher::note_self_write();
                 storage::clear_recovery_doc(tab_id);
+                if let Some(index) = self.tab_index(tab_id) {
+                    self.tabs.get_mut(index).expect("刚校验过").item.stamp = FileStamp::read(path);
+                }
                 if !self.selftest {
                     let _ = storage::push_recent(path);
                 }
@@ -679,12 +836,24 @@ impl Root {
             return;
         };
         let editor = self.tabs.get(index).expect("刚校验过").item.editor.clone();
-        let (path, text) = {
+        let (path, text, encoding, eol) = {
             let e = editor.read(cx);
-            (e.meta().path.clone(), e.text())
+            (
+                e.meta().path.clone(),
+                e.text(),
+                e.encoding().id().to_string(),
+                e.eol().id().to_string(),
+            )
         };
-        // 恢复快照同步写（保证非正常退出不丢内容；无路径文档也写）
-        let _ = storage::write_recovery_doc(tab_id, path.as_deref(), &text);
+        // 恢复快照同步写（保证非正常退出不丢内容；无路径文档也写）；
+        // 同时记录编码 / 换行，恢复时不再依赖原文件是否还在
+        let _ = storage::write_recovery_doc(
+            tab_id,
+            path.as_deref(),
+            &text,
+            Some(&encoding),
+            Some(&eol),
+        );
         if path.is_none() {
             if let Some(entry) = self.tabs.get_mut(index) {
                 entry.item.autosave_task = None;
@@ -716,6 +885,14 @@ impl Root {
         if let Some(entry) = self.tabs.get_mut(index) {
             entry.item.autosave_task = None;
         }
+        // 外部修改冲突未决：暂停自动保存，等用户选择重新加载 / 保留本地
+        if self
+            .conflicts
+            .iter()
+            .any(|conflict| conflict.tab_id == tab_id)
+        {
+            return;
+        }
         let editor = self.tabs.get(index).expect("刚校验过").item.editor.clone();
         let (dirty, path) = {
             let e = editor.read(cx);
@@ -733,6 +910,9 @@ impl Root {
             Ok(()) => {
                 watcher::note_self_write();
                 storage::clear_recovery_doc(tab_id);
+                if let Some(index) = self.tab_index(tab_id) {
+                    self.tabs.get_mut(index).expect("刚校验过").item.stamp = FileStamp::read(&path);
+                }
                 editor.update(cx, |editor, cx| {
                     editor.clear_dirty();
                     editor.set_status("已自动保存", cx);
@@ -909,6 +1089,20 @@ impl Root {
         }
     }
 
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        if self.sidebar_open {
+            self.sidebar.refresh();
+            if let Some(path) = self
+                .active_editor()
+                .and_then(|editor| editor.read(cx).meta().path.clone())
+            {
+                self.sidebar.reveal(&path);
+            }
+        }
+        cx.notify();
+    }
+
     fn toggle_menu(&mut self, kind: menu_bar::MenuKind, cx: &mut Context<Self>) {
         if self.modal_open() {
             return;
@@ -966,6 +1160,8 @@ impl Root {
             return; // 恢复提示优先，先决定恢复/丢弃
         }
         self.open_menu = None;
+        self.quick_open = None;
+        self.encoding_picker = None;
         self.settings_open = true;
         window.focus(&self.modal_focus.clone());
         cx.notify();
@@ -1018,6 +1214,273 @@ impl Root {
             });
         }
         cx.notify();
+    }
+
+    // ---- 外部修改检测 ----
+
+    /// 扫描所有有路径的标签：干净文档自动重载，脏文档排队等用户选择。
+    fn check_external_changes(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let paths: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|entry| entry.item.editor.read(cx).meta().path.clone())
+            .collect();
+        watcher::retarget_paths(&paths);
+
+        let ids: Vec<u64> = self.tabs.iter().map(|entry| entry.item.id).collect();
+        let mut changed = false;
+        for id in ids {
+            let Some(index) = self.tab_index(id) else {
+                continue;
+            };
+            let editor = self.tabs.get(index).expect("刚校验过").item.editor.clone();
+            let (path, dirty, stamp) = {
+                let e = editor.read(cx);
+                (
+                    e.meta().path.clone(),
+                    e.is_dirty(),
+                    self.tabs.get(index).expect("刚校验过").item.stamp,
+                )
+            };
+            let Some(path) = path else {
+                continue;
+            };
+            let Some(disk) = FileStamp::read(&path) else {
+                continue; // 删除暂不处理（保留标签内容）
+            };
+            let Some(stamp) = stamp else {
+                // 首次建立基线（例如自测里直接改了 meta.path）
+                if let Some(entry) = self.tabs.get_mut(index) {
+                    entry.item.stamp = Some(disk);
+                }
+                continue;
+            };
+            if stamp.same(disk) {
+                continue;
+            }
+            if !dirty {
+                if self.reload_tab_from_disk(id, cx) {
+                    changed = true;
+                }
+            } else if !self.conflicts.iter().any(|conflict| conflict.tab_id == id) {
+                // 未决定前暂停该标签的自动保存，避免直接覆盖外部修改
+                if let Some(entry) = self.tabs.get_mut(index) {
+                    entry.item.autosave_task = None;
+                }
+                self.conflicts.push(FileConflict { tab_id: id, path });
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// 从磁盘重新加载标签内容（丢弃本地未保存修改，光标 / 滚动尽量保留）。
+    fn reload_tab_from_disk(&mut self, tab_id: u64, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.tab_index(tab_id) else {
+            return false;
+        };
+        let editor = self.tabs.get(index).expect("刚校验过").item.editor.clone();
+        let Some(path) = editor.read(cx).meta().path.clone() else {
+            return false;
+        };
+        let (line, col) = editor.read(cx).line_col();
+        let scroll_line = editor.read(cx).scroll_line();
+        match load_path(&path) {
+            Ok(LoadedFile { doc, meta, warning }) => {
+                editor.update(cx, |editor, cx| {
+                    editor.reload(doc, meta, cx);
+                    editor.restore_cursor(line.saturating_sub(1), col.saturating_sub(1), cx);
+                    editor.set_scroll_line(scroll_line, cx);
+                    match warning {
+                        Some(warning) => editor.set_status(warning, cx),
+                        None => editor.set_status("已重新加载外部修改", cx),
+                    }
+                });
+                storage::clear_recovery_doc(tab_id);
+                if let Some(entry) = self.tabs.get_mut(index) {
+                    entry.path = Some(path.clone());
+                    entry.item.stamp = FileStamp::read(&path);
+                }
+                self.conflicts.retain(|conflict| conflict.tab_id != tab_id);
+                true
+            }
+            Err(err) => {
+                editor.update(cx, |editor, cx| {
+                    editor.set_status(format!("重新加载失败：{err}"), cx)
+                });
+                // 失败也更新基线，避免每轮轮询都重复提示
+                if let Some(entry) = self.tabs.get_mut(index) {
+                    entry.item.stamp = FileStamp::read(&path);
+                }
+                false
+            }
+        }
+    }
+
+    fn resolve_conflict(&mut self, tab_id: u64, action: ConflictAction, cx: &mut Context<Self>) {
+        match action {
+            ConflictAction::Reload => {
+                self.reload_tab_from_disk(tab_id, cx);
+            }
+            ConflictAction::KeepLocal => {
+                let Some(index) = self.tab_index(tab_id) else {
+                    self.conflicts.retain(|conflict| conflict.tab_id != tab_id);
+                    return;
+                };
+                let editor = self.tabs.get(index).expect("刚校验过").item.editor.clone();
+                let path = editor.read(cx).meta().path.clone();
+                if let Some(path) = path
+                    && let Some(entry) = self.tabs.get_mut(index)
+                {
+                    entry.item.stamp = FileStamp::read(&path);
+                }
+                self.conflicts.retain(|conflict| conflict.tab_id != tab_id);
+                editor.update(cx, |editor, cx| {
+                    editor.set_status("已保留本地修改（下次保存会覆盖磁盘内容）", cx)
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn resolve_all_conflicts(&mut self, action: ConflictAction, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self
+            .conflicts
+            .iter()
+            .map(|conflict| conflict.tab_id)
+            .collect();
+        for id in ids {
+            self.resolve_conflict(id, action, cx);
+        }
+    }
+
+    fn conflict_count(&self) -> usize {
+        self.conflicts.len()
+    }
+
+    /// 冲突提示：浮动面板，不抢焦点（用户可以先继续输入）。
+    fn render_conflict_panel(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.conflicts.is_empty() || self.recovery.is_some() || self.settings_open {
+            return None;
+        }
+        let theme = self.theme;
+        let mut card = gpui::div()
+            .id("conflict-panel")
+            .absolute()
+            .left(px(16.))
+            .bottom(px(30.))
+            .w(px(460.))
+            .p_3()
+            .rounded(px(8.))
+            .bg(rgb(theme.surface))
+            .border_1()
+            .border_color(rgb(theme.overlay))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+            )
+            .child(
+                gpui::div()
+                    .text_size(px(13.))
+                    .text_color(rgb(theme.fg))
+                    .child("检测到外部修改"),
+            )
+            .child(
+                gpui::div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.muted))
+                    .child(concat!(
+                        "磁盘文件已被其他程序修改。重新加载会丢弃本地修改；",
+                        "保留本地则之后的保存（含自动保存）会覆盖磁盘文件。"
+                    )),
+            );
+
+        for (index, conflict) in self.conflicts.iter().take(4).enumerate() {
+            let name = conflict
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "未命名".to_string());
+            let tab_id = conflict.tab_id;
+            card = card.child(
+                gpui::div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        gpui::div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.fg))
+                            .child(name),
+                    )
+                    .child(
+                        panel_button(theme, "重新加载", false)
+                            .id(("conflict-reload", index))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                    root.resolve_conflict(tab_id, ConflictAction::Reload, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        panel_button(theme, "保留本地", true)
+                            .id(("conflict-keep", index))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                    root.resolve_conflict(tab_id, ConflictAction::KeepLocal, cx)
+                                }),
+                            ),
+                    ),
+            );
+        }
+        let more = self.conflicts.len().saturating_sub(4);
+        if more > 0 {
+            card = card.child(
+                gpui::div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.muted))
+                    .child(format!("…另有 {more} 个文件")),
+            );
+        }
+        card = card.child(
+            gpui::div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    panel_button(theme, "全部重新加载", false)
+                        .id("conflict-reload-all")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                                root.resolve_all_conflicts(ConflictAction::Reload, cx)
+                            }),
+                        ),
+                )
+                .child(
+                    panel_button(theme, "全部保留", true)
+                        .id("conflict-keep-all")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                                root.resolve_all_conflicts(ConflictAction::KeepLocal, cx)
+                            }),
+                        ),
+                ),
+        );
+        Some(card.into_any_element())
     }
 
     // ---- 崩溃恢复 ----
@@ -1096,6 +1559,8 @@ impl Root {
             })
             .collect();
         let mut session = SessionState::from_open_tabs(&views, self.tabs.active_index());
+        session.sidebar_open = self.sidebar_open;
+        session.workspace_root = Some(self.sidebar.root().to_path_buf());
         session.window = width
             .zip(height)
             .map(|(width, height)| nextnote::storage::WindowState {
@@ -1355,6 +1820,21 @@ impl Root {
     }
 }
 
+/// 冲突面板上的小按钮。
+fn panel_button(theme: Theme, label: &str, primary: bool) -> gpui::Div {
+    gpui::div()
+        .px_2()
+        .py_1()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(rgb(if primary { theme.blue } else { theme.overlay }))
+        .bg(rgb(if primary { theme.blue } else { theme.body_bg }))
+        .text_size(px(11.))
+        .text_color(rgb(if primary { theme.bg } else { theme.fg }))
+        .cursor(CursorStyle::PointingHand)
+        .child(label.to_string())
+}
+
 /// 标签标题：文件名；无路径为「未命名」。
 fn tab_title(path: Option<&Path>, dirty: bool) -> String {
     let name = path
@@ -1369,11 +1849,16 @@ impl gpui::Render for Root {
         let active = self.active_editor();
         let bar = menu_bar::bar(self, cx);
         let strip = self.render_tab_strip(cx);
+        let conflicts = self.render_conflict_panel(cx);
+        let quick_open = quick_open::render(self, cx);
+        let encoding_picker = encoding_picker::render(self, cx);
         let backdrop = menu_bar::backdrop(self, cx);
         let dropdown = menu_bar::dropdown(self, cx);
         let modal = self
             .render_recovery_modal(cx)
             .or_else(|| settings_ui::render(self, cx));
+        let sidebar = self.sidebar_open.then(|| sidebar::render(self, cx));
+        let drop_root = cx.entity().downgrade();
         gpui::div()
             .relative()
             .size_full()
@@ -1391,13 +1876,50 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_quit_app))
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
+            .on_action(cx.listener(Self::on_quick_open))
+            .on_action(cx.listener(Self::on_quick_open_accept))
+            .on_action(cx.listener(Self::on_quick_open_cancel))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_drop::<gpui::ExternalPaths>(move |paths, window, cx| {
+                let dropped: Vec<PathBuf> = paths.paths().to_vec();
+                if dropped.is_empty() {
+                    return;
+                }
+                if let Some(root) = drop_root.upgrade() {
+                    root.update(cx, |root, cx| {
+                        for path in dropped {
+                            root.open_path(path, cx);
+                        }
+                        root.focus_active(window, cx);
+                        root.sync_window_title(window, cx);
+                        cx.notify();
+                    });
+                }
+            })
             .on_action(cx.listener(Self::on_open_menu_file))
             .on_action(cx.listener(Self::on_open_menu_edit))
             .on_action(cx.listener(Self::on_open_menu_view))
             .on_action(cx.listener(Self::on_open_menu_help))
             .child(bar)
-            .child(strip)
-            .child(gpui::div().flex_1().min_h(px(0.)).children(active))
+            .child(
+                gpui::div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .children(sidebar)
+                    .child(
+                        gpui::div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .flex()
+                            .flex_col()
+                            .child(strip)
+                            .child(gpui::div().flex_1().min_h(px(0.)).children(active)),
+                    ),
+            )
+            .children(conflicts)
+            .children(quick_open)
+            .children(encoding_picker)
             .children(backdrop)
             .children(dropdown)
             .children(modal)
@@ -1408,7 +1930,10 @@ impl Root {
     // ---- 键位处理 ----
 
     fn modal_open(&self) -> bool {
-        self.recovery.is_some() || self.settings_open
+        self.recovery.is_some()
+            || self.settings_open
+            || self.quick_open.is_some()
+            || self.encoding_picker.is_some()
     }
 
     fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1468,6 +1993,13 @@ impl Root {
         }
     }
 
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open() {
+            return;
+        }
+        self.toggle_sidebar(cx);
+    }
+
     fn on_save_active(&mut self, _: &SaveActive, _: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open() {
             return;
@@ -1510,6 +2042,28 @@ impl Root {
 
     fn on_open_menu_help(&mut self, _: &OpenMenuHelp, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_menu(menu_bar::MenuKind::Help, cx);
+    }
+
+    fn on_quick_open(&mut self, _: &QuickOpen, window: &mut Window, cx: &mut Context<Self>) {
+        quick_open::open(self, window, cx);
+    }
+
+    fn on_quick_open_accept(
+        &mut self,
+        _: &QuickOpenAccept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        quick_open::accept(self, window, cx);
+    }
+
+    fn on_quick_open_cancel(
+        &mut self,
+        _: &QuickOpenCancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        quick_open::close(self, window, cx);
     }
 }
 
@@ -1566,15 +2120,27 @@ fn load_path(path: &Path) -> Result<LoadedFile, String> {
 
 /// 由恢复快照构造文档：正文取自快照，编码 / 换行尽量沿用磁盘上的原文件。
 fn recovered_loaded(doc: &RecoveryDoc) -> LoadedFile {
-    let (encoding, eol) = doc
-        .path
-        .as_deref()
-        .and_then(|path| std::fs::read(path).ok())
-        .map(|bytes| {
-            let decoded = decode(&bytes);
-            (decoded.encoding, detect_line_ending(&decoded.text))
-        })
-        .unwrap_or((EncodingId::Utf8, LineEnding::Lf));
+    // 快照里记录了编码 / 换行时优先采信；旧快照回退到磁盘原文件，再不行 UTF-8/LF
+    let snapshot_encoding = doc.encoding.as_deref().and_then(EncodingId::from_id);
+    let snapshot_eol = doc.eol.as_deref().and_then(LineEnding::from_id);
+    let (encoding, eol) = match (snapshot_encoding, snapshot_eol) {
+        (Some(encoding), Some(eol)) => (encoding, eol),
+        (fallback_encoding, fallback_eol) => {
+            let disk = doc
+                .path
+                .as_deref()
+                .and_then(|path| std::fs::read(path).ok())
+                .map(|bytes| {
+                    let decoded = decode(&bytes);
+                    (decoded.encoding, detect_line_ending(&decoded.text))
+                })
+                .unwrap_or((EncodingId::Utf8, LineEnding::Lf));
+            (
+                fallback_encoding.unwrap_or(disk.0),
+                fallback_eol.unwrap_or(disk.1),
+            )
+        }
+    };
     let file_name = doc
         .path
         .as_ref()
@@ -1623,5 +2189,44 @@ fn demo() -> LoadedFile {
             language: detect_language("demo.rs", text),
         },
         warning: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovered_snapshot_prefers_saved_encoding_and_eol() {
+        let dir =
+            std::env::temp_dir().join(format!("nextnote-recovered-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.txt");
+        std::fs::write(&path, "磁盘内容").unwrap();
+
+        let snapshot = storage::RecoveryDoc {
+            id: 1,
+            path: Some(path.clone()),
+            content: "快照内容\n".to_string(),
+            saved_at: 0,
+            encoding: Some("gbk".to_string()),
+            eol: Some("crlf".to_string()),
+        };
+        let loaded = recovered_loaded(&snapshot);
+        assert_eq!(loaded.meta.encoding, EncodingId::Gbk, "优先采信快照编码");
+        assert_eq!(loaded.meta.eol, LineEnding::Crlf, "优先采信快照换行");
+        assert_eq!(loaded.doc.text(), "快照内容\n");
+
+        // 旧快照没有编码 / 换行字段：回退到磁盘原文件
+        let legacy = storage::RecoveryDoc {
+            encoding: None,
+            eol: None,
+            ..snapshot
+        };
+        let loaded = recovered_loaded(&legacy);
+        assert_eq!(loaded.meta.encoding, EncodingId::Utf8);
+        assert_eq!(loaded.meta.eol, LineEnding::Lf);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -59,6 +59,8 @@ impl MenuKind {
 pub(super) enum MenuCommand {
     NewTab,
     Open,
+    QuickOpen,
+    Encoding,
     Save,
     SaveAs,
     CloseTab,
@@ -73,6 +75,11 @@ pub(super) enum MenuCommand {
     FindNext,
     FindPrev,
     Replace,
+    ToggleSidebar,
+    Fold,
+    Unfold,
+    FoldAll,
+    UnfoldAll,
     Settings,
     ToggleLineNumbers,
     ThemeSystem,
@@ -88,6 +95,7 @@ pub(super) enum MenuCommand {
 enum Check {
     None,
     LineNumbers,
+    Sidebar,
     Theme(&'static str),
 }
 
@@ -145,6 +153,8 @@ const fn check_item(
 const FILE_MENU: &[MenuEntry] = &[
     item("新建标签", Some("Ctrl+N"), MenuCommand::NewTab),
     item("打开文件…", Some("Ctrl+O"), MenuCommand::Open),
+    item("快速打开…", Some("Ctrl+P"), MenuCommand::QuickOpen),
+    item("编码…", None, MenuCommand::Encoding),
     item("保存", Some("Ctrl+S"), MenuCommand::Save),
     item("另存为…", Some("Ctrl+Shift+S"), MenuCommand::SaveAs),
     item_after_sep("关闭标签", Some("Ctrl+W"), MenuCommand::CloseTab),
@@ -172,6 +182,11 @@ const VIEW_MENU: &[MenuEntry] = &[
         Check::LineNumbers,
         true,
     ),
+    check_item("侧边栏", MenuCommand::ToggleSidebar, Check::Sidebar, false),
+    item_after_sep("折叠当前区域", Some("Ctrl+Shift+["), MenuCommand::Fold),
+    item("展开当前区域", Some("Ctrl+Shift+]"), MenuCommand::Unfold),
+    item("全部折叠", None, MenuCommand::FoldAll),
+    item("全部展开", None, MenuCommand::UnfoldAll),
     item_after_sep("放大字号", Some("Ctrl+="), MenuCommand::ZoomIn),
     item("缩小字号", Some("Ctrl+-"), MenuCommand::ZoomOut),
     check_item(
@@ -305,6 +320,7 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
         let checked = match entry.check {
             Check::None => false,
             Check::LineNumbers => settings.show_line_numbers,
+            Check::Sidebar => root.sidebar_open,
             Check::Theme(mode) => settings.theme_mode == mode,
         };
         let command = entry.command;
@@ -355,6 +371,8 @@ pub(super) fn execute(
     match command {
         MenuCommand::NewTab => root.new_tab(window, cx),
         MenuCommand::Open => root.prompt_open(cx),
+        MenuCommand::QuickOpen => crate::quick_open::open(root, window, cx),
+        MenuCommand::Encoding => crate::encoding_picker::open(root, window, cx),
         MenuCommand::Save => root.save_active(cx),
         MenuCommand::SaveAs => {
             if let Some(id) = root.tabs.active_item().map(|tab| tab.id) {
@@ -375,6 +393,11 @@ pub(super) fn execute(
         MenuCommand::FindNext => window.dispatch_action(Box::new(nn_ui::editor::FindNext), cx),
         MenuCommand::FindPrev => window.dispatch_action(Box::new(nn_ui::editor::FindPrev), cx),
         MenuCommand::Replace => window.dispatch_action(Box::new(nn_ui::editor::Replace), cx),
+        MenuCommand::ToggleSidebar => root.toggle_sidebar(cx),
+        MenuCommand::Fold => window.dispatch_action(Box::new(nn_ui::editor::FoldAtCursor), cx),
+        MenuCommand::Unfold => window.dispatch_action(Box::new(nn_ui::editor::UnfoldAtCursor), cx),
+        MenuCommand::FoldAll => window.dispatch_action(Box::new(nn_ui::editor::FoldAll), cx),
+        MenuCommand::UnfoldAll => window.dispatch_action(Box::new(nn_ui::editor::UnfoldAll), cx),
         MenuCommand::Settings => root.open_settings(window, cx),
         MenuCommand::ToggleLineNumbers => root.toggle_line_numbers(cx),
         MenuCommand::ThemeSystem => root.set_theme_mode("system", cx),

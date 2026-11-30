@@ -216,10 +216,21 @@ pub(super) fn render(
         .child(row(
             theme,
             "自动换行",
-            gpui::div()
-                .text_size(px(11.))
-                .text_color(rgb(theme.muted))
-                .child("待实现（软换行）"),
+            toggle(
+                theme,
+                "settings-word-wrap",
+                "开启",
+                "关闭",
+                settings.word_wrap,
+                cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                    root.settings.word_wrap = true;
+                    root.apply_settings(cx);
+                }),
+                cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                    root.settings.word_wrap = false;
+                    root.apply_settings(cx);
+                }),
+            ),
         ))
         .child(section(theme, "保存"))
         // 自动保存档位

@@ -51,6 +51,55 @@ impl EncodingId {
         }
     }
 
+    /// 稳定 id（设置 / 恢复快照持久化用，不随展示名变化）。
+    pub fn id(self) -> &'static str {
+        match self {
+            EncodingId::Utf8 => "utf-8",
+            EncodingId::Utf8Bom => "utf-8-bom",
+            EncodingId::Utf16Le => "utf-16le",
+            EncodingId::Utf16Be => "utf-16be",
+            EncodingId::Gbk => "gbk",
+            EncodingId::Big5 => "big5",
+            EncodingId::ShiftJis => "shift-jis",
+            EncodingId::Latin1 => "latin1",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "utf-8" => Some(EncodingId::Utf8),
+            "utf-8-bom" => Some(EncodingId::Utf8Bom),
+            "utf-16le" => Some(EncodingId::Utf16Le),
+            "utf-16be" => Some(EncodingId::Utf16Be),
+            "gbk" => Some(EncodingId::Gbk),
+            "big5" => Some(EncodingId::Big5),
+            "shift-jis" => Some(EncodingId::ShiftJis),
+            "latin1" => Some(EncodingId::Latin1),
+            _ => None,
+        }
+    }
+
+    /// 手动编码选择菜单里的展示名（区分 UTF-8 与带 BOM 的 UTF-8）。
+    pub fn picker_label(self) -> &'static str {
+        match self {
+            EncodingId::Utf8 => "UTF-8（无 BOM）",
+            EncodingId::Utf8Bom => "UTF-8 with BOM",
+            other => other.label(),
+        }
+    }
+
+    /// 手动编码选择列表（含带 BOM 的 UTF-8）。
+    pub const PICKER: [EncodingId; 8] = [
+        EncodingId::Utf8,
+        EncodingId::Utf8Bom,
+        EncodingId::Utf16Le,
+        EncodingId::Utf16Be,
+        EncodingId::Gbk,
+        EncodingId::Big5,
+        EncodingId::ShiftJis,
+        EncodingId::Latin1,
+    ];
+
     /// 全部可选手动指定的编码（状态栏"以编码重载"菜单顺序）。
     pub const ALL: [EncodingId; 7] = [
         EncodingId::Utf8,
@@ -72,6 +121,27 @@ pub struct DecodedText {
     pub text: String,
     /// 解码是否遇到非法字节（true 时 UI 应提示用户手动指定编码）。
     pub had_errors: bool,
+}
+
+/// 按**指定编码**解码（手动切换编码 / 恢复快照用）。
+///
+/// 带 BOM 的编码会跳过开头的 BOM；其余编码按原始字节解码。解码失败不 panic
+/// （encoding_rs 的 lossy 行为），由 `had_errors` 提示用户。
+pub fn decode_with(bytes: &[u8], encoding: EncodingId) -> DecodedText {
+    let body = match encoding {
+        EncodingId::Utf8 | EncodingId::Utf8Bom if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) => {
+            &bytes[3..]
+        }
+        EncodingId::Utf16Le if bytes.starts_with(&[0xFF, 0xFE]) => &bytes[2..],
+        EncodingId::Utf16Be if bytes.starts_with(&[0xFE, 0xFF]) => &bytes[2..],
+        _ => bytes,
+    };
+    let (text, _, had_errors) = encoding.encoding_rs().decode(body);
+    DecodedText {
+        encoding,
+        text: text.into_owned(),
+        had_errors,
+    }
 }
 
 /// 按上文策略解码字节流。
@@ -283,5 +353,50 @@ mod tests {
         assert!(!is_binary(b"plain text file\n"));
         assert!(is_binary(&[b'a', 0, b'b']));
         assert!(!is_binary(&[]));
+    }
+}
+
+#[cfg(test)]
+mod api_tests {
+    use super::*;
+
+    #[test]
+    fn ids_and_picker_labels_are_stable() {
+        for encoding in EncodingId::PICKER {
+            assert_eq!(EncodingId::from_id(encoding.id()), Some(encoding));
+        }
+        assert_eq!(EncodingId::from_id("no-such"), None);
+        assert_ne!(
+            EncodingId::Utf8.picker_label(),
+            EncodingId::Utf8Bom.picker_label(),
+            "选择菜单必须区分 BOM"
+        );
+        assert_eq!(EncodingId::Utf8.label(), EncodingId::Utf8Bom.label());
+    }
+
+    #[test]
+    fn decode_with_forces_the_requested_encoding() {
+        // "中文" 的 GBK 字节
+        let gbk: &[u8] = &[0xD6, 0xD0, 0xCE, 0xC4];
+        let decoded = decode_with(gbk, EncodingId::Gbk);
+        assert_eq!(decoded.text, "中文");
+        assert_eq!(decoded.encoding, EncodingId::Gbk);
+        assert!(!decoded.had_errors);
+
+        // 强制按 UTF-8 解码同样的字节：非法字节应被标记（lossy）
+        let wrong = decode_with(gbk, EncodingId::Utf8);
+        assert!(wrong.had_errors);
+
+        // UTF-16 LE + BOM：跳过 BOM
+        let mut utf16 = vec![0xFF, 0xFE];
+        for unit in "hi".encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        let decoded = decode_with(&utf16, EncodingId::Utf16Le);
+        assert_eq!(decoded.text, "hi");
+        // 带 BOM 的 UTF-8 被正确剥离
+        let bom = b"\xEF\xBB\xBFhi";
+        assert_eq!(decode_with(bom, EncodingId::Utf8Bom).text, "hi");
+        assert_eq!(decode_with(bom, EncodingId::Utf8).text, "hi");
     }
 }

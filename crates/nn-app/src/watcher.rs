@@ -12,7 +12,7 @@
 //! 一次事件，避免把自家保存误判为"外部修改"。
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -83,15 +83,15 @@ pub fn is_active() -> bool {
     SIGNALS.get().is_some()
 }
 
-/// 活动文档路径变化时重新校准监听（供轮询循环调用）：
-/// 移除不再关注的旧路径（切换工作区/文档后残留），再补上新的关注路径。
-pub fn retarget(active_path: Option<&Path>, ws_dir: Option<&Path>) {
+/// 打开的文件路径变化时重新校准监听（供轮询循环调用）：
+/// 移除不再关注的旧路径（关闭标签后残留），再补上新的关注路径。
+pub fn retarget_paths(paths: &[PathBuf]) {
     let mut desired: Vec<PathBuf> = Vec::new();
-    if let Some(p) = active_path {
-        desired.push(p.to_path_buf());
-    }
-    if let Some(d) = ws_dir {
-        desired.push(d.to_path_buf());
+    for path in paths {
+        if path.as_os_str().is_empty() || desired.contains(path) {
+            continue;
+        }
+        desired.push(path.clone());
     }
     let Some(signals) = SIGNALS.get() else {
         return;

@@ -35,6 +35,9 @@ pub(super) fn run(
     let shortcut_path =
         std::env::temp_dir().join(format!("nn-selftest-shortcut-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&shortcut_path);
+    let qo_dir = std::env::temp_dir().join(format!("nn-quickopen-{}", std::process::id()));
+    let alpha = qo_dir.join("zzqoalpha.txt");
+    let beta = qo_dir.join("zzqobeta.txt");
     cx.spawn(async move |cx| {
         // 首帧必须真实绘制过（paint 阶段注册输入处理器）
         cx.background_executor()
@@ -45,7 +48,7 @@ pub(super) fn run(
         // 用 AnyWindowHandle::update：不 lease 根视图（Root 正被 lease 时
         // 事件订阅闭包里的 root.update 会重入 panic）
         let any: gpui::AnyWindowHandle = window.into();
-        let probes = any
+        let mut probes = any
             .update(cx, |view, window, cx| {
                 let root = view.downcast::<Root>().expect("根视图类型为 Root");
                 let mut probes = run_probes(window, &editor, cx);
@@ -56,11 +59,16 @@ pub(super) fn run(
                     editor.replace_all_text("快捷键保存\n", cx);
                 });
                 key(window, "secondary-f", cx);
-                key(window, "secondary-s", cx);
-                // 关掉查找面板、把焦点还给编辑器，避免影响后续阶段
-                editor.read(cx).focus(window);
-                key(window, "escape", cx);
                 probes
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+
+        // ---- 阶段 1a：查找框已渲染并获得焦点，此时按 Ctrl+S 应保存活动标签 ----
+        any.update(cx, |_, window, cx| {
+                key(window, "secondary-s", cx);
             })
             .unwrap();
         cx.background_executor()
@@ -70,7 +78,7 @@ pub(super) fn run(
         // ---- 阶段 1b：快捷键保存已落盘；再准备原子保存探针（换路径会改变
         // 未派发事件的写入目标，必须放到下一个 update）----
         let shortcut_saved = any
-            .update(cx, |_, _, cx| {
+            .update(cx, |_, window, cx| {
                 let saved = std::fs::read_to_string(&shortcut_path)
                     .ok()
                     .is_some_and(|text| text == "快捷键保存\n");
@@ -78,13 +86,12 @@ pub(super) fn run(
                     editor.meta_mut().path = Some(test_path.clone());
                     editor.replace_all_text("保存测试 saved\n", cx);
                 });
+                // 关掉查找面板、把焦点还给编辑器，供后续阶段使用
+                editor.read(cx).focus(window);
+                key(window, "escape", cx);
                 saved
             })
             .unwrap();
-        cx.background_executor()
-            .timer(std::time::Duration::from_millis(50))
-            .await;
-        let mut probes = probes;
         cx.background_executor()
             .timer(std::time::Duration::from_millis(50))
             .await;
@@ -96,13 +103,22 @@ pub(super) fn run(
                     pass: shortcut_saved,
                     detail: format!("saved={shortcut_saved}"),
                 });
-                let recovery_with_path = nextnote::storage::load_recovery_docs()
-                    .iter()
-                    .any(|doc| doc.path.as_deref() == Some(test_path.as_path()));
+                let recovery_meta = nextnote::storage::load_recovery_docs()
+                    .into_iter()
+                    .find(|doc| doc.path.as_deref() == Some(test_path.as_path()))
+                    .map(|doc| (doc.encoding, doc.eol));
+                let recovery_with_path = recovery_meta.is_some();
+                let recovery_meta_ok = recovery_meta
+                    .as_ref()
+                    .is_some_and(|(encoding, eol)| {
+                        encoding.as_deref() == Some("utf-8") && eol.as_deref() == Some("lf")
+                    });
                 probes.push(Probe {
-                    name: "编辑写崩溃恢复快照（带路径）",
-                    pass: recovery_with_path,
-                    detail: format!("recovery_with_path={recovery_with_path}"),
+                    name: "编辑写崩溃恢复快照（带路径 + 编码 / 换行）",
+                    pass: recovery_with_path && recovery_meta_ok,
+                    detail: format!(
+                        "recovery_with_path={recovery_with_path} meta={recovery_meta:?}"
+                    ),
                 });
                 key(window, "secondary-s", cx);
             })
@@ -112,7 +128,8 @@ pub(super) fn run(
             .await;
 
         // ---- 阶段 3 ----
-        any.update(cx, |_, _, cx| {
+        any.update(cx, |view, window, cx| {
+                let root = view.downcast::<Root>().expect("根视图类型为 Root");
                 let on_disk = std::fs::read_to_string(&test_path).ok();
                 let dirty = editor.read(cx).is_dirty();
                 let recovery_after = nextnote::storage::load_recovery_docs()
@@ -134,11 +151,158 @@ pub(super) fn run(
                         "disk={on_disk:?} dirty={dirty} recovery_after={recovery_after} tmp_leftover={tmp_leftover}"
                     ),
                 });
+                // 外部修改：本地脏 → 冲突面板；选择重新加载后内容应变为磁盘版本
+                editor.update(cx, |editor, cx| {
+                    editor.replace_all_text("本地未保存内容\n", cx)
+                });
+                std::fs::write(&test_path, "外部修改\n").unwrap();
+                root.update(cx, |root, cx| root.check_external_changes(cx));
+                let detected = root.read(cx).conflict_count();
+                root.update(cx, |root, cx| {
+                    root.resolve_all_conflicts(ConflictAction::Reload, cx)
+                });
+                let (text, dirty, remaining) = {
+                    let e = editor.read(cx);
+                    (e.text(), e.is_dirty(), root.read(cx).conflict_count())
+                };
+                probes.push(Probe {
+                    name: "外部修改检测 → 重新加载",
+                    pass: detected == 1 && text == "外部修改\n" && !dirty && remaining == 0,
+                    detail: format!(
+                        "detected={detected} text={text:?} dirty={dirty} remaining={remaining}"
+                    ),
+                });
+
+                // 保留本地：内容不变，冲突清空，仍为脏
+                editor.update(cx, |editor, cx| {
+                    editor.replace_all_text("保留本地的内容\n", cx)
+                });
+                std::fs::write(&test_path, "第二次外部修改\n").unwrap();
+                root.update(cx, |root, cx| root.check_external_changes(cx));
+                let detected = root.read(cx).conflict_count();
+                root.update(cx, |root, cx| {
+                    root.resolve_all_conflicts(ConflictAction::KeepLocal, cx)
+                });
+                let (text, dirty, remaining) = {
+                    let e = editor.read(cx);
+                    (e.text(), e.is_dirty(), root.read(cx).conflict_count())
+                };
+                probes.push(Probe {
+                    name: "外部修改冲突 → 保留本地",
+                    pass: detected == 1 && text == "保留本地的内容\n" && dirty && remaining == 0,
+                    detail: format!(
+                        "detected={detected} text={text:?} dirty={dirty} remaining={remaining}"
+                    ),
+                });
+
+                // 代码折叠：光标在可折叠起始行，折叠 / 展开
+                editor.update(cx, |editor, cx| {
+                    editor.replace_all_text("root:\n  a\n  b\nafter\n", cx)
+                });
+                editor.update(cx, |editor, cx| editor.set_cursor_for_test(0, cx));
+                key(window, "secondary-shift-bracketleft", cx);
+                let folded = editor.read(cx).fold_state();
+                key(window, "secondary-shift-bracketright", cx);
+                let unfolded = editor.read(cx).fold_state();
+                probes.push(Probe {
+                    name: "代码折叠（折叠 / 展开）",
+                    pass: folded == (1, 2) && unfolded == (0, 0),
+                    detail: format!("folded={folded:?} unfolded={unfolded:?}"),
+                });
+
+                // 编码切换：GBK 文件按指定编码重新加载
+                let gbk_path = qo_dir.join("zzgbk.txt");
+                std::fs::create_dir_all(&qo_dir).unwrap();
+                std::fs::write(&gbk_path, [0xD6, 0xD0, 0xCE, 0xC4, 0xC4, 0xDA, 0xC8, 0xDD]).unwrap();
+                root.update(cx, |root, cx| root.open_path(gbk_path.clone(), cx));
+                let tab_id = root.read(cx).tabs.active_item().map(|tab| tab.id).unwrap();
+                let selected = nn_core::EncodingId::PICKER
+                    .iter()
+                    .position(|encoding| *encoding == nn_core::EncodingId::Gbk)
+                    .unwrap();
+                let applied = root.update(cx, |root, cx| {
+                    root.encoding_picker = Some(
+                        encoding_picker::EncodingPickerState::new(tab_id, selected),
+                    );
+                    encoding_picker::apply(root, true, cx)
+                });
+                let (gbk_text, gbk_encoding) = {
+                    let editor = root.read(cx).active_editor().unwrap();
+                    let e = editor.read(cx);
+                    (e.text(), e.encoding())
+                };
+                root.update(cx, |root, cx| root.focus_active(window, cx));
+                probes.push(Probe {
+                    name: "按编码重新加载（GBK）",
+                    pass: applied
+                        && gbk_text == "中文内容"
+                        && gbk_encoding == nn_core::EncodingId::Gbk,
+                    detail: format!(
+                        "applied={applied} text={gbk_text:?} encoding={gbk_encoding:?}"
+                    ),
+                });
+
+                // ---- 阶段 3b：准备快速打开（当前目录放两个可筛选文件）----
+                let _ = std::fs::remove_dir_all(&qo_dir);
+                std::fs::create_dir_all(&qo_dir).unwrap();
+                std::fs::write(&alpha, "alpha\n").unwrap();
+                std::fs::write(&beta, "beta\n").unwrap();
+                key(window, "secondary-p", cx);
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+
+        // ---- 阶段 4：输入过滤 ----
+        // cx.emit 是延迟的：过滤事件在本次 update 结束时才派发，
+        // 所以逐键拆到不同 update（真实使用中每次按键也是一帧）。
+        any.update(cx, |_, window, cx| {
+                for ch in ["z", "z", "q", "o"] {
+                    key(window, ch, cx);
+                }
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(20))
+            .await;
+
+        // ---- 阶段 4b：方向键移动选中项 ----
+        any.update(cx, |_, window, cx| {
+                key(window, "down", cx);
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(20))
+            .await;
+
+        // ---- 阶段 4c：Enter 打开 ----
+        any.update(cx, |_, window, cx| {
+                key(window, "enter", cx);
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+
+        // ---- 阶段 5：断言快速打开结果并收尾 ----
+        any.update(cx, |view, _, cx| {
+                let root = view.downcast::<Root>().expect("根视图类型为 Root");
+                let active_path = root
+                    .read(cx)
+                    .active_editor()
+                    .and_then(|editor| editor.read(cx).meta().path.clone());
+                let (tabs, _) = root.read(cx).tab_state();
+                probes.push(Probe {
+                    name: "Ctrl+P 快速打开（过滤 + 方向键 + Enter）",
+                    pass: active_path.as_deref() == Some(beta.as_path()) && tabs == 3,
+                    detail: format!("active={active_path:?} tabs={tabs}"),
+                });
                 write_report(&probes, &report_path);
-                // 自测缓存目录是隔离的，清理不再需要的快照
                 nextnote::storage::clear_all_recovery();
                 let _ = std::fs::remove_file(&test_path);
                 let _ = std::fs::remove_file(&shortcut_path);
+                let _ = std::fs::remove_dir_all(&qo_dir);
                 cx.quit();
             })
             .unwrap();
@@ -474,6 +638,18 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         "Ctrl+, 打开 / 关闭设置面板",
         opened && closed,
         format!("opened={opened} closed_again={closed}"),
+    );
+
+    // 4b) Ctrl+B 侧边栏开关
+    let sidebar_before = root.read(cx).sidebar_is_open();
+    key(window, "secondary-b", cx);
+    let sidebar_closed = !root.read(cx).sidebar_is_open();
+    key(window, "secondary-b", cx);
+    let sidebar_reopened = root.read(cx).sidebar_is_open();
+    probe(
+        "Ctrl+B 侧边栏开关",
+        sidebar_before && sidebar_closed && sidebar_reopened,
+        format!("before={sidebar_before} closed={sidebar_closed} reopened={sidebar_reopened}"),
     );
 
     // 5) Alt+F 打开 / 关闭文件菜单
