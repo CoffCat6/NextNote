@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nn-core",
+    "crates/nn-engine",
+    "crates/nn-platform",
+    "crates/nn-ui",
+    "crates/nn-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+gpui = "0.2"
+
+nn-core = { path = "crates/nn-core" }
+nn-engine = { path = "crates/nn-engine" }
+nn-platform = { path = "crates/nn-platform" }
+nn-ui = { path = "crates/nn-ui" }
+
+[patch.crates-io]
+# xattr 0.2.3 在 Linux 上引用 libc::ENOATTR，而新版 libc（0.2.19x）已移除该
+# 别名（Linux 下即 ENODATA）。本地 vendor 修补（与 nextmd 同源），见
+# vendor/xattr/src/sys/mod.rs；待 gpui 依赖链升级 xattr 后移除本 patch。
+xattr = { path = "vendor/xattr" }

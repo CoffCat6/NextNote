@@ -1,0 +1,11 @@
+[package]
+name = "nn-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NextNote 编辑引擎：光标/选区、事务撤销、查找替换、文本编辑命令"
+
+[dependencies]
+nn-core = { workspace = true }
+regex = "1"
+unicode-segmentation = "1"

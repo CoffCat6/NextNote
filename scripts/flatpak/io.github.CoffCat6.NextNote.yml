@@ -1,0 +1,51 @@
+# NextNote Flatpak manifest（计划书 M3：Flatpak 渠道）。
+#
+# 构建（本机）：
+#   1. 生成依赖清单：python3 scripts/flatpak/generate-cargo-sources.py > scripts/flatpak/cargo-sources.json
+#      （需要 flatpak-cargo-generator：pip install flatpak-cargo-generator，或使用
+#        https://github.com/flatpak/flatpak-builder-tools/blob/master/cargo/flatpak-cargo-generator.py）
+#   2. flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+#      flatpak install flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08 \
+#          org.freedesktop.Sdk.Extension.rust-stable//24.08
+#   3. flatpak-builder --user --install --force-clean build-dir scripts/flatpak/io.github.CoffCat6.NextNote.yml
+#
+# 提交 Flathub 前需复核：app id 备案、截图、metainfo（appstream）补齐。
+id: io.github.CoffCat6.NextNote
+runtime: org.freedesktop.Platform
+runtime-version: "24.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: nextnote
+finish-args:
+  # GPU 渲染（blade/Vulkan 走 DRI 设备）
+  - --device=dri
+  # 窗口与输入
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  # AI 续写/润色需要网络（OpenAI 兼容端点）
+  # TODO(M3)：NextNote 暂无联网功能，复核是否保留 --share=network
+  - --share=network
+  # 打开 / 保存 / 工作区文件夹（本地纯文本原则）
+  - --filesystem=home
+modules:
+  - name: nextnote
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/nextnote/cargo
+    build-commands:
+      # TODO(M3)：assets 目录尚未建立——assets/nextnote.desktop 与 assets/nextnote.svg 补齐后可构建
+      - source /usr/lib/sdk/rust-stable/activate.sh
+      - cargo build --release -p nn-app --offline
+      - install -Dm755 target/release/nextnote /app/bin/nextnote
+      - install -Dm644 assets/nextnote.desktop
+          /app/share/applications/io.github.CoffCat6.NextNote.desktop
+      - install -Dm644 assets/nextnote.svg
+          /app/share/icons/hicolor/scalable/apps/io.github.CoffCat6.NextNote.svg
+    sources:
+      - type: dir
+        path: ../..
+      - cargo-sources.json

@@ -1,0 +1,428 @@
+//! 真实窗口自测：headless 测试覆盖不到「窗口真的把输入处理器挂上了」这一步。
+//!
+//! `NN_SELFTEST=<报告路径>` 启动：首帧绘制后在真实 Wayland / X11 窗口里派发
+//! 按键序列，逐项断言并写出报告，然后退出。
+
+use super::*;
+use gpui::{Focusable, Keystroke, WindowHandle};
+
+struct Probe {
+    name: &'static str,
+    pass: bool,
+    detail: String,
+}
+
+pub(super) fn run(
+    window: WindowHandle<Root>,
+    _root: Entity<Root>,
+    report_path: String,
+    cx: &mut App,
+) {
+    let editor = window
+        .update(cx, |root, _, _| root.active_editor())
+        .unwrap()
+        .expect("启动后至少有一个标签");
+    // 探针分三次独立的 update 运行（用 background timer 分隔）：
+    // 编辑器事件（Changed / Save）在每次 update 结束时才派发到 app 层，
+    // 依赖其副作用（恢复快照 / 写盘）的断言必须放到后续 update。
+    //   阶段 1：交互探针 + 关联测试路径并编辑
+    //   阶段 2：断言恢复快照已写 → Ctrl+S
+    //   阶段 3：断言磁盘内容 / 脏标记 / 快照清除 → 汇总报告
+    let test_path =
+        std::env::temp_dir().join(format!("nn-selftest-save-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&test_path);
+    cx.spawn(async move |cx| {
+        // 首帧必须真实绘制过（paint 阶段注册输入处理器）
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(300))
+            .await;
+
+        // ---- 阶段 1 ----
+        // 用 AnyWindowHandle::update：不 lease 根视图（Root 正被 lease 时
+        // 事件订阅闭包里的 root.update 会重入 panic）
+        let any: gpui::AnyWindowHandle = window.into();
+        let probes = any
+            .update(cx, |view, window, cx| {
+                let root = view.downcast::<Root>().expect("根视图类型为 Root");
+                let mut probes = run_probes(window, &editor, cx);
+                probes.extend(run_tab_probes(window, &root, cx));
+                editor.update(cx, |editor, cx| {
+                    editor.meta_mut().path = Some(test_path.clone());
+                    editor.replace_all_text("保存测试 saved\n", cx);
+                });
+                probes
+            })
+            .unwrap();
+        let mut probes = probes;
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+
+        // ---- 阶段 2 ----
+        any.update(cx, |_, window, cx| {
+                let recovery_with_path = nextnote::storage::load_recovery()
+                    .is_some_and(|r| r.doc_path.as_deref() == Some(test_path.as_path()));
+                probes.push(Probe {
+                    name: "编辑写崩溃恢复快照（带路径）",
+                    pass: recovery_with_path,
+                    detail: format!("recovery_with_path={recovery_with_path}"),
+                });
+                key(window, "secondary-s", cx);
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+
+        // ---- 阶段 3 ----
+        any.update(cx, |_, _, cx| {
+                let on_disk = std::fs::read_to_string(&test_path).ok();
+                let dirty = editor.read(cx).is_dirty();
+                let recovery_after = nextnote::storage::load_recovery().is_some();
+                let tmp_leftover = std::fs::read_dir(test_path.parent().unwrap())
+                    .map(|rd| {
+                        rd.filter_map(Result::ok)
+                            .any(|e| e.file_name().to_string_lossy().contains("nextnote-tmp"))
+                    })
+                    .unwrap_or(false);
+                probes.push(Probe {
+                    name: "Ctrl+S 原子保存",
+                    pass: on_disk.as_deref() == Some("保存测试 saved\n")
+                        && !dirty
+                        && !recovery_after
+                        && !tmp_leftover,
+                    detail: format!(
+                        "disk={on_disk:?} dirty={dirty} recovery_after={recovery_after} tmp_leftover={tmp_leftover}"
+                    ),
+                });
+                write_report(&probes, &report_path);
+                let _ = std::fs::remove_file(&test_path);
+                cx.quit();
+            })
+            .unwrap();
+    })
+    .detach();
+}
+
+fn write_report(probes: &[Probe], report_path: &str) {
+    let report = format!(
+        "NextNote 真实窗口自测\n{}\n{}",
+        probes
+            .iter()
+            .map(|p| {
+                format!(
+                    "[{}] {} —— {}",
+                    if p.pass { "PASS" } else { "FAIL" },
+                    p.name,
+                    p.detail
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        if probes.iter().all(|p| p.pass) {
+            "结果：全部通过"
+        } else {
+            "结果：存在失败项"
+        }
+    );
+    let _ = std::fs::write(report_path, &report);
+    println!("{report}");
+}
+
+fn text(editor: &Entity<CodeEditor>, cx: &App) -> String {
+    editor.read(cx).text()
+}
+
+fn key(window: &mut Window, name: &str, cx: &mut App) -> bool {
+    window.dispatch_keystroke(Keystroke::parse(name).unwrap(), cx)
+}
+
+fn run_probes(window: &mut Window, editor: &Entity<CodeEditor>, cx: &mut App) -> Vec<Probe> {
+    let mut probes = Vec::new();
+    let mut probe =
+        |name: &'static str, pass: bool, detail: String| probes.push(Probe { name, pass, detail });
+
+    // 1) 焦点在编辑器上
+    let focused = editor.read(cx).focus_handle(cx).is_focused(window);
+    probe("焦点位于编辑器", focused, format!("is_focused={focused}"));
+
+    // 2) 空文档里逐字符输入（含中文）
+    for ch in "你好abc".chars() {
+        key(window, &ch.to_string(), cx);
+    }
+    let t = text(editor, cx);
+    probe("字符输入（含中文）", t == "你好abc", format!("text={t:?}"));
+
+    // 2b) 括号自动补全 + 空括号整体删除
+    for k in ["end", "("] {
+        key(window, k, cx);
+    }
+    let t = text(editor, cx);
+    probe("括号自动补全", t == "你好abc()", format!("text={t:?}"));
+    key(window, "backspace", cx);
+    let t = text(editor, cx);
+    probe("空括号整体删除", t == "你好abc", format!("text={t:?}"));
+
+    // 4) Home + Delete
+    for k in ["home", "delete"] {
+        key(window, k, cx);
+    }
+    let t = text(editor, cx);
+    probe(
+        "Home + Delete 删除首字",
+        t == "好abc",
+        format!("text={t:?}"),
+    );
+
+    // 5) End + Backspace
+    for k in ["end", "backspace"] {
+        key(window, k, cx);
+    }
+    let t = text(editor, cx);
+    probe(
+        "End + Backspace 删除末字",
+        t == "好ab",
+        format!("text={t:?}"),
+    );
+
+    // 6) Enter
+    key(window, "enter", cx);
+    let t = text(editor, cx);
+    probe("Enter 换行", t == "好ab\n", format!("text={t:?}"));
+
+    // 7) 撤销 / 重做
+    key(window, "secondary-z", cx);
+    let undone = text(editor, cx);
+    key(window, "secondary-y", cx);
+    let redone = text(editor, cx);
+    probe(
+        "撤销 / 重做",
+        undone == "好ab" && redone == "好ab\n",
+        format!("undo={undone:?} redo={redone:?}"),
+    );
+
+    // 8) 选区输入覆盖：光标 up 回到第 0 行同列（列 0），Shift+Right×2 选中 "好a"
+    for k in ["up", "shift-right", "shift-right", "x"] {
+        key(window, k, cx);
+    }
+    let t = text(editor, cx);
+    probe("选区输入覆盖", t == "xb\n", format!("text={t:?}"));
+
+    // 9) 自动缩进
+    editor.update(cx, |editor, cx| editor.replace_all_text("fn main() {", cx));
+    for k in ["end", "enter"] {
+        key(window, k, cx);
+    }
+    let t = text(editor, cx);
+    probe(
+        "Enter 自动缩进",
+        t == "fn main() {\n    ",
+        format!("text={t:?}"),
+    );
+
+    // 10) 词移动："foo bar baz" End→11，一次 Ctrl+Left 跳过 " baz"→8，再跳 " bar"→4
+    editor.update(cx, |editor, cx| editor.replace_all_text("foo bar baz", cx));
+    key(window, "end", cx);
+    let handled_secondary = key(window, "secondary-left", cx);
+    let after_secondary = editor.read(cx).cursor_offset();
+    let handled_ctrl = key(window, "ctrl-left", cx);
+    let after_ctrl = editor.read(cx).cursor_offset();
+    probe(
+        "Ctrl+Left 词移动",
+        after_secondary == 8 && after_ctrl == 4,
+        format!(
+            "secondary-left: handled={handled_secondary} offset={after_secondary}; \
+             ctrl-left: handled={handled_ctrl} offset={after_ctrl}（期望 8 然后 4）"
+        ),
+    );
+
+    // 11) 粘贴：Ctrl+V 把剪贴板**当前**内容插到光标处。
+    //     Wayland 剪贴板读取走 compositor（数据源可能是别的进程），所以不假设
+    //     读回的就是本进程刚写的；只断言"粘贴 == 读取到的剪贴板内容"。
+    editor.update(cx, |editor, cx| editor.replace_all_text("hello", cx));
+    key(window, "end", cx);
+    let clip = cx.read_from_clipboard().and_then(|item| item.text());
+    let handled_paste = key(window, "secondary-v", cx);
+    let t = text(editor, cx);
+    let pass = match &clip {
+        Some(clip_text) => handled_paste && t == format!("hello{clip_text}"),
+        None => handled_paste && t == "hello",
+    };
+    let detail_clip: String = clip
+        .as_deref()
+        .map(|c| {
+            format!(
+                "{:?}{}",
+                c.chars().take(20).collect::<String>(),
+                if c.chars().count() > 20 { "…" } else { "" }
+            )
+        })
+        .unwrap_or_else(|| "None".into());
+    probe(
+        "Ctrl+V 粘贴",
+        pass,
+        format!(
+            "clipboard={detail_clip} paste_handled={handled_paste} text_len={}",
+            t.len()
+        ),
+    );
+
+    // 12) 查找：Ctrl+F 打开面板并定位首个匹配
+    editor.update(cx, |editor, cx| {
+        editor.replace_all_text("alpha beta alpha", cx)
+    });
+    key(window, "secondary-f", cx);
+    editor.update(cx, |editor, cx| editor.set_search_query("beta", cx));
+    let (open, count, sel) = editor.read(cx).search_state();
+    probe(
+        "Ctrl+F 查找定位",
+        open && count == 1 && sel == (6..10),
+        format!("open={open} matches={count} selection={sel:?}"),
+    );
+    // Esc 关闭面板（焦点回到编辑器后按 Esc）
+    editor.read(cx).focus(window);
+    key(window, "escape", cx);
+    let open_after = editor.read(cx).search_state().0;
+    probe("Esc 关闭查找", !open_after, format!("open={open_after}"));
+
+    // 14) IME 组词 → 提交（真实崩溃曾发生在此：中文输入闪退）
+    {
+        use gpui::EntityInputHandler;
+        editor.update(cx, |editor, cx| editor.replace_all_text("", cx));
+        let mut ok = true;
+        let mut detail = String::new();
+        for draft in ["p", "pu", "put", "puto", "puton", "putong"] {
+            editor.update(cx, |editor, cx| {
+                editor.replace_and_mark_text_in_range(None, draft, None, window, cx);
+            });
+            let text = editor.read(cx).text();
+            if text != draft {
+                ok = false;
+                detail = format!("组词中 text={text:?} 期望 {draft:?}");
+                break;
+            }
+        }
+        if ok {
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(None, "普通", window, cx);
+            });
+            let (text, cursor, len, mark) = editor.read(cx).ime_state();
+            ok = text == "普通" && cursor <= len && mark.is_none();
+            detail = format!("text={text:?} cursor={cursor} len={len} marked={mark:?}");
+        }
+        probe("IME 组词 → 提交（中文）", ok, detail);
+    }
+
+    // 15) 长文档持续中文输入（曾触发 310 > 306 越界崩溃）
+    {
+        use gpui::EntityInputHandler;
+        let long: String = "前面的内容。".repeat(40);
+        editor.update(cx, |editor, cx| editor.replace_all_text(&long, cx));
+        // 光标移到末尾
+        editor.update(cx, |editor, cx| editor.set_cursor_for_test(long.len(), cx));
+        let (_, cursor_before, len_before, _) = editor.read(cx).ime_state();
+        for word in ["持续", "输入", "中文", "不能", "崩溃"] {
+            editor.update(cx, |editor, cx| {
+                editor.replace_and_mark_text_in_range(None, word, None, window, cx);
+            });
+            editor.update(cx, |editor, cx| {
+                editor.replace_text_in_range(None, word, window, cx);
+            });
+        }
+        let (text, cursor, len, _) = editor.read(cx).ime_state();
+        let ok = text.len() == len_before + "持续输入中文不能崩溃".len() && cursor <= len;
+        probe(
+            "长文档持续中文输入",
+            ok,
+            format!(
+                "before={cursor_before}/{len_before} after={cursor}/{len} text_len={}",
+                text.len()
+            ),
+        );
+    }
+
+    // 16) 高亮缓存不超前于文档
+    let (line_count, cached, _) = editor.read(cx).selftest_state();
+    probe(
+        "高亮缓存不超前于文档",
+        cached <= line_count,
+        format!("doc_lines={line_count} cached={cached}"),
+    );
+
+    probes
+}
+
+/// 多标签探针：新建 → 独立编辑 → 切回 → 关闭。
+///
+/// 覆盖 headless 测不到的一环：标签切换后**按键是否落到新活动编辑器的输入
+/// 处理器**（Gpui 的输入处理器只在 paint 后注册，切标签后若不重新聚焦就会
+/// "看着有光标但打不进字"）。
+fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec<Probe> {
+    let mut probes = Vec::new();
+    let mut probe =
+        |name: &'static str, pass: bool, detail: String| probes.push(Probe { name, pass, detail });
+
+    let first = root.read(cx).active_editor().expect("启动标签");
+    let first_text = text(&first, cx);
+
+    // 1) Ctrl+N：新标签出现并激活
+    key(window, "secondary-n", cx);
+    let (count, active) = root.read(cx).tab_state();
+    let second = root.read(cx).active_editor().expect("新标签");
+    probe(
+        "Ctrl+N 新建标签并激活",
+        count == 2 && active == 1 && second != first,
+        format!("tabs={count} active={active} distinct={}", second != first),
+    );
+
+    // 2) 新标签里输入不污染旧标签（证明焦点真的换到了新编辑器）
+    for ch in ["a", "b", "c"] {
+        key(window, ch, cx);
+    }
+    let typed = text(&second, cx);
+    let first_after = text(&first, cx);
+    probe(
+        "新标签独立编辑",
+        typed == "abc" && first_after == first_text,
+        format!("new={typed:?} old_changed={}", first_after != first_text),
+    );
+
+    // 3) Ctrl+Shift+Tab 切回旧标签，输入落到旧标签
+    key(window, "secondary-shift-tab", cx);
+    let (count, active) = root.read(cx).tab_state();
+    let focused_first = first.read(cx).focus_handle(cx).is_focused(window);
+    key(window, "x", cx);
+    let old_now = text(&first, cx);
+    let new_now = text(&second, cx);
+    probe(
+        "切回标签后输入落到原标签",
+        count == 2
+            && active == 0
+            && focused_first
+            && old_now == format!("{first_text}x")
+            && new_now == "abc",
+        format!(
+            "tabs={count} active={active} focused={focused_first} old={:?} new={:?}",
+            old_now, new_now
+        ),
+    );
+
+    // 4) Ctrl+Tab 切回新标签，清空内容后 Ctrl+W 关闭（空文本不弹另存为）
+    key(window, "secondary-tab", cx);
+    for _ in 0..3 {
+        key(window, "backspace", cx);
+    }
+    let emptied = text(&second, cx).is_empty();
+    key(window, "secondary-w", cx);
+    let (count, active) = root.read(cx).tab_state();
+    let focused_first = first.read(cx).focus_handle(cx).is_focused(window);
+    probe(
+        "Ctrl+W 关闭标签并回到相邻标签",
+        emptied && count == 1 && active == 0 && focused_first,
+        format!(
+            "tabs_after={count} active_after={active} emptied={emptied} focused={focused_first}"
+        ),
+    );
+
+    probes
+}

@@ -1,0 +1,17 @@
+[package]
+name = "nn-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NextNote UI：主题、通用组件、编辑器视图（GPUI 隔离层）"
+
+[dependencies]
+gpui = { workspace = true }
+nn-core = { workspace = true }
+nn-engine = { workspace = true }
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+unicode-segmentation = "1"
+
+[dev-dependencies]
+futures = "0.3"
+gpui = { workspace = true, features = ["test-support"] }

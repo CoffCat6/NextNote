@@ -1,0 +1,11 @@
+[package]
+name = "nn-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NextNote 核心：Rope 文本缓冲、行坐标、编码检测、语言判定、换行符模型"
+
+[dependencies]
+ropey = "1"
+encoding_rs = "0.8"
+chardetng = "0.1"

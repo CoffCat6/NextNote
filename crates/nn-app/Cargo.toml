@@ -1,0 +1,29 @@
+[package]
+name = "nn-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NextNote 主程序：入口、键位、文件编排、基础设施"
+
+# lib + bin 双目标：持久化层（storage / settings）放在 lib 里以便单测与复用；
+# bin 入口（main.rs）后续通过 `use nextnote::...` 接入
+[lib]
+name = "nextnote"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nextnote"
+path = "src/main.rs"
+
+[dependencies]
+gpui = { workspace = true }
+nn-core = { workspace = true }
+nn-engine = { workspace = true }
+nn-platform = { workspace = true }
+nn-ui = { workspace = true }
+notify = "8"
+fd-lock = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-segmentation = "1"
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }

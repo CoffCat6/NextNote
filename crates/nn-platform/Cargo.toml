@@ -1,0 +1,6 @@
+[package]
+name = "nn-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NextNote 平台约定：路径/字体目录/文件名校验（纯 std）"

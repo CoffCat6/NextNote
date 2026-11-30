@@ -1,0 +1,502 @@
+//! 基础光标移动、文本输入、删除、粘贴与 Enter / Tab 缩进状态机。
+//!
+//! nextnote 是纯文本/代码编辑器：Enter 即插入换行（配合 [`auto_indent`]
+//! 自动缩进），缩进/反缩进为纯行前缀空格操作，智能配对由 [`SmartPairs`]
+//! 参数化（代码编辑器默认 `() [] {} "" ''`）。
+
+use nn_core::TextDocument;
+
+use crate::cursor;
+use crate::history::{CommandKind, History, RopeEdit};
+use crate::selection::Selection;
+
+use super::formatting::wrap_or_insert_pair;
+
+// ---------------------------------------------------------------------------
+// 移动（含选区延伸）
+// ---------------------------------------------------------------------------
+
+/// 移动落点结算：更新 head；非延伸（未按 shift）时塌缩选区。
+pub fn settled(sel: &mut Selection, target: usize, extend: bool) {
+    sel.head = target;
+    if !extend {
+        sel.anchor = sel.head;
+    }
+}
+
+pub fn move_left(doc: &TextDocument, sel: &mut Selection, extend: bool) {
+    settled(sel, cursor::left(doc, sel.head), extend);
+}
+
+pub fn move_right(doc: &TextDocument, sel: &mut Selection, extend: bool) {
+    settled(sel, cursor::right(doc, sel.head), extend);
+}
+
+pub fn move_up(doc: &TextDocument, sel: &mut Selection, desired_col: usize, extend: bool) {
+    settled(sel, cursor::up(doc, sel.head, desired_col), extend);
+}
+
+pub fn move_down(doc: &TextDocument, sel: &mut Selection, desired_col: usize, extend: bool) {
+    settled(sel, cursor::down(doc, sel.head, desired_col), extend);
+}
+
+pub fn move_home(doc: &TextDocument, sel: &mut Selection, extend: bool) {
+    settled(sel, cursor::line_start(doc, sel.head), extend);
+}
+
+pub fn move_end(doc: &TextDocument, sel: &mut Selection, extend: bool) {
+    settled(sel, cursor::line_end(doc, sel.head), extend);
+}
+
+pub fn move_word_left(doc: &TextDocument, sel: &mut Selection, extend: bool) {
+    settled(sel, cursor::word_left(doc, sel.head), extend);
+}
+
+pub fn move_word_right(doc: &TextDocument, sel: &mut Selection, extend: bool) {
+    settled(sel, cursor::word_right(doc, sel.head), extend);
+}
+
+/// 全选。
+pub fn select_all(doc: &TextDocument, sel: &mut Selection) {
+    sel.anchor = 0;
+    sel.head = doc.len_bytes();
+}
+
+// ---------------------------------------------------------------------------
+// 编辑（打字 / 删除 / 粘贴 / Enter）
+// ---------------------------------------------------------------------------
+
+/// 在光标处插入文本；选区非空时先替换选区（打字覆盖选区）。
+pub fn insert_text(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    text: &str,
+    now: std::time::Instant,
+) {
+    let range = sel.range();
+    if range.is_empty() {
+        let end = doc.insert(range.start, text);
+        history.record(
+            RopeEdit::Insert {
+                at: range.start,
+                text: text.to_string(),
+            },
+            CommandKind::Input,
+            now,
+        );
+        *sel = Selection::collapsed(end);
+    } else {
+        replace_range(doc, sel, history, range, text, now);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 智能配对（参数化集合）
+// ---------------------------------------------------------------------------
+
+/// 智能配对集合：[`insert_smart_text`] / [`smart_backspace`] 依据该集合
+/// 决定自动补全、跳过闭合与选区包裹行为。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmartPairs {
+    /// (开符, 闭符) 对；开闭相同即为对称引号（如 `"`）。
+    pub pairs: Vec<(char, char)>,
+}
+
+impl SmartPairs {
+    /// 任意配对集合。
+    pub fn new(pairs: &[(char, char)]) -> Self {
+        Self {
+            pairs: pairs.to_vec(),
+        }
+    }
+
+    /// 代码编辑器默认配对：`() [] {} "" ''`。Markdown 强调标记
+    /// （`* _ ~ =`）与中文括号/引号不适用纯文本/代码场景，故不含。
+    pub fn code() -> Self {
+        Self::new(&[('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\'')])
+    }
+
+    /// `ch` 的配对闭符（对称引号返回自身）。
+    pub fn closing_of(&self, ch: char) -> Option<char> {
+        self.pairs
+            .iter()
+            .find(|(open, _)| *open == ch)
+            .map(|(_, close)| *close)
+    }
+
+    /// `ch` 是否为某配对的闭符。
+    pub fn is_closer(&self, ch: char) -> bool {
+        self.pairs.iter().any(|(_, close)| *close == ch)
+    }
+}
+
+impl Default for SmartPairs {
+    fn default() -> Self {
+        Self::code()
+    }
+}
+
+fn doc_char_before(doc: &TextDocument, offset: usize) -> Option<(usize, char)> {
+    if offset == 0 {
+        return None;
+    }
+    let start = cursor::left(doc, offset);
+    doc.text_slice(start..offset)
+        .chars()
+        .next()
+        .map(|c| (start, c))
+}
+
+fn doc_char_at(doc: &TextDocument, offset: usize) -> Option<(usize, char)> {
+    if offset >= doc.len_bytes() {
+        return None;
+    }
+    let end = cursor::right(doc, offset);
+    doc.text_slice(offset..end).chars().next().map(|c| (end, c))
+}
+
+/// 智能输入字符（配对集合 `pairs` 参数化）：
+/// * 选区非空且输入配对开符 → 自动包裹选区；
+/// * 空选区紧贴对应闭合符 → 跳过闭合符而不重复插入；
+/// * 空选区后继为空白/行尾/闭合标点且前缀非反斜杠 → 自动补全右半符号并将光标置于中间。
+pub fn insert_smart_text(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    pairs: &SmartPairs,
+    text: &str,
+    now: std::time::Instant,
+) {
+    let mut chars = text.chars();
+    let Some(ch) = chars.next() else {
+        return;
+    };
+    if chars.next().is_some() {
+        insert_text(doc, sel, history, text, now);
+        return;
+    }
+
+    if !sel.is_empty() {
+        if let Some(close) = pairs.closing_of(ch) {
+            let open_str = ch.to_string();
+            let close_str = close.to_string();
+            wrap_or_insert_pair(doc, sel, history, &open_str, &close_str, now);
+            return;
+        }
+        insert_text(doc, sel, history, text, now);
+        return;
+    }
+
+    let head = sel.head;
+    let prev = doc_char_before(doc, head).map(|(_, c)| c);
+    let next = doc_char_at(doc, head).map(|(_, c)| c);
+
+    // 转义符后直接原样插入
+    if prev == Some('\\') {
+        insert_text(doc, sel, history, text, now);
+        return;
+    }
+
+    // 紧邻闭合符时跳过（如 `(|)` 输入 `)` → `()|`，`"|"` 输入 `"` → `""|`）
+    if pairs.is_closer(ch) && next == Some(ch) {
+        *sel = Selection::collapsed(head + ch.len_utf8());
+        return;
+    }
+
+    // 自动补全开闭符号
+    if let Some(close) = pairs.closing_of(ch) {
+        let symmetric = close == ch;
+        let next_ok = next.is_none_or(|c| {
+            c.is_whitespace()
+                || pairs.is_closer(c)
+                || matches!(
+                    c,
+                    ',' | '.' | ';' | ':' | '!' | '?' | '，' | '。' | '；' | '：' | '！' | '？'
+                )
+        });
+        let prev_ok = if symmetric {
+            prev != Some(ch) && !prev.is_some_and(|c| c.is_alphanumeric())
+        } else {
+            true
+        };
+        if next_ok && prev_ok {
+            let pair = format!("{ch}{close}");
+            doc.insert(head, &pair);
+            history.record(
+                RopeEdit::Insert {
+                    at: head,
+                    text: pair,
+                },
+                CommandKind::Input,
+                now,
+            );
+            *sel = Selection::collapsed(head + ch.len_utf8());
+            return;
+        }
+    }
+
+    insert_text(doc, sel, history, text, now);
+}
+
+/// 智能 Backspace：光标恰好位于空配对符号中间（如 `(|)`、`"|"` 中间）时一并删除左右配对符。
+pub fn smart_backspace(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    pairs: &SmartPairs,
+    now: std::time::Instant,
+) {
+    if sel.is_empty()
+        && let Some((prev_start, prev_ch)) = doc_char_before(doc, sel.head)
+        && let Some((next_end, next_ch)) = doc_char_at(doc, sel.head)
+        && pairs
+            .closing_of(prev_ch)
+            .is_some_and(|close| close == next_ch)
+    {
+        delete_range(doc, sel, history, prev_start..next_end, now);
+        return;
+    }
+    backspace(doc, sel, history, now);
+}
+
+/// Backspace：选区非空删选区；否则删前一个字素（行首则删 `\n` 与上一行合并）。
+pub fn backspace(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) {
+    if !sel.is_empty() {
+        let range = sel.range();
+        delete_range(doc, sel, history, range, now);
+        return;
+    }
+    if sel.head == 0 {
+        return;
+    }
+    let start = cursor::left(doc, sel.head);
+    delete_range(doc, sel, history, start..sel.head, now);
+}
+
+/// Delete（向前删除）：选区非空删选区；否则删后一个字素。
+pub fn delete_forward(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) {
+    if !sel.is_empty() {
+        let range = sel.range();
+        delete_range(doc, sel, history, range, now);
+        return;
+    }
+    let end = cursor::right(doc, sel.head);
+    if end == sel.head {
+        return;
+    }
+    delete_range(doc, sel, history, sel.head..end, now);
+}
+
+/// 用文本替换给定区间，整批记录事务（选区替换 / IME 提交共用）。
+pub fn replace_range(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    range: std::ops::Range<usize>,
+    text: &str,
+    now: std::time::Instant,
+) {
+    let removed = doc.delete(range.clone());
+    doc.insert(range.start, text);
+    history.record_batch(
+        vec![
+            RopeEdit::Delete {
+                range: range.clone(),
+                text: removed,
+            },
+            RopeEdit::Insert {
+                at: range.start,
+                text: text.to_string(),
+            },
+        ],
+        CommandKind::Input,
+        now,
+    );
+    *sel = Selection::collapsed(range.start + text.len());
+}
+
+/// 删除区间并记录（退格/前删/剪切共用）。
+pub fn delete_range(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    range: std::ops::Range<usize>,
+    now: std::time::Instant,
+) {
+    let start = range.start;
+    let removed = doc.delete(range.clone());
+    history.record(
+        RopeEdit::Delete {
+            range,
+            text: removed,
+        },
+        CommandKind::Delete,
+        now,
+    );
+    *sel = Selection::collapsed(start);
+}
+
+/// 选区文本（复制用；塌缩时为空）。
+pub fn selection_text(doc: &TextDocument, sel: &Selection) -> String {
+    doc.text_slice(sel.range())
+}
+
+/// 粘贴：替换选区或插入，文本可含换行（跨行文本原样落盘）。
+pub fn paste(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    text: &str,
+    now: std::time::Instant,
+) {
+    insert_text(doc, sel, history, text, now);
+}
+
+// ---------------------------------------------------------------------------
+// Enter 与自动缩进
+// ---------------------------------------------------------------------------
+
+/// Enter（通用版）：选区非空先删除选区，再插入单个换行。
+///
+/// nextnote 无 Markdown 块模型：列表/引用续行、表格跳格等分支不复存在，
+/// 换行即换行。需要继承缩进的调用方随后调用 [`auto_indent`]（两者为
+/// 独立命令，UI 层可按语言/配置自由组合）。
+pub fn enter(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) {
+    if !sel.is_empty() {
+        let range = sel.range();
+        delete_range(doc, sel, history, range, now);
+    }
+    insert_text(doc, sel, history, "\n", now);
+}
+
+/// 自动缩进单位（一层缩进 = 4 空格）。
+const INDENT_UNIT: &str = "    ";
+
+/// 开括号行尾集合：上一行以此结尾时 auto_indent 额外加一层缩进。
+const OPEN_BRACKETS: [char; 3] = ['{', '[', '('];
+
+/// 自动缩进（Enter 后调用）：把光标**上一行**的前导空白原样复制到
+/// 光标处（Enter 后光标在新行行首），继承既有缩进层级；上一行内容
+/// 以 `{`/`[`/`(` 结尾时额外追加一层缩进（[`INDENT_UNIT`]，4 空格）。
+/// 光标在首行（无上一行）或上一行无前导空白且非开括号行尾时原地不动。
+pub fn auto_indent(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) {
+    let line = doc.line_of(sel.head);
+    if line == 0 {
+        return;
+    }
+    let prev_start = doc.line_start(line - 1);
+    let prev_text = doc.text_slice(prev_start..doc.line_end(line - 1));
+    // 前导空白原样继承（Tab/空格混用不重排）
+    let mut target: String = prev_text
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .collect();
+    // 开括号行尾 → 额外一层缩进（trim_end 容忍行尾拖尾空格）
+    if prev_text.trim_end().ends_with(OPEN_BRACKETS) {
+        target.push_str(INDENT_UNIT);
+    }
+    if target.is_empty() {
+        return;
+    }
+    insert_text(doc, sel, history, &target, now);
+}
+
+// ---------------------------------------------------------------------------
+// 缩进 / 反缩进（纯行前缀空格操作，无表格跳格分支）
+// ---------------------------------------------------------------------------
+
+/// 可配置宽度的缩进（Tab）：为选中行前加 `spaces` 个空格。
+pub fn indent_with(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    spaces: usize,
+    now: std::time::Instant,
+) {
+    let width = spaces.clamp(1, 8);
+    let pad = " ".repeat(width);
+    let start_line = doc.line_of(sel.start());
+    let end_line = doc.line_of(sel.end());
+    for line in (start_line..=end_line).rev() {
+        let line_start = doc.line_start(line);
+        let mut temp_sel = Selection::collapsed(line_start);
+        insert_text(doc, &mut temp_sel, history, &pad, now);
+    }
+    let count = end_line - start_line + 1;
+    if sel.is_collapsed() {
+        sel.anchor += width;
+        sel.head += width;
+    } else if sel.anchor <= sel.head {
+        sel.anchor += width;
+        sel.head += width * count;
+    } else {
+        sel.head += width;
+        sel.anchor += width * count;
+    }
+}
+
+/// 可配置宽度的反缩进（Shift+Tab）：减少最多 `spaces` 个前导空格。
+pub fn outdent_with(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    spaces: usize,
+    now: std::time::Instant,
+) {
+    let width = spaces.clamp(1, 8);
+    let start_line = doc.line_of(sel.start());
+    let end_line = doc.line_of(sel.end());
+    let mut removed_first = 0;
+    let mut removed_total = 0;
+    for line in (start_line..=end_line).rev() {
+        let line_start = doc.line_start(line);
+        let line_end = doc.line_end(line);
+        let text = doc.text_slice(line_start..line_end);
+        let count = text.chars().take_while(|&c| c == ' ').count().min(width);
+        if count > 0 {
+            let mut temp_sel = Selection::collapsed(line_start);
+            delete_range(
+                doc,
+                &mut temp_sel,
+                history,
+                line_start..line_start + count,
+                now,
+            );
+            removed_total += count;
+            if line == start_line {
+                removed_first = count;
+            }
+        }
+    }
+    if sel.is_collapsed() {
+        sel.anchor = sel.anchor.saturating_sub(removed_first);
+        sel.head = sel.anchor;
+    } else if sel.anchor <= sel.head {
+        sel.anchor = sel.anchor.saturating_sub(removed_first);
+        sel.head = sel.head.saturating_sub(removed_total);
+    } else {
+        sel.head = sel.head.saturating_sub(removed_first);
+        sel.anchor = sel.anchor.saturating_sub(removed_total);
+    }
+}
