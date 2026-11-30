@@ -1,0 +1,665 @@
+//! 全局搜索（`Ctrl+Shift+F`）：工作区内递归查找并跳转结果。
+//!
+//! 扫描复用 nn-app 侧的目录遍历约定（跳过隐藏 / 构建目录、限量），
+//! 匹配复用 nn-engine 的 `find_all_with_search`（大小写 / 全词 / 正则）。
+//! 结果面板点击或 Enter 打开文件并定位到首个匹配行。
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    CursorStyle, Entity, Focusable, MouseButton, MouseDownEvent, Subscription, prelude::*, px, rgb,
+    rgba,
+};
+use nn_core::TextDocument;
+use nn_engine::SearchOptions;
+use nn_ui::text_input::{TextInput, TextInputChanged, TextInputMoved};
+
+use crate::Root;
+
+const VISIBLE_ROWS: usize = 9;
+const MAX_RESULTS: usize = 2000;
+const MAX_SCAN_FILES: usize = 4000;
+const MAX_DEPTH: usize = 6;
+/// 单个结果行文本长度上限（长行只展示命中附近片段）。
+const SNIPPET_CONTEXT: usize = 48;
+
+pub(super) struct GlobalSearchState {
+    input: Entity<TextInput>,
+    query: String,
+    case_sensitive: bool,
+    whole_word: bool,
+    use_regex: bool,
+    results: Vec<SearchHit>,
+    /// 展开前的扁平 (结果索引, 该行第几个匹配)。
+    pub(super) filtered: Vec<usize>,
+    selected: usize,
+    _subscription: Vec<Subscription>,
+}
+
+#[derive(Debug, Clone)]
+struct SearchHit {
+    path: PathBuf,
+    /// 命中所在行（0 起）与该行文本。
+    line: usize,
+    line_text: String,
+    /// 该行上的全部匹配（行内字节范围）。
+    matches: Vec<Range<usize>>,
+}
+
+pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
+    if root.global_search.is_some() {
+        close(root, window, cx);
+        return;
+    }
+    if root.modal_open() {
+        return;
+    }
+    let theme = root.theme;
+    let input = cx.new(|cx| {
+        let mut input = TextInput::new("搜索工作区…", cx);
+        input.set_theme(theme, cx);
+        input
+    });
+    let subscriptions = vec![
+        cx.subscribe(
+            &input,
+            |root: &mut Root, _, event: &TextInputChanged, cx| {
+                let query = event.0.clone();
+                if let Some(state) = root.global_search.as_mut() {
+                    state.query = query;
+                    state.selected = 0;
+                }
+                cx.notify();
+            },
+        ),
+        cx.subscribe(&input, |root: &mut Root, _, event: &TextInputMoved, cx| {
+            if let Some(state) = root.global_search.as_mut() {
+                state.selected = move_selection(state.selected, state.filtered.len(), event.0);
+                cx.notify();
+            }
+        }),
+    ];
+    let focus = input.read(cx).focus_handle(cx);
+    window.focus(&focus);
+    root.open_menu = None;
+    root.global_search = Some(GlobalSearchState {
+        input,
+        query: String::new(),
+        case_sensitive: true,
+        whole_word: false,
+        use_regex: false,
+        results: Vec::new(),
+        filtered: Vec::new(),
+        selected: 0,
+        _subscription: subscriptions,
+    });
+    cx.notify();
+}
+
+pub(super) fn close(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
+    if root.global_search.take().is_none() {
+        return;
+    }
+    root.focus_active(window, cx);
+    cx.notify();
+}
+
+/// Enter：执行搜索；已有结果时打开选中项。
+pub(super) fn accept(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
+    let Some(state) = root.global_search.as_mut() else {
+        return;
+    };
+    if state.filtered.is_empty() {
+        run_search(root, window, cx);
+        return;
+    }
+    let selected = state.selected;
+    let entry = state.filtered.get(selected).copied();
+    if let Some(entry) = entry {
+        open_result(root, entry, window, cx);
+    }
+}
+
+/// 点击某一行：选中并打开。
+pub(super) fn select(
+    root: &mut Root,
+    visible_index: usize,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Root>,
+) {
+    let Some(state) = root.global_search.as_mut() else {
+        return;
+    };
+    if visible_index < state.filtered.len() {
+        state.selected = visible_index;
+    }
+    let entry = state.filtered.get(visible_index).copied();
+    if let Some(entry) = entry {
+        open_result(root, entry, window, cx);
+    }
+}
+
+fn open_result(
+    root: &mut Root,
+    entry: usize,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Root>,
+) {
+    let Some(state) = root.global_search.as_ref() else {
+        return;
+    };
+    let Some(hit) = state.results.get(entry) else {
+        return;
+    };
+    let path = hit.path.clone();
+    let line = hit.line;
+    // 关面板再打开，避免 modal 互斥挡住后续焦点切换
+    root.global_search = None;
+    if root.open_path(path, cx) {
+        if let Some(editor) = root.active_editor() {
+            editor.update(cx, |editor, cx| {
+                editor.restore_cursor(line, 0, cx);
+            });
+        }
+        root.focus_active(window, cx);
+        root.sync_window_title(window, cx);
+    }
+    cx.notify();
+}
+
+impl Root {
+    pub(super) fn global_search_toggle_option(
+        &mut self,
+        option: GlobalSearchOption,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(state) = self.global_search.as_mut() else {
+            return;
+        };
+        match option {
+            GlobalSearchOption::Case => state.case_sensitive = !state.case_sensitive,
+            GlobalSearchOption::Word => state.whole_word = !state.whole_word,
+            GlobalSearchOption::Regex => state.use_regex = !state.use_regex,
+        }
+        cx.notify();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GlobalSearchOption {
+    Case,
+    Word,
+    Regex,
+}
+
+fn run_search(root: &mut Root, _window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
+    let Some(state) = root.global_search.as_mut() else {
+        return;
+    };
+    let query = state.query.clone();
+    let workspace = root.sidebar.root().to_path_buf();
+    let opts = SearchOptions {
+        case_sensitive: state.case_sensitive,
+        whole_word: state.whole_word,
+        use_regex: state.use_regex,
+        preserve_case: false,
+        scope: None,
+    };
+    if query.is_empty() {
+        state.results.clear();
+        state.filtered.clear();
+        state.selected = 0;
+        cx.notify();
+        return;
+    }
+    let results = search_workspace(&workspace, &query, &opts);
+    let filtered: Vec<usize> = results.iter().enumerate().map(|(i, _)| i).collect();
+    state.results = results;
+    state.filtered = filtered;
+    state.selected = 0;
+    cx.notify();
+}
+
+/// 递归扫描工作区并收集每文件命中（同步、限量）。
+fn search_workspace(root: &Path, query: &str, opts: &SearchOptions) -> Vec<SearchHit> {
+    let mut files = Vec::new();
+    walk(root, 0, &mut files);
+    files.sort();
+    let mut results = Vec::new();
+    let mut seen_files: HashSet<PathBuf> = HashSet::new();
+    for path in files {
+        if results.len() >= MAX_RESULTS {
+            break;
+        }
+        if !seen_files.insert(path.clone()) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if nn_core::is_binary(&bytes) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let doc = TextDocument::new(&text);
+        let matches = nn_engine::find_all_with_search(&doc, query, opts.clone());
+        if matches.is_empty() {
+            continue;
+        }
+        collect_hits(&path, &text, &matches, &mut results);
+    }
+    results
+}
+
+fn collect_hits(path: &Path, text: &str, matches: &[Range<usize>], out: &mut Vec<SearchHit>) {
+    // 按行分组：同一行的多个匹配归并为一条结果
+    let mut by_line: Vec<(usize, Vec<Range<usize>>)> = Vec::new();
+    for m in matches {
+        let line = text[..m.start].matches('\n').count();
+        match by_line.binary_search_by_key(&line, |(l, _)| *l) {
+            Ok(index) => by_line[index].1.push(m.clone()),
+            Err(index) => by_line.insert(index, (line, vec![m.clone()])),
+        }
+    }
+    for (line, line_matches) in by_line {
+        let start = line_start_offset(text, line).unwrap_or(0);
+        let len = line_len(text, line);
+        let line_text = text.get(start..start + len).unwrap_or_default().to_string();
+        let local: Vec<Range<usize>> = line_matches
+            .iter()
+            .map(|m| (m.start.saturating_sub(start))..(m.end.saturating_sub(start)))
+            .collect();
+        out.push(SearchHit {
+            path: path.to_path_buf(),
+            line,
+            line_text,
+            matches: local,
+        });
+        if out.len() >= MAX_RESULTS {
+            return;
+        }
+    }
+}
+
+fn line_start_offset(text: &str, line: usize) -> Option<usize> {
+    text.lines()
+        .nth(line)
+        .map(|_| 0)
+        .and_then(|_| text.match_indices('\n').nth(line).map(|(i, _)| i + 1))
+        .or((line == 0).then_some(0))
+}
+
+fn line_len(text: &str, line: usize) -> usize {
+    text.lines().nth(line).map(str::len).unwrap_or(0)
+}
+
+fn walk(dir: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    if depth > MAX_DEPTH || files.len() >= MAX_SCAN_FILES {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        if files.len() >= MAX_SCAN_FILES {
+            return;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            if name.starts_with('.') || is_heavy_dir(&name) {
+                continue;
+            }
+            walk(&path, depth + 1, files);
+        } else if file_type.is_file() {
+            files.push(path);
+        }
+    }
+}
+
+fn is_heavy_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "target" | "node_modules" | "vendor" | "dist" | "build" | "out" | ".git"
+    )
+}
+
+fn option_name(option: GlobalSearchOption) -> &'static str {
+    match option {
+        GlobalSearchOption::Case => "case",
+        GlobalSearchOption::Word => "word",
+        GlobalSearchOption::Regex => "regex",
+    }
+}
+
+fn move_selection(current: usize, len: usize, delta: i32) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let len = len as i64;
+    ((current as i64 + i64::from(delta)).rem_euclid(len)) as usize
+}
+
+/// 命中附近的文本片段（供渲染，跳过过长前缀）。
+fn snippet(line_text: &str, first_match: Range<usize>) -> String {
+    let context = SNIPPET_CONTEXT;
+    if line_text.len() <= context * 2 {
+        return line_text.trim().to_string();
+    }
+    let start = first_match.start.saturating_sub(context);
+    // 对齐字符边界
+    let start = line_text
+        .char_indices()
+        .map(|(i, _)| i)
+        .find(|i| *i >= start)
+        .unwrap_or(start);
+    let end = (first_match.end + context).min(line_text.len());
+    let end = line_text
+        .char_indices()
+        .rev()
+        .map(|(i, _)| i)
+        .find(|i| *i <= end)
+        .unwrap_or(end);
+    let mut snippet = line_text.get(start..end).unwrap_or_default().to_string();
+    if start > 0 {
+        snippet.insert(0, '…');
+    }
+    if end < line_text.len() {
+        snippet.push('…');
+    }
+    snippet.trim().to_string()
+}
+
+// ---------------------------------------------------------------------------
+// 渲染
+// ---------------------------------------------------------------------------
+
+pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::AnyElement> {
+    let state = root.global_search.as_ref()?;
+    let theme = root.theme;
+    let total = state.filtered.len();
+    let start = if state.selected >= VISIBLE_ROWS {
+        state.selected + 1 - VISIBLE_ROWS
+    } else {
+        0
+    };
+    let end = (start + VISIBLE_ROWS).min(total);
+
+    let mut rows = gpui::div().flex().flex_col().py_1();
+    if total == 0 {
+        let hint = if state.query.is_empty() {
+            "输入关键字后 Enter 搜索"
+        } else {
+            "没有匹配的结果"
+        };
+        rows = rows.child(
+            gpui::div()
+                .px_3()
+                .py_2()
+                .text_size(px(11.))
+                .text_color(rgb(theme.muted))
+                .child(hint),
+        );
+    }
+    for visible in start..end {
+        let Some(hit) = state
+            .filtered
+            .get(visible)
+            .and_then(|index| state.results.get(*index))
+        else {
+            continue;
+        };
+        let selected = visible == state.selected;
+        let file_name = hit
+            .path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let detail = hit
+            .path
+            .strip_prefix(root.sidebar.root())
+            .ok()
+            .map(|relative| relative.display().to_string())
+            .filter(|relative| *relative != file_name)
+            .unwrap_or_else(|| {
+                hit.path
+                    .parent()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            });
+        let snippet_text = snippet(&hit.line_text, hit.matches.first().cloned().unwrap_or(0..0));
+        let match_count = hit.matches.len();
+        rows = rows.child(
+            gpui::div()
+                .id(("gs-row", visible))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px_3()
+                .py_1()
+                .bg(rgb(if selected {
+                    theme.body_bg
+                } else {
+                    theme.surface
+                }))
+                .border_l_2()
+                .border_color(rgb(if selected { theme.blue } else { theme.surface }))
+                .cursor(CursorStyle::PointingHand)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                        select(root, visible, window, cx)
+                    }),
+                )
+                .child(
+                    gpui::div()
+                        .flex()
+                        .items_baseline()
+                        .gap_2()
+                        .child(
+                            gpui::div()
+                                .text_size(px(12.))
+                                .text_color(rgb(if selected { theme.blue } else { theme.fg }))
+                                .child(file_name),
+                        )
+                        .child(
+                            gpui::div()
+                                .flex_1()
+                                .text_size(px(10.))
+                                .text_color(rgb(theme.muted))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(format!("{}:{}", detail, hit.line + 1)),
+                        )
+                        .child(
+                            gpui::div()
+                                .text_size(px(10.))
+                                .text_color(rgb(theme.muted))
+                                .child(format!("{match_count} 处")),
+                        ),
+                )
+                .child(
+                    gpui::div()
+                        .pl_2()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.muted))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(snippet_text),
+                ),
+        );
+    }
+
+    let option_row = |label: &'static str, active: bool, option: GlobalSearchOption| {
+        let theme = root.theme;
+        gpui::div()
+            .id(option_name(option))
+            .px_2()
+            .py(px(2.))
+            .rounded(px(3.))
+            .text_size(px(11.))
+            .text_color(rgb(if active { theme.blue } else { theme.muted }))
+            .bg(rgb(if active { theme.body_bg } else { theme.surface }))
+            .cursor(CursorStyle::PointingHand)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                    root.global_search_toggle_option(option, cx);
+                }),
+            )
+            .child(label)
+    };
+
+    let card = gpui::div()
+        .id("global-search")
+        .key_context("GlobalSearch")
+        .w(px(600.))
+        .rounded(px(8.))
+        .bg(rgb(theme.surface))
+        .border_1()
+        .border_color(rgb(theme.overlay))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        )
+        .child(
+            gpui::div()
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(state.input.clone())
+                .child(
+                    gpui::div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(option_row(
+                            "Aa",
+                            state.case_sensitive,
+                            GlobalSearchOption::Case,
+                        ))
+                        .child(option_row(
+                            "全字",
+                            state.whole_word,
+                            GlobalSearchOption::Word,
+                        ))
+                        .child(option_row(".*", state.use_regex, GlobalSearchOption::Regex))
+                        .child(
+                            gpui::div()
+                                .flex_1()
+                                .text_size(px(10.))
+                                .text_color(rgb(theme.muted))
+                                .child(format!(
+                                    "{total} 个文件命中 · Enter 搜索 / 打开 · Esc 关闭"
+                                )),
+                        ),
+                ),
+        )
+        .child(gpui::div().h(px(1.)).bg(rgb(theme.overlay)))
+        .child(gpui::div().max_h(px(320.)).overflow_hidden().child(rows));
+
+    Some(
+        gpui::div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .flex()
+            .justify_center()
+            .items_start()
+            .pt(px(64.))
+            .bg(rgba(theme.modal_backdrop))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, window, cx| close(root, window, cx)),
+            )
+            .child(card)
+            .into_any_element(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_wraps_both_directions() {
+        assert_eq!(move_selection(0, 3, 1), 1);
+        assert_eq!(move_selection(2, 3, 1), 0);
+        assert_eq!(move_selection(0, 3, -1), 2);
+        assert_eq!(move_selection(5, 0, 1), 0);
+    }
+
+    #[test]
+    fn snippet_centers_on_match_and_elides() {
+        let line = "前缀".repeat(40) + "命中" + &"后缀".repeat(40);
+        let at = line.find("命中").unwrap();
+        let s = snippet(&line, at..at + 6);
+        assert!(s.contains("命中"));
+        assert!(s.starts_with('…') && s.ends_with('…'));
+        let short = snippet("abc 命中 def", 4..10);
+        assert_eq!(short, "abc 命中 def", "短行不截断");
+    }
+
+    #[test]
+    fn walk_skips_heavy_and_hidden() {
+        let dir = std::env::temp_dir().join(format!("nextnote-gs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/nested")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(dir.join("README.md"), "hello\n").unwrap();
+        std::fs::write(dir.join("target/junk.rs"), "").unwrap();
+        std::fs::write(dir.join(".git/config"), "").unwrap();
+        let mut files = Vec::new();
+        walk(&dir, 0, &mut files);
+        let names: Vec<String> = files
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.contains(&"main.rs".to_string()));
+        assert!(names.contains(&"README.md".to_string()));
+        assert!(!names.contains(&"junk.rs".to_string()));
+        assert!(!names.iter().any(|n| n == "config"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_workspace_finds_matches_grouped_by_line() {
+        let dir = std::env::temp_dir().join(format!("nextnote-gs-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "foo bar\nfoo\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "nothing here\n").unwrap();
+        let opts = SearchOptions::default();
+        let hits = search_workspace(&dir, "foo", &opts);
+        assert_eq!(hits.len(), 2, "两行命中各一条");
+        assert_eq!(hits[0].line, 0);
+        assert_eq!(hits[0].matches.len(), 1);
+        assert_eq!(hits[1].line, 1);
+        // 大小写不敏感
+        let opts = SearchOptions {
+            case_sensitive: false,
+            ..Default::default()
+        };
+        std::fs::write(dir.join("c.txt"), "FOO\n").unwrap();
+        let hits = search_workspace(&dir, "foo", &opts);
+        assert!(hits.iter().any(|hit| hit.path.ends_with("c.txt")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -169,7 +169,7 @@ impl EntityInputHandler for CodeEditor {
             && new_text.chars().count() == 1
             && self.sel.is_empty()
             && commit_range.is_empty();
-        self.edit(cx, |doc, sel, history| {
+        self.edit_all(cx, |doc, sel, history| {
             if smart {
                 commands::insert_smart_text(doc, sel, history, &pairs, new_text, now);
             } else {

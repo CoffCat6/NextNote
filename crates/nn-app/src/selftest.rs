@@ -14,7 +14,7 @@ struct Probe {
 
 pub(super) fn run(
     window: WindowHandle<Root>,
-    _root: Entity<Root>,
+    root_entity: Entity<Root>,
     report_path: String,
     cx: &mut App,
 ) {
@@ -51,7 +51,7 @@ pub(super) fn run(
         let mut probes = any
             .update(cx, |view, window, cx| {
                 let root = view.downcast::<Root>().expect("根视图类型为 Root");
-                let mut probes = run_probes(window, &editor, cx);
+                let mut probes = run_probes(window, &editor, &root_entity, cx);
                 probes.extend(run_tab_probes(window, &root, cx));
                 // 焦点移到查找输入框再按全局 Ctrl+S
                 editor.update(cx, |editor, cx| {
@@ -195,6 +195,54 @@ pub(super) fn run(
                     ),
                 });
 
+                // 外部删除：脏标签进冲突面板；「保存回磁盘」重建文件并清脏
+                editor.update(cx, |editor, cx| {
+                    editor.replace_all_text("重建的内容\n", cx)
+                });
+                std::fs::remove_file(&test_path).unwrap();
+                root.update(cx, |root, cx| root.check_external_changes(false, cx));
+                let deleted_detected = root.read(cx).conflict_count();
+                root.update(cx, |root, cx| {
+                    root.resolve_all_conflicts(ConflictAction::Recreate, cx)
+                });
+                let recreated = std::fs::read_to_string(&test_path)
+                    .ok()
+                    .is_some_and(|text| text == "重建的内容\n");
+                let (recreate_dirty, recreate_remaining) = {
+                    let e = editor.read(cx);
+                    (e.is_dirty(), root.read(cx).conflict_count())
+                };
+                probes.push(Probe {
+                    name: "外部删除 → 保存回磁盘重建",
+                    pass: deleted_detected == 1
+                        && recreated
+                        && !recreate_dirty
+                        && recreate_remaining == 0,
+                    detail: format!(
+                        "detected={deleted_detected} recreated={recreated} dirty={recreate_dirty} remaining={recreate_remaining}"
+                    ),
+                });
+
+                // 外部删除：干净标签直接关闭；「关闭标签」丢弃内容
+                std::fs::remove_file(&test_path).unwrap();
+                root.update(cx, |root, cx| root.check_external_changes(false, cx));
+                let clean_deleted = root.read(cx).conflict_count();
+                root.update(cx, |root, cx| {
+                    root.resolve_all_conflicts(ConflictAction::Drop, cx)
+                });
+                let dropped = !test_path.exists() && root.read(cx).conflict_count() == 0;
+                probes.push(Probe {
+                    name: "外部删除 → 关闭标签",
+                    pass: clean_deleted == 1 && dropped,
+                    detail: format!("detected={clean_deleted} dropped={dropped}"),
+                });
+
+                // 收尾：重建文件供后续阶段（快照 / 保存）使用。
+                // Drop 会关闭原标签并新建未命名标签；把焦点移过去供后续探针。
+                std::fs::write(&test_path, "外部修改\n").unwrap();
+                let editor = root.read(cx).active_editor().expect("Drop 后有新标签");
+                editor.read(cx).focus(window);
+
                 // 代码折叠：光标在可折叠起始行，折叠 / 展开
                 editor.update(cx, |editor, cx| {
                     editor.replace_all_text("root:\n  a\n  b\nafter\n", cx)
@@ -286,6 +334,7 @@ pub(super) fn run(
             .await;
 
         // ---- 阶段 5：断言快速打开结果并收尾 ----
+        let gs_dir = std::env::temp_dir().join(format!("nn-globalsearch-{}", std::process::id()));
         any.update(cx, |view, _, cx| {
                 let root = view.downcast::<Root>().expect("根视图类型为 Root");
                 let active_path = root
@@ -298,6 +347,67 @@ pub(super) fn run(
                     pass: active_path.as_deref() == Some(beta.as_path()) && tabs == 3,
                     detail: format!("active={active_path:?} tabs={tabs}"),
                 });
+
+                // ---- 阶段 6：全局搜索（工作区扫描 + 打开结果）----
+                let _ = std::fs::remove_dir_all(&gs_dir);
+                std::fs::create_dir_all(&gs_dir).unwrap();
+                std::fs::write(gs_dir.join("zzgs-one.txt"), "needle here\nplain\n").unwrap();
+                std::fs::write(gs_dir.join("zzgs-two.txt"), "nothing\n").unwrap();
+                root.update(cx, |root, cx| root.set_workspace_root(gs_dir.clone(), cx));
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+
+        // ---- 阶段 6a：打开全局搜索面板 ----
+        any.update(cx, |_, window, cx| {
+                key(window, "secondary-shift-f", cx);
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+
+        // ---- 阶段 6b：输入关键字（cx.emit 延迟，逐键拆 update）----
+        any.update(cx, |_, window, cx| {
+                for ch in ["n", "e", "e", "d", "l", "e"] {
+                    key(window, ch, cx);
+                }
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(20))
+            .await;
+
+        // ---- 阶段 6c：Enter 执行搜索 ----
+        any.update(cx, |_, window, cx| {
+                key(window, "enter", cx);
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(20))
+            .await;
+
+        // ---- 阶段 6d：Enter 打开选中结果并断言 ----
+        any.update(cx, |view, window, cx| {
+                let root = view.downcast::<Root>().expect("根视图类型为 Root");
+                let hit_count = root.read(cx).global_search_hit_count();
+                key(window, "enter", cx);
+                let active_path = root
+                    .read(cx)
+                    .active_editor()
+                    .and_then(|editor| editor.read(cx).meta().path.clone());
+                let closed = !root.read(cx).global_search_is_open();
+                let opened_path = active_path
+                    .as_deref()
+                    .is_some_and(|path| path.ends_with("zzgs-one.txt"));
+                probes.push(Probe {
+                    name: "Ctrl+Shift+F 全局搜索（搜索 + 打开结果）",
+                    pass: hit_count == 1 && closed && opened_path,
+                    detail: format!("hits={hit_count} closed={closed} path={active_path:?}"),
+                });
+                let _ = std::fs::remove_dir_all(&gs_dir);
                 write_report(&probes, &report_path);
                 nextnote::storage::clear_all_recovery();
                 let _ = std::fs::remove_file(&test_path);
@@ -343,7 +453,12 @@ fn key(window: &mut Window, name: &str, cx: &mut App) -> bool {
     window.dispatch_keystroke(Keystroke::parse(name).unwrap(), cx)
 }
 
-fn run_probes(window: &mut Window, editor: &Entity<CodeEditor>, cx: &mut App) -> Vec<Probe> {
+fn run_probes(
+    window: &mut Window,
+    editor: &Entity<CodeEditor>,
+    _root: &Entity<Root>,
+    cx: &mut App,
+) -> Vec<Probe> {
     let mut probes = Vec::new();
     let mut probe =
         |name: &'static str, pass: bool, detail: String| probes.push(Probe { name, pass, detail });
@@ -591,6 +706,28 @@ fn run_probes(window: &mut Window, editor: &Entity<CodeEditor>, cx: &mut App) ->
             "Ctrl+/ 切换行注释",
             commented == "// let a = 1;\n// let b = 2;" && restored == "let a = 1;\nlet b = 2;",
             format!("commented={commented:?} restored={restored:?}"),
+        );
+    }
+
+    // 17b) 多光标：Ctrl+Alt+↓ 加光标后输入落到所有行
+    {
+        editor.update(cx, |editor, cx| {
+            editor.replace_all_text("11\n22\n33", cx);
+            editor.set_cursor_for_test(0, cx);
+        });
+        key(window, "secondary-alt-down", cx);
+        key(window, "secondary-alt-down", cx);
+        let cursors = editor.read(cx).extra_cursor_count();
+        key(window, "x", cx);
+        let text = editor.read(cx).text();
+        key(window, "escape", cx);
+        let collapsed = editor.read(cx).extra_cursor_count();
+        key(window, "secondary-z", cx);
+        let undone = editor.read(cx).text();
+        probe(
+            "多光标输入 / Esc 收起 / 一次撤销",
+            cursors == 2 && text == "x11\nx22\nx33" && collapsed == 0 && undone == "11\n22\n33",
+            format!("cursors={cursors} text={text:?} collapsed={collapsed} undone={undone:?}"),
         );
     }
 

@@ -91,6 +91,8 @@ actions!(
         UnfoldAtCursor,
         FoldAll,
         UnfoldAll,
+        AddCursorUp,
+        AddCursorDown,
     ]
 );
 
@@ -295,6 +297,9 @@ pub struct CodeEditor {
     pub(crate) search: search::SearchState,
     /// 查找 / 替换两个输入框（打开面板时创建）。
     pub(crate) search_inputs: Option<search_bar::SearchInputs>,
+    /// 多光标的附加光标（空 = 单光标）。主光标仍是 `sel`。
+    /// Esc / 鼠标点击 / 撤销后清空；编辑命令按逆序应用到全部光标。
+    pub(crate) extra_cursors: Vec<Selection>,
 }
 
 impl EventEmitter<EditorEvent> for CodeEditor {}
@@ -336,6 +341,7 @@ impl CodeEditor {
             show_line_numbers: true,
             search: search::SearchState::default(),
             search_inputs: None,
+            extra_cursors: Vec::new(),
         }
     }
 
@@ -870,6 +876,10 @@ impl CodeEditor {
         if self.fold_marker_clicked(event.position, cx) {
             return;
         }
+        // 普通点击退出多光标模式
+        if !self.extra_cursors.is_empty() && !event.modifiers.alt {
+            self.clear_extra_cursors();
+        }
         self.is_dragging.set(true);
         let offset = self.offset_at(event.position);
         if event.modifiers.shift {
@@ -1111,6 +1121,8 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_move_lines_down))
             .on_action(cx.listener(Self::on_duplicate_lines))
             .on_action(cx.listener(Self::on_toggle_comment))
+            .on_action(cx.listener(Self::on_add_cursor_up))
+            .on_action(cx.listener(Self::on_add_cursor_down))
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_find_next))
             .on_action(cx.listener(Self::on_find_prev))
@@ -1215,48 +1227,196 @@ impl CodeEditor {
         self.after_move(cx);
     }
 
+    /// 多光标编辑：把命令按光标**逆序**（偏移降序）应用到每个光标，
+    /// 逆序保证先编辑后面的光标、前面光标的偏移不被位移污染。
+    /// 各编辑同一毫秒记录，History 会并成一个事务（一次 Ctrl+Z 全撤）。
+    fn edit_all(
+        &mut self,
+        cx: &mut Context<Self>,
+        mut run: impl FnMut(&mut TextDocument, &mut Selection, &mut History),
+    ) {
+        if self.extra_cursors.is_empty() {
+            self.edit(cx, run);
+            return;
+        }
+        let now = self.now();
+        let _ = now;
+        // 收集全部光标并按 start 降序排序
+        let mut cursors: Vec<Selection> = std::iter::once(self.sel)
+            .chain(self.extra_cursors.iter().copied())
+            .collect();
+        cursors.sort_by_key(|sel| std::cmp::Reverse(sel.start()));
+        let mut results: Vec<(usize, Selection)> = Vec::with_capacity(cursors.len());
+        for mut cursor in cursors {
+            run(&mut self.doc, &mut cursor, &mut self.history);
+            results.push((cursor.start(), cursor));
+        }
+        // 升序回填：第一个是主光标
+        results.sort_by_key(|(start, _)| *start);
+        let (starts, sels): (Vec<_>, Vec<_>) = results.into_iter().map(|(_, sel)| sel).fold(
+            (Vec::new(), Vec::new()),
+            |(mut starts, mut sels), sel| {
+                starts.push(sel.start());
+                sels.push(sel);
+                (starts, sels)
+            },
+        );
+        let _ = starts;
+        let mut sels = sels;
+        self.sel = sels.remove(0);
+        self.extra_cursors = sels;
+        // 同一位置的光标去重（编辑后可能重合）
+        self.dedupe_cursors();
+        self.dirty = true;
+        self.invalidate_from_edit_log();
+        cx.emit(EditorEvent::Changed);
+        self.after_move(cx);
+    }
+
+    /// 去掉与主光标或彼此重合的附加光标。
+    fn dedupe_cursors(&mut self) {
+        let primary = self.sel.start();
+        let mut seen = std::collections::HashSet::from([primary]);
+        self.extra_cursors.retain(|cursor| {
+            let key = cursor.start();
+            seen.insert(key)
+        });
+    }
+
+    /// 全部光标（主光标在前）。
+    pub(crate) fn all_cursors(&self) -> Vec<Selection> {
+        std::iter::once(self.sel)
+            .chain(self.extra_cursors.iter().copied())
+            .collect()
+    }
+
+    /// 附加光标数（0 = 单光标）。
+    pub fn extra_cursor_count(&self) -> usize {
+        self.extra_cursors.len()
+    }
+
+    /// 在光标下方 / 上方同列添加一个光标（Ctrl+Alt+↑/↓）。
+    ///
+    /// 基准取全部光标中最靠下 / 最靠上的那一个，连续按可以不断扩展列。
+    fn add_cursor_vertically(&mut self, down: bool, cx: &mut Context<Self>) {
+        let col = self.desired_col.get();
+        let col = if self.sel.is_empty() {
+            col
+        } else {
+            self.doc.col_of(self.sel.head)
+        };
+        let base_line = self
+            .all_cursors()
+            .into_iter()
+            .map(|sel| self.doc.line_of(sel.head))
+            .max()
+            .unwrap_or(0);
+        let base_line_up = self
+            .all_cursors()
+            .into_iter()
+            .map(|sel| self.doc.line_of(sel.head))
+            .min()
+            .unwrap_or(0);
+        let base_line = if down { base_line } else { base_line_up };
+        let line_count = self.doc.line_count();
+        let target_line = if down {
+            base_line + 1
+        } else {
+            base_line.saturating_sub(1)
+        };
+        if target_line >= line_count || target_line == base_line {
+            return;
+        }
+        let offset = self.doc.offset_at_col(target_line, col);
+        self.extra_cursors.push(Selection::collapsed(offset));
+        self.dedupe_cursors();
+        self.after_move(cx);
+        cx.notify();
+    }
+
+    /// 清空附加光标（Esc / 鼠标点击 / 撤销后）。
+    fn clear_extra_cursors(&mut self) {
+        if !self.extra_cursors.is_empty() {
+            self.extra_cursors.clear();
+        }
+    }
+
     /// Esc：关闭查找面板并把焦点还给编辑区。
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.extra_cursors.is_empty() {
+            // 多光标优先于查找面板：Esc 先收起附加光标
+            self.clear_extra_cursors();
+            cx.notify();
+            return;
+        }
         if self.search.open {
             self.close_search(cx);
             window.focus(&self.focus_handle.clone());
         }
     }
 
+    fn on_add_cursor_up(&mut self, _: &AddCursorUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.add_cursor_vertically(false, cx);
+    }
+
+    fn on_add_cursor_down(&mut self, _: &AddCursorDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.add_cursor_vertically(true, cx);
+    }
+
     fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
         let pairs = self.pairs.clone();
-        self.edit(cx, |doc, sel, history| {
+        self.edit_all(cx, |doc, sel, history| {
             commands::smart_backspace(doc, sel, history, &pairs, now);
         });
     }
 
     fn on_delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
-        self.edit(cx, |doc, sel, history| {
+        self.edit_all(cx, |doc, sel, history| {
             commands::delete_forward(doc, sel, history, now);
         });
     }
 
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
-        commands::move_left(&self.doc, &mut self.sel, false);
+        let mut cursors = self.all_cursors();
+        for cursor in &mut cursors {
+            commands::move_left(&self.doc, cursor, false);
+        }
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
         self.after_move(cx);
     }
 
     fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
-        commands::move_right(&self.doc, &mut self.sel, false);
+        let mut cursors = self.all_cursors();
+        for cursor in &mut cursors {
+            commands::move_right(&self.doc, cursor, false);
+        }
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
         self.after_move(cx);
     }
 
     fn on_up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
         let col = self.desired_col.get();
-        commands::move_up(&self.doc, &mut self.sel, col, false);
+        let mut cursors = self.all_cursors();
+        for cursor in &mut cursors {
+            commands::move_up(&self.doc, cursor, col, false);
+        }
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
         self.after_vertical_move(cx);
     }
 
     fn on_down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
         let col = self.desired_col.get();
-        commands::move_down(&self.doc, &mut self.sel, col, false);
+        let mut cursors = self.all_cursors();
+        for cursor in &mut cursors {
+            commands::move_down(&self.doc, cursor, col, false);
+        }
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
         self.after_vertical_move(cx);
     }
 
@@ -1334,7 +1494,7 @@ impl CodeEditor {
 
     fn on_enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
-        self.edit(cx, |doc, sel, history| {
+        self.edit_all(cx, |doc, sel, history| {
             commands::enter(doc, sel, history, now);
             commands::auto_indent(doc, sel, history, now);
         });
@@ -1343,7 +1503,7 @@ impl CodeEditor {
     fn on_tab(&mut self, _: &TabKey, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
         let width = self.prefs.tab_width;
-        self.edit(cx, |doc, sel, history| {
+        self.edit_all(cx, |doc, sel, history| {
             commands::indent_with(doc, sel, history, width, now);
         });
     }
@@ -1380,8 +1540,13 @@ impl CodeEditor {
     }
 
     fn on_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.sel.is_empty() {
-            let text = commands::selection_text(&self.doc, &self.sel);
+        let pieces: Vec<String> = std::iter::once(&self.sel)
+            .chain(self.extra_cursors.iter())
+            .filter(|sel| !sel.is_empty())
+            .map(|sel| commands::selection_text(&self.doc, sel))
+            .collect();
+        if !pieces.is_empty() {
+            let text = pieces.join("\n");
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -1396,6 +1561,7 @@ impl CodeEditor {
         // 旧偏移上，后续按文档长度取值会越界
         if let Some(anchor) = self.history.undo(&mut self.doc) {
             self.sel = Selection::collapsed(anchor);
+            self.clear_extra_cursors();
             self.marked_range = None;
             self.dirty = true;
             self.invalidate_from_edit_log();
@@ -1409,6 +1575,7 @@ impl CodeEditor {
         // 旧偏移上，后续按文档长度取值会越界
         if let Some(anchor) = self.history.redo(&mut self.doc) {
             self.sel = Selection::collapsed(anchor);
+            self.clear_extra_cursors();
             self.marked_range = None;
             self.dirty = true;
             self.invalidate_from_edit_log();
@@ -1492,6 +1659,9 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("secondary-shift-down", MoveLinesDown, C),
         KeyBinding::new("secondary-shift-d", DuplicateLines, C),
         KeyBinding::new("secondary-/", ToggleComment, C),
+        // 多光标：Ctrl+Alt+↑/↓ 在上下方同列加光标
+        KeyBinding::new("secondary-alt-up", AddCursorUp, C),
+        KeyBinding::new("secondary-alt-down", AddCursorDown, C),
         KeyBinding::new("secondary-f", Find, C),
         KeyBinding::new("escape", Escape, C),
         // 查找导航（与菜单同名命令共用实现）

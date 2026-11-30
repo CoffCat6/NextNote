@@ -261,7 +261,17 @@ impl Element for EditorElement {
         );
 
         let search = self.editor.read(cx).search.clone();
-        let (focused, theme, line_height, show_line_numbers, head, sel, marked, tab_width) = {
+        let (
+            focused,
+            theme,
+            line_height,
+            show_line_numbers,
+            head,
+            sel,
+            marked,
+            tab_width,
+            extra_cursors,
+        ) = {
             let e = self.editor.read(cx);
             let head = e.sel.head.min(e.doc.len_bytes());
             (
@@ -273,6 +283,7 @@ impl Element for EditorElement {
                 e.sel.range(),
                 e.marked_range.clone(),
                 e.prefs.tab_width,
+                e.extra_cursors.clone(),
             )
         };
         // 括号匹配：光标紧邻括号时高亮配对双方（选区存在时不显示）
@@ -416,6 +427,33 @@ impl Element for EditorElement {
             }
 
             // 选区：按视觉行切片；跨行选区在行尾额外补半格宽
+            // 附加光标的选区（主选区随后统一画）
+            for extra in &extra_cursors {
+                let sel = extra.range();
+                if sel.end <= sel.start {
+                    continue;
+                }
+                let is = sel.start.max(layout.start);
+                let ie = sel.end.min(layout.end);
+                if ie > is {
+                    for (row, range) in layout.rows.iter().enumerate() {
+                        let a = is.max(layout.start + range.start);
+                        let b = ie.min(layout.start + range.end);
+                        if b <= a {
+                            continue;
+                        }
+                        let x0 = layout.x_for_offset(a - layout.start, row, line_height);
+                        let x1 = layout.x_for_offset(b - layout.start, row, line_height);
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(text_x + x0, top + px(row as f32 * line_height)),
+                                gpui::size((x1 - x0).max(px(1.)), line_height_px),
+                            ),
+                            rgba(theme.selection),
+                        ));
+                    }
+                }
+            }
             if sel.end > sel.start {
                 let is = sel.start.max(layout.start);
                 let ie = sel.end.min(layout.end);
@@ -458,18 +496,35 @@ impl Element for EditorElement {
                 )
                 .ok();
 
-            // 光标
-            if focused && sel.is_empty() && layout.line == self.editor.read(cx).doc.line_of(head) {
-                let local = head - layout.start;
-                let row = layout.row_for_offset(local);
-                let cursor_x = layout.x_for_offset(local, row, line_height);
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(text_x + cursor_x, top + px(row as f32 * line_height)),
-                        gpui::size(px(2.), line_height_px),
-                    ),
-                    rgb(theme.blue),
-                ));
+            // 光标（主光标 + 附加光标）
+            if focused {
+                let doc_line = self.editor.read(cx).doc.line_of(head);
+                if sel.is_empty() && layout.line == doc_line {
+                    let local = head - layout.start;
+                    let row = layout.row_for_offset(local);
+                    let cursor_x = layout.x_for_offset(local, row, line_height);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(text_x + cursor_x, top + px(row as f32 * line_height)),
+                            gpui::size(px(2.), line_height_px),
+                        ),
+                        rgb(theme.blue),
+                    ));
+                }
+                for extra in &extra_cursors {
+                    if extra.is_empty() && extra.head >= layout.start && extra.head <= layout.end {
+                        let local = extra.head - layout.start;
+                        let row = layout.row_for_offset(local);
+                        let cursor_x = layout.x_for_offset(local, row, line_height);
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(text_x + cursor_x, top + px(row as f32 * line_height)),
+                                gpui::size(px(2.), line_height_px),
+                            ),
+                            rgb(theme.blue),
+                        ));
+                    }
+                }
             }
 
             // IME 组词下划线（按视觉行切片）

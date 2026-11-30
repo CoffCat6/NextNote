@@ -17,6 +17,7 @@
 
 mod editor_menu;
 mod encoding_picker;
+mod global_search;
 mod goto_line;
 mod menu_bar;
 mod quick_open;
@@ -77,7 +78,10 @@ actions!(
         GoToLine,
         GoToLineAccept,
         GoToLineCancel,
-        EditorMenuCancel
+        EditorMenuCancel,
+        GlobalSearch,
+        GlobalSearchAccept,
+        GlobalSearchCancel
     ]
 );
 
@@ -102,6 +106,8 @@ struct Tab {
 struct FileConflict {
     tab_id: u64,
     path: PathBuf,
+    /// 文件被外部删除（而非内容变化）；面板提示与处理按钮不同。
+    deleted: bool,
 }
 
 /// 冲突处理方式。
@@ -109,6 +115,10 @@ struct FileConflict {
 enum ConflictAction {
     Reload,
     KeepLocal,
+    /// 文件被外部删除：把标签内容重新写回磁盘。
+    Recreate,
+    /// 文件被外部删除：关闭该标签。
+    Drop,
 }
 
 /// 等待「另存为」结果的标签。
@@ -165,6 +175,8 @@ struct Root {
     goto_line: Option<goto_line::GoToLineState>,
     /// 编辑区域右键菜单。
     editor_menu: Option<editor_menu::EditorMenuState>,
+    /// 全局搜索面板（`Ctrl+Shift+F`）。
+    global_search: Option<global_search::GlobalSearchState>,
     /// 编码选择面板。
     encoding_picker: Option<encoding_picker::EncodingPickerState>,
     /// 文件树侧栏（数据与展开状态）。
@@ -209,6 +221,7 @@ fn main() {
         cx.bind_keys(quick_open_keybindings());
         cx.bind_keys(sidebar_prompt_keybindings());
         cx.bind_keys(goto_line_keybindings());
+        cx.bind_keys(global_search_keybindings());
 
         let session = (!selftest && settings.restore_session)
             .then(storage::load_session)
@@ -308,6 +321,7 @@ fn main() {
                         quick_open: None,
                         goto_line: None,
                         editor_menu: None,
+                        global_search: None,
                         encoding_picker: None,
                         sidebar: sidebar::SidebarState::new(workspace_root.clone(), sidebar_width),
                         sidebar_open,
@@ -497,6 +511,7 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-comma", ToggleSettings, C),
         KeyBinding::new("secondary-p", QuickOpen, C),
         KeyBinding::new("secondary-g", GoToLine, C),
+        KeyBinding::new("secondary-shift-f", GlobalSearch, C),
         KeyBinding::new("secondary-b", ToggleSidebar, C),
         KeyBinding::new("secondary-shift-e", FocusSidebar, C),
         // 侧栏获得焦点后的树导航（只在该上下文生效，不影响编辑器）
@@ -519,6 +534,26 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-e", OpenMenuEdit, C),
         KeyBinding::new("alt-v", OpenMenuView, C),
         KeyBinding::new("alt-h", OpenMenuHelp, C),
+    ]
+}
+
+/// 全局搜索面板的键位：搜索框编辑 + Enter 执行 / 打开 + Esc 关闭。
+fn global_search_keybindings() -> Vec<KeyBinding> {
+    const C: Option<&str> = Some("GlobalSearch");
+    use nn_ui::text_input as ti;
+    vec![
+        KeyBinding::new("enter", GlobalSearchAccept, C),
+        KeyBinding::new("escape", GlobalSearchCancel, C),
+        KeyBinding::new("up", ti::Up, C),
+        KeyBinding::new("down", ti::Down, C),
+        KeyBinding::new("backspace", ti::Backspace, C),
+        KeyBinding::new("delete", ti::Delete, C),
+        KeyBinding::new("left", ti::Left, C),
+        KeyBinding::new("right", ti::Right, C),
+        KeyBinding::new("secondary-a", ti::SelectAll, C),
+        KeyBinding::new("secondary-c", ti::Copy, C),
+        KeyBinding::new("secondary-x", ti::Cut, C),
+        KeyBinding::new("secondary-v", ti::Paste, C),
     ]
 }
 
@@ -844,6 +879,19 @@ impl Root {
             // 未命名且非空：先另存为，成功后再关闭（取消则保留标签）
             self.start_save_as(id, true, cx);
             return None;
+        }
+        if let Some(path) = path.as_ref()
+            && dirty
+            && !path.exists()
+        {
+            // 路径已被外部删除且用户选择关闭：不写回（写回等于悄悄重建）
+            self.tabs.remove(index);
+            storage::clear_recovery_doc(id);
+            if self.tabs.is_empty() {
+                self.push_untitled(cx);
+            }
+            cx.notify();
+            return self.active_editor();
         }
         if let Some(path) = path
             && dirty
@@ -1388,8 +1436,24 @@ impl Root {
             let Some(path) = path else {
                 continue;
             };
+            // 文件被外部删除：标签内容仍在内存，交给用户决定
+            let deleted = !path.exists();
+            if deleted {
+                if !self.conflicts.iter().any(|conflict| conflict.tab_id == id) {
+                    if let Some(entry) = self.tabs.get_mut(index) {
+                        entry.item.autosave_task = None; // 防止自动保存悄悄重建文件
+                    }
+                    self.conflicts.push(FileConflict {
+                        tab_id: id,
+                        path,
+                        deleted: true,
+                    });
+                    changed = true;
+                }
+                continue;
+            }
             let Some(disk) = FileStamp::read(&path) else {
-                continue; // 删除暂不处理（保留标签内容）
+                continue;
             };
             let Some(stamp) = stamp else {
                 // 首次建立基线（例如自测里直接改了 meta.path）
@@ -1410,7 +1474,11 @@ impl Root {
                 if let Some(entry) = self.tabs.get_mut(index) {
                     entry.item.autosave_task = None;
                 }
-                self.conflicts.push(FileConflict { tab_id: id, path });
+                self.conflicts.push(FileConflict {
+                    tab_id: id,
+                    path,
+                    deleted: false,
+                });
                 changed = true;
             }
         }
@@ -1484,6 +1552,27 @@ impl Root {
                     editor.set_status("已保留本地修改（下次保存会覆盖磁盘内容）", cx)
                 });
             }
+            // 文件被外部删除：选择「保存回磁盘」会重新写回原路径
+            ConflictAction::Recreate => {
+                let Some(index) = self.tab_index(tab_id) else {
+                    self.conflicts.retain(|conflict| conflict.tab_id != tab_id);
+                    return;
+                };
+                let editor = self.tabs.get(index).expect("刚校验过").item.editor.clone();
+                let path = editor.read(cx).meta().path.clone();
+                let Some(path) = path else {
+                    self.conflicts.retain(|conflict| conflict.tab_id != tab_id);
+                    return;
+                };
+                if self.write_editor(tab_id, &editor, &path, cx) {
+                    self.conflicts.retain(|conflict| conflict.tab_id != tab_id);
+                }
+            }
+            // 文件被外部删除：关闭标签（内容已在内存，关闭即丢弃）
+            ConflictAction::Drop => {
+                self.conflicts.retain(|conflict| conflict.tab_id != tab_id);
+                self.close_tab_by_id(tab_id, cx);
+            }
         }
         cx.notify();
     }
@@ -1544,13 +1633,33 @@ impl Root {
                     )),
             );
 
+        let has_deleted = self.conflicts.iter().any(|conflict| conflict.deleted);
+
+        if has_deleted {
+            card = card.child(
+                gpui::div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.red))
+                    .child(concat!(
+                        "「保存回磁盘」把标签内容重新写回原路径；",
+                        "「关闭标签」丢弃内存中的内容。"
+                    )),
+            );
+        }
+
         for (index, conflict) in self.conflicts.iter().take(4).enumerate() {
             let name = conflict
                 .path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "未命名".to_string());
+            let name = if conflict.deleted {
+                format!("{name}（已删除）")
+            } else {
+                name
+            };
             let tab_id = conflict.tab_id;
+            let deleted = conflict.deleted;
             card = card.child(
                 gpui::div()
                     .flex()
@@ -1560,29 +1669,53 @@ impl Root {
                         gpui::div()
                             .flex_1()
                             .text_size(px(12.))
-                            .text_color(rgb(theme.fg))
+                            .text_color(rgb(if deleted { theme.red } else { theme.fg }))
                             .child(name),
                     )
-                    .child(
-                        panel_button(theme, "重新加载", false)
-                            .id(("conflict-reload", index))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                    root.resolve_conflict(tab_id, ConflictAction::Reload, cx)
-                                }),
-                            ),
-                    )
-                    .child(
-                        panel_button(theme, "保留本地", true)
-                            .id(("conflict-keep", index))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                    root.resolve_conflict(tab_id, ConflictAction::KeepLocal, cx)
-                                }),
-                            ),
-                    ),
+                    .when(deleted, |row| {
+                        row.child(
+                            panel_button(theme, "保存回磁盘", true)
+                                .id(("conflict-recreate", index))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                        root.resolve_conflict(tab_id, ConflictAction::Recreate, cx)
+                                    }),
+                                ),
+                        )
+                        .child(
+                            panel_button(theme, "关闭标签", false)
+                                .id(("conflict-drop", index))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                        root.resolve_conflict(tab_id, ConflictAction::Drop, cx)
+                                    }),
+                                ),
+                        )
+                    })
+                    .when(!deleted, |row| {
+                        row.child(
+                            panel_button(theme, "重新加载", false)
+                                .id(("conflict-reload", index))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                        root.resolve_conflict(tab_id, ConflictAction::Reload, cx)
+                                    }),
+                                ),
+                        )
+                        .child(
+                            panel_button(theme, "保留本地", true)
+                                .id(("conflict-keep", index))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                        root.resolve_conflict(tab_id, ConflictAction::KeepLocal, cx)
+                                    }),
+                                ),
+                        )
+                    }),
             );
         }
         let more = self.conflicts.len().saturating_sub(4);
@@ -1609,6 +1742,18 @@ impl Root {
                             }),
                         ),
                 )
+                .when(has_deleted, |card| {
+                    card.child(
+                        panel_button(theme, "已删文件全部保存", false)
+                            .id("conflict-recreate-all")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                                    root.resolve_all_conflicts(ConflictAction::Recreate, cx)
+                                }),
+                            ),
+                    )
+                })
                 .child(
                     panel_button(theme, "全部保留", true)
                         .id("conflict-keep-all")
@@ -2031,6 +2176,7 @@ impl gpui::Render for Root {
         let quick_open = quick_open::render(self, cx);
         let goto_line = goto_line::render(self, cx);
         let editor_menu = editor_menu::render(self, cx);
+        let global_search = global_search::render(self, cx);
         let encoding_picker = encoding_picker::render(self, cx);
         let sidebar_menu = sidebar::render_menu(self, cx);
         let sidebar_prompt = sidebar::render_prompt(self, cx);
@@ -2065,6 +2211,9 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_goto_line_accept))
             .on_action(cx.listener(Self::on_goto_line_cancel))
             .on_action(cx.listener(Self::on_editor_menu_cancel))
+            .on_action(cx.listener(Self::on_global_search))
+            .on_action(cx.listener(Self::on_global_search_accept))
+            .on_action(cx.listener(Self::on_global_search_cancel))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_focus_sidebar))
             .on_action(cx.listener(Self::on_sidebar_up))
@@ -2137,6 +2286,7 @@ impl gpui::Render for Root {
             .children(quick_open)
             .children(goto_line)
             .children(editor_menu)
+            .children(global_search)
             .children(encoding_picker)
             .children(sidebar_menu)
             .children(sidebar_prompt)
@@ -2155,6 +2305,7 @@ impl Root {
             || self.quick_open.is_some()
             || self.goto_line.is_some()
             || self.editor_menu.is_some()
+            || self.global_search.is_some()
             || self.encoding_picker.is_some()
             || self.sidebar_prompt.is_some()
     }
@@ -2331,6 +2482,28 @@ impl Root {
     ) {
         editor_menu::close(self, window, cx);
     }
+
+    fn on_global_search(&mut self, _: &GlobalSearch, window: &mut Window, cx: &mut Context<Self>) {
+        global_search::open(self, window, cx);
+    }
+
+    fn on_global_search_accept(
+        &mut self,
+        _: &GlobalSearchAccept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        global_search::accept(self, window, cx);
+    }
+
+    fn on_global_search_cancel(
+        &mut self,
+        _: &GlobalSearchCancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        global_search::close(self, window, cx);
+    }
 }
 
 impl Root {
@@ -2352,6 +2525,19 @@ impl Root {
     /// 供自测使用：编辑区域右键菜单是否打开。
     fn editor_menu_is_open(&self) -> bool {
         self.editor_menu.is_some()
+    }
+
+    /// 供自测使用：全局搜索面板是否打开。
+    fn global_search_is_open(&self) -> bool {
+        self.global_search.is_some()
+    }
+
+    /// 供自测使用：全局搜索结果数（展开后的行数）。
+    fn global_search_hit_count(&self) -> usize {
+        self.global_search
+            .as_ref()
+            .map(|state| state.filtered.len())
+            .unwrap_or(0)
     }
 }
 

@@ -913,3 +913,60 @@ async fn context_menu_right_click_keeps_or_moves_selection(cx: &mut TestAppConte
         "点在选区内应保留选区"
     );
 }
+
+/// 多光标：Ctrl+Alt+↓ 加光标后输入落到所有光标，Esc 收起。
+#[gpui::test]
+async fn multi_cursor_typing_and_escape(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "aa\nbb\ncc").await;
+    // 光标到 0 行行首
+    cx.simulate_keystrokes("secondary-alt-down");
+    cx.simulate_keystrokes("secondary-alt-down");
+    let count = editor.read_with(&cx, |e, _| e.extra_cursor_count());
+    assert_eq!(count, 2, "两次 Ctrl+Alt+↓ 应有两个附加光标");
+    cx.simulate_input("X");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "Xaa\nXbb\nXcc",
+        "输入应同时落到三个光标"
+    );
+    // Esc 收起附加光标，后续输入只到主光标
+    cx.simulate_keystrokes("escape");
+    assert_eq!(editor.read_with(&cx, |e, _| e.extra_cursor_count()), 0);
+    cx.simulate_input("Y");
+    let text = editor.read_with(&cx, |e, _| e.text());
+    assert_eq!(text.chars().filter(|c| *c == 'Y').count(), 1, "单光标输入");
+}
+
+/// 多光标退格：三个行首都删一个字符。
+#[gpui::test]
+async fn multi_cursor_backspace_and_undo(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "1234\n5678\n90ab").await;
+    cx.simulate_keystrokes("secondary-alt-down");
+    cx.simulate_keystrokes("secondary-alt-down");
+    cx.simulate_keystrokes("delete");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "234\n678\n0ab");
+    // 一次撤销应撤掉全部三处（同一事务）
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "1234\n5678\n90ab",
+        "一次 Ctrl+Z 撤掉全部多光标删除"
+    );
+    assert_eq!(editor.read_with(&cx, |e, _| e.extra_cursor_count()), 0);
+}
+
+/// 多光标移动：方向键同步移动所有光标。
+#[gpui::test]
+async fn multi_cursor_movement(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "aa\nbb").await;
+    cx.simulate_keystrokes("end secondary-alt-up");
+    // end 移到行尾（第 1 行？初始光标 0 行行首）——重建：光标 0，end -> 2
+    cx.simulate_keystrokes("secondary-alt-down");
+    let count = editor.read_with(&cx, |e, _| e.extra_cursor_count());
+    assert!(count >= 1);
+    cx.simulate_keystrokes("left");
+    let text = editor.read_with(&cx, |e, _| e.text());
+    assert_eq!(text, "aa\nbb", "移动不改文本");
+    // 所有光标都应左移且仍存在
+    assert!(editor.read_with(&cx, |e, _| e.extra_cursor_count()) >= 1);
+}
