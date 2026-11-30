@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    CursorStyle, DragMoveEvent, Entity, Focusable, MouseButton, MouseDownEvent, PathPromptOptions,
-    Pixels, Point, ScrollHandle, Subscription, Window, point, prelude::*, px, rgb, rgba,
+    ClipboardItem, CursorStyle, DragMoveEvent, Entity, Focusable, MouseButton, MouseDownEvent,
+    PathPromptOptions, Pixels, Point, ScrollHandle, Subscription, Window, point, prelude::*, px,
+    rgb, rgba,
 };
 use nn_ui::text_input::{TextInput, TextInputChanged};
 
@@ -569,7 +570,7 @@ fn open_sidebar_menu(
         .min(f32::from(viewport.width) - 200.)
         .max(4.);
     let y = f32::from(position.y)
-        .min(f32::from(viewport.height) - 220.)
+        .min(f32::from(viewport.height) - 360.)
         .max(4.);
     root.sidebar_menu = Some(SidebarMenuState {
         position: point(px(x), px(y)),
@@ -657,6 +658,7 @@ pub(super) fn render_menu(
             menu.is_root,
         )
     };
+    let expanded = is_dir && root.sidebar.expanded.contains(&target);
     let theme = root.theme;
     let dir = if is_dir {
         target.clone()
@@ -683,6 +685,43 @@ pub(super) fn render_menu(
             MouseButton::Left,
             cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
         );
+
+    if !is_root {
+        let open_target = target.clone();
+        if is_dir {
+            let label = if expanded { "折叠" } else { "展开" };
+            card = card.child(menu_entry(
+                theme,
+                "sidebar-menu-open",
+                label,
+                false,
+                cx,
+                move |root, window, cx| {
+                    close_sidebar_menu(root, cx);
+                    root.sidebar.toggle(&open_target);
+                    window.focus(&root.sidebar_focus);
+                    cx.notify();
+                },
+            ));
+        } else {
+            card = card.child(menu_entry(
+                theme,
+                "sidebar-menu-open",
+                "打开",
+                false,
+                cx,
+                move |root, window, cx| {
+                    close_sidebar_menu(root, cx);
+                    if root.open_path(open_target.clone(), cx) {
+                        root.focus_active(window, cx);
+                        root.sync_window_title(window, cx);
+                    }
+                    cx.notify();
+                },
+            ));
+        }
+        card = card.child(menu_separator(theme));
+    }
 
     let create_dir = dir.clone();
     card = card.child(menu_entry(
@@ -764,6 +803,62 @@ pub(super) fn render_menu(
             },
         ));
     }
+
+    card = card.child(menu_separator(theme));
+    let copy_target = target.clone();
+    card = card.child(menu_entry(
+        theme,
+        "sidebar-menu-copy-path",
+        "复制路径",
+        false,
+        cx,
+        move |root, window, cx| {
+            close_sidebar_menu(root, cx);
+            cx.write_to_clipboard(ClipboardItem::new_string(copy_target.display().to_string()));
+            root.sidebar_status("已复制路径", cx);
+            cx.notify();
+            let _ = window;
+        },
+    ));
+    let copy_target = target.clone();
+    card = card.child(menu_entry(
+        theme,
+        "sidebar-menu-copy-relative",
+        "复制相对路径",
+        false,
+        cx,
+        move |root, window, cx| {
+            close_sidebar_menu(root, cx);
+            let relative = copy_target
+                .strip_prefix(root.sidebar.root())
+                .ok()
+                .map(|path| path.display().to_string())
+                .filter(|path| !path.is_empty())
+                .unwrap_or_else(|| ".".to_string());
+            cx.write_to_clipboard(ClipboardItem::new_string(relative));
+            root.sidebar_status("已复制相对路径", cx);
+            cx.notify();
+            let _ = window;
+        },
+    ));
+    let reveal_target = target.clone();
+    card = card.child(menu_entry(
+        theme,
+        "sidebar-menu-reveal",
+        "在文件管理器中显示",
+        false,
+        cx,
+        move |root, window, cx| {
+            close_sidebar_menu(root, cx);
+            let message = match nn_platform::reveal_in_file_manager(&reveal_target) {
+                Ok(()) => "已在文件管理器中打开".to_string(),
+                Err(err) => format!("无法打开文件管理器：{err}"),
+            };
+            root.sidebar_status(message, cx);
+            cx.notify();
+            let _ = window;
+        },
+    ));
 
     card = card.child(menu_separator(theme));
     card = card.child(menu_entry(

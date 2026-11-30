@@ -41,11 +41,11 @@ struct QuickItem {
 
 /// 打开（已打开则关闭）快速打开面板。
 pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
-    if root.recovery.is_some() || root.settings_open || root.encoding_picker.is_some() {
-        return;
-    }
     if root.quick_open.is_some() {
         close(root, window, cx);
+        return;
+    }
+    if root.modal_open() {
         return;
     }
     let active_dir = root

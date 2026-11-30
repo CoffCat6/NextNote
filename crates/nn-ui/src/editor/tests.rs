@@ -893,3 +893,23 @@ async fn set_eol_marks_dirty_and_serializes(cx: &mut TestAppContext) {
     let bytes = editor.read_with(&cx, |e, _| e.bytes_for_save());
     assert_eq!(bytes, b"a\r\nb");
 }
+
+/// 右键定位：点在选区内保留选区，点在选区外塌缩到点击处。
+#[gpui::test]
+async fn context_menu_right_click_keeps_or_moves_selection(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "hello world\nsecond line").await;
+    let moved = editor.update(&mut cx, |editor, cx| {
+        editor.prepare_context_menu(point(px(60.), px(10.)), cx)
+    });
+    assert!(moved, "点击应在编辑区内");
+    assert!(!editor.read_with(&cx, |e, _| e.has_selection()));
+    cx.simulate_keystrokes("secondary-a");
+    let kept = editor.update(&mut cx, |editor, cx| {
+        editor.prepare_context_menu(point(px(60.), px(10.)), cx)
+    });
+    assert!(kept);
+    assert!(
+        editor.read_with(&cx, |e, _| e.has_selection()),
+        "点在选区内应保留选区"
+    );
+}

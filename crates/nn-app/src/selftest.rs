@@ -4,7 +4,7 @@
 //! 按键序列，逐项断言并写出报告，然后退出。
 
 use super::*;
-use gpui::{Focusable, Keystroke, WindowHandle};
+use gpui::{Focusable, Keystroke, WindowHandle, point, px};
 
 struct Probe {
     name: &'static str,
@@ -772,6 +772,22 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         let _ = std::fs::remove_dir_all(&temp);
         root.update(cx, |root, cx| root.set_workspace_root(original_root, cx));
     }
+
+    // 4e) 编辑区域右键菜单：打开后 Esc 关闭并回到编辑器
+    root.update(cx, |root, cx| {
+        crate::editor_menu::open(root, point(px(300.), px(200.)), window, cx)
+    });
+    let editor_menu_opened = root.read(cx).editor_menu_is_open();
+    key(window, "escape", cx);
+    let editor_menu_closed = !root.read(cx).editor_menu_is_open();
+    let editor_refocused = first.read(cx).focus_handle(cx).is_focused(window);
+    probe(
+        "编辑区域右键菜单打开 / Esc 关闭",
+        editor_menu_opened && editor_menu_closed && editor_refocused,
+        format!(
+            "opened={editor_menu_opened} closed={editor_menu_closed} editor_refocused={editor_refocused}"
+        ),
+    );
 
     // 5) Alt+F 打开 / 关闭文件菜单
     key(window, "alt-f", cx);

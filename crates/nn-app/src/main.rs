@@ -15,6 +15,7 @@
 //! 标签：顺序 / 路径 / 活动索引由 `nextnote::tabs::TabSet` 管理（headless
 //! 可测），本文件只负责实体生命周期、焦点与持久化编排。
 
+mod editor_menu;
 mod encoding_picker;
 mod goto_line;
 mod menu_bar;
@@ -75,7 +76,8 @@ actions!(
         SidebarPromptCancel,
         GoToLine,
         GoToLineAccept,
-        GoToLineCancel
+        GoToLineCancel,
+        EditorMenuCancel
     ]
 );
 
@@ -148,6 +150,8 @@ struct Root {
     quick_open: Option<quick_open::QuickOpenState>,
     /// 跳转到行面板（`Ctrl+G`）。
     goto_line: Option<goto_line::GoToLineState>,
+    /// 编辑区域右键菜单。
+    editor_menu: Option<editor_menu::EditorMenuState>,
     /// 编码选择面板。
     encoding_picker: Option<encoding_picker::EncodingPickerState>,
     /// 文件树侧栏（数据与展开状态）。
@@ -290,6 +294,7 @@ fn main() {
                         open_menu: None,
                         quick_open: None,
                         goto_line: None,
+                        editor_menu: None,
                         encoding_picker: None,
                         sidebar: sidebar::SidebarState::new(workspace_root.clone(), sidebar_width),
                         sidebar_open,
@@ -488,6 +493,7 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("right", SidebarRight, Some("Sidebar")),
         KeyBinding::new("enter", SidebarActivate, Some("Sidebar")),
         KeyBinding::new("escape", SidebarEscape, Some("Sidebar")),
+        KeyBinding::new("escape", EditorMenuCancel, Some("EditorMenu")),
         // 全局保存：焦点在查找框 / 状态栏时也能保存（编辑器内仍由 CodeEditor 处理）
         KeyBinding::new("secondary-s", SaveActive, C),
         KeyBinding::new("secondary-q", QuitApp, C),
@@ -1976,6 +1982,7 @@ impl gpui::Render for Root {
         let conflicts = self.render_conflict_panel(cx);
         let quick_open = quick_open::render(self, cx);
         let goto_line = goto_line::render(self, cx);
+        let editor_menu = editor_menu::render(self, cx);
         let encoding_picker = encoding_picker::render(self, cx);
         let sidebar_menu = sidebar::render_menu(self, cx);
         let sidebar_prompt = sidebar::render_prompt(self, cx);
@@ -2009,6 +2016,7 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_goto_line))
             .on_action(cx.listener(Self::on_goto_line_accept))
             .on_action(cx.listener(Self::on_goto_line_cancel))
+            .on_action(cx.listener(Self::on_editor_menu_cancel))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_focus_sidebar))
             .on_action(cx.listener(Self::on_sidebar_up))
@@ -2053,12 +2061,34 @@ impl gpui::Render for Root {
                             .flex()
                             .flex_col()
                             .child(strip)
-                            .child(gpui::div().flex_1().min_h(px(0.)).children(active)),
+                            .child(
+                                gpui::div()
+                                    .flex_1()
+                                    .min_h(px(0.))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(|root, event: &MouseDownEvent, window, cx| {
+                                            if root.modal_open() {
+                                                return;
+                                            }
+                                            let Some(editor) = root.active_editor() else {
+                                                return;
+                                            };
+                                            if editor.update(cx, |editor, cx| {
+                                                editor.prepare_context_menu(event.position, cx)
+                                            }) {
+                                                editor_menu::open(root, event.position, window, cx);
+                                            }
+                                        }),
+                                    )
+                                    .children(active),
+                            ),
                     ),
             )
             .children(conflicts)
             .children(quick_open)
             .children(goto_line)
+            .children(editor_menu)
             .children(encoding_picker)
             .children(sidebar_menu)
             .children(sidebar_prompt)
@@ -2076,6 +2106,7 @@ impl Root {
             || self.settings_open
             || self.quick_open.is_some()
             || self.goto_line.is_some()
+            || self.editor_menu.is_some()
             || self.encoding_picker.is_some()
             || self.sidebar_prompt.is_some()
     }
@@ -2243,6 +2274,15 @@ impl Root {
     ) {
         goto_line::close(self, window, cx);
     }
+
+    fn on_editor_menu_cancel(
+        &mut self,
+        _: &EditorMenuCancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        editor_menu::close(self, window, cx);
+    }
 }
 
 impl Root {
@@ -2259,6 +2299,11 @@ impl Root {
     /// 供自测使用：是否有菜单展开。
     fn menu_is_open(&self) -> bool {
         self.open_menu.is_some()
+    }
+
+    /// 供自测使用：编辑区域右键菜单是否打开。
+    fn editor_menu_is_open(&self) -> bool {
+        self.editor_menu.is_some()
     }
 }
 

@@ -454,7 +454,7 @@ pub(super) fn execute(
 }
 
 /// 快捷键显示：macOS 用 ⌘，其余平台 Ctrl。
-fn shortcut_label(shortcut: Option<&'static str>) -> String {
+pub(super) fn shortcut_label(shortcut: Option<&'static str>) -> String {
     let Some(shortcut) = shortcut else {
         return String::new();
     };

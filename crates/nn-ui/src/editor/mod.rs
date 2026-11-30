@@ -656,10 +656,38 @@ impl CodeEditor {
         cx.notify();
     }
 
-    /// 状态栏：1 起的 (行, 列)。
+    /// 跳转到行 / 自测用：1 起行号的当前光标位置。
     pub fn line_col(&self) -> (usize, usize) {
         let head = self.sel.head.min(self.doc.len_bytes());
         (self.doc.line_of(head) + 1, self.doc.col_of(head) + 1)
+    }
+
+    /// 当前是否有非空选区（右键菜单判断是否显示剪切 / 复制）。
+    pub fn has_selection(&self) -> bool {
+        !self.sel.is_empty()
+    }
+
+    /// 右键菜单定位：点在选区内保留选区，否则把光标移到点击处。
+    /// 坐标不在编辑区内返回 false，调用方不弹菜单。
+    pub fn prepare_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(bounds) = self.element_bounds.get() else {
+            return false;
+        };
+        if !bounds.contains(&position) {
+            return false;
+        }
+        let offset = self.offset_at(position);
+        let selection = self.sel.range();
+        if selection.is_empty() || !selection.contains(&offset) {
+            self.sel = Selection::collapsed(offset);
+            self.sync_desired_col();
+            cx.notify();
+        }
+        true
     }
 
     /// 逻辑行数（跳转到行 / 自测）。

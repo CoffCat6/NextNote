@@ -211,6 +211,54 @@ pub fn normalize_path_key(path: &Path) -> String {
     key
 }
 
+/// 在系统文件管理器中显示文件 / 目录。
+///
+/// Linux 打开父目录（桌面环境通常不支持“选中文件”协议）；macOS 用
+/// `open -R` 定位文件；Windows 用 `explorer /select,`。只负责拉起进程，
+/// 不等待，也不保证文件管理器一定打开了对应位置。
+pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let target = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsString;
+        let mut command = std::process::Command::new("explorer");
+        if path.is_dir() {
+            command.arg(path);
+        } else {
+            let mut arg = OsString::from("/select,");
+            arg.push(path.as_os_str());
+            command.arg(arg);
+        }
+        command.spawn().map(|_| ()).map_err(|err| err.to_string())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = path;
+        Err("当前平台不支持打开文件管理器".to_string())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
