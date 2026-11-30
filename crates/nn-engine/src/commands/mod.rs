@@ -14,7 +14,7 @@ pub use editing::{
     SmartPairs, auto_indent, backspace, delete_forward, delete_range, enter, indent_with,
     insert_smart_text, insert_text, move_down, move_end, move_home, move_left, move_right, move_up,
     move_word_left, move_word_right, outdent_with, paste, replace_range, select_all,
-    selection_text, settled, smart_backspace,
+    selection_text, settled, smart_backspace, toggle_line_comment,
 };
 pub use formatting::{
     duplicate_lines, move_lines_down, move_lines_up, wrap_or_insert_pair, wrap_selection,
@@ -319,5 +319,53 @@ mod tests {
         enter(&mut doc, &mut sel, &mut hist, t(200));
         auto_indent(&mut doc, &mut sel, &mut hist, t(300));
         assert_eq!(doc.text(), "\n");
+    }
+
+    #[test]
+    fn toggle_line_comment_adds_and_removes_with_indent() {
+        let mut hist = History::new();
+        let mut doc = TextDocument::new("fn a() {\n    let x = 1;\n\n    let y = 2;\n}");
+        let mut sel = Selection {
+            anchor: doc.line_start(1),
+            head: doc.line_end(3),
+        };
+        toggle_line_comment(&mut doc, &mut sel, &mut hist, "//", t(0));
+        assert_eq!(
+            doc.text(),
+            "fn a() {\n    // let x = 1;\n\n    // let y = 2;\n}"
+        );
+        // 空行不参与，也不被插入注释
+        assert!(doc.text().contains("\n\n"));
+        toggle_line_comment(&mut doc, &mut sel, &mut hist, "//", t(1));
+        assert_eq!(doc.text(), "fn a() {\n    let x = 1;\n\n    let y = 2;\n}");
+    }
+
+    #[test]
+    fn toggle_line_comment_mixed_lines_adds_to_all() {
+        let mut hist = History::new();
+        let mut doc = TextDocument::new("# one\n# two");
+        let mut sel = Selection {
+            anchor: 0,
+            head: doc.len_bytes(),
+        };
+        toggle_line_comment(&mut doc, &mut sel, &mut hist, "//", t(0));
+        assert_eq!(doc.text(), "// # one\n// # two");
+    }
+
+    #[test]
+    fn toggle_line_comment_ignores_empty_prefix_and_blank_selection() {
+        let mut hist = History::new();
+        let mut doc = TextDocument::new("abc");
+        let mut sel = Selection::collapsed(1);
+        toggle_line_comment(&mut doc, &mut sel, &mut hist, "", t(0));
+        assert_eq!(doc.text(), "abc");
+
+        let mut doc = TextDocument::new("\n\n");
+        let mut sel = Selection {
+            anchor: 0,
+            head: doc.len_bytes(),
+        };
+        toggle_line_comment(&mut doc, &mut sel, &mut hist, "//", t(1));
+        assert_eq!(doc.text(), "\n\n");
     }
 }

@@ -16,7 +16,7 @@ cargo run --release -p nn-app -- <文件路径>   # 打开文件
 cargo run --release -p nn-app -- a.md b.rs    # 多文件 → 多个标签
 cargo run --release -p nn-app                 # 内置演示文本
 
-NN_SELFTEST=/tmp/report.txt cargo run --release -p nn-app   # 33 项真实窗口自测
+NN_SELFTEST=/tmp/report.txt cargo run --release -p nn-app   # 37 项真实窗口自测
 NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打开查找面板
 ```
 
@@ -29,11 +29,12 @@ NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打�
 | 代码折叠 | 按缩进折叠代码块：gutter 标记点击或 `Ctrl+Shift+[` / `]`，支持全部折叠 / 展开；光标进入折叠区自动展开 |
 | 软换行 | 按文本区宽度自动折行（设置面板可开关）：行号只在逻辑行首、选区 / 查找高亮 / 光标 / IME 按视觉行定位，滚动按视觉行计算 |
 | 打开与导航 | `Ctrl+P` 快速打开：最近文件 + 当前目录递归扫描，输入过滤、上下选择、Enter 打开；文件拖入窗口即打开；左侧文件树懒加载目录，`Ctrl+B` 开关 |
-| 侧栏 | 文件树按目录懒加载、展开收起、点击打开、当前文件高亮；可切换工作区文件夹 / 刷新 |
+| 侧栏 | 文件树按目录懒加载、展开收起、点击打开、当前文件高亮；标签栏 `≡` / `Ctrl+B` 开关，header 可定位当前文件 / 全部收起 / 刷新 / 切换文件夹；右侧分隔条拖拽调宽并持久化，`Ctrl+Shift+E` 聚焦后用方向键导航 |
+| 文件操作 | 文件树右键：新建文件 / 文件夹、重命名、删除（删除前确认）；已打开标签随重命名同步路径，有未保存修改时拒绝删除；已展开目录由 watcher 监听，文件系统变化自动刷新 |
 | 设置 | `Ctrl+,` 模态面板：主题模式与亮/暗主题、字体 / 字号 / 行高、Tab、行号、自动换行、自动保存档位、会话恢复；即时生效并落盘 |
 | 菜单 / 快捷键 | 自绘菜单栏（文件 / 编辑 / 视图 / 帮助），菜单项与快捷键共用动作派发链路 |
 | 标签 | 多标签（每标签独立编辑器 / 撤销栈 / 滚动位置）、点击或 Ctrl+Tab 切换、Ctrl+W 关闭、Ctrl+N 新建、Ctrl+O 打开、Ctrl+Shift+S 另存为；会话恢复全部标签与光标 |
-| 编辑 | 光标 / 选区（字素级，含 CJK 与 emoji）、撞销重做（事务化，800ms 成组）、智能配对括号、自动缩进、缩进 / 反缩进、行上下移 / 复制行、词移动 |
+| 编辑 | 光标 / 选区（字素级，含 CJK 与 emoji）、撞销重做（事务化，800ms 成组）、智能配对括号、自动缩进、缩进 / 反缩进、行上下移 / 复制行、词移动、`Ctrl+/` 行注释切换、`Ctrl+G` 跳转行、LF / CRLF / CR 切换 |
 | 中文输入 | 完整 `EntityInputHandler` 实现：组词下划线、候选框跟随光标、Wayland / X11 双路径 |
 | 高亮 | syntect 增量状态缓存（逐行缓存 `ParseState + HighlightState`，编辑后从编辑行截断）；41 种语言注册表（扩展名 / shebang / 魔法头判定） |
 | 查找替换 | 大小写 / 全词 / 正则（含 `$1` 反向引用）/ 保留大小写；匹配高亮、循环导航、单次 / 全部替换（可撤销） |
@@ -49,11 +50,13 @@ NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打�
 | 关闭标签 / 退出 | `Ctrl+W` / `Ctrl+Q` |
 | 切换标签 | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | 打开与导航 | `Ctrl+P` 快速打开：最近文件 + 当前目录递归扫描，输入过滤、上下选择、Enter 打开；文件拖入窗口即打开；左侧文件树懒加载目录，`Ctrl+B` 开关 |
-| 侧栏 | 文件树按目录懒加载、展开收起、点击打开、当前文件高亮；可切换工作区文件夹 / 刷新 |
+| 侧栏 | 文件树按目录懒加载、展开收起、点击打开、当前文件高亮；标签栏 `≡` / `Ctrl+B` 开关，header 可定位当前文件 / 全部收起 / 刷新 / 切换文件夹；右侧分隔条拖拽调宽并持久化，`Ctrl+Shift+E` 聚焦后用方向键导航 |
+| 文件操作 | 文件树右键：新建文件 / 文件夹、重命名、删除（删除前确认）；已打开标签随重命名同步路径，有未保存修改时拒绝删除；已展开目录由 watcher 监听，文件系统变化自动刷新 |
 | 设置 | `Ctrl+,` |
 | 菜单 / 侧栏 | `Alt+F` / `Alt+E` / `Alt+V` / `Alt+H` / `Ctrl+B` |
 | 查找 / 折叠 / 展开 | `Ctrl+F` / `Ctrl+Shift+[` / `Ctrl+Shift+]` |
 | 撤销 / 重做 / 全选 | `Ctrl+Z` / `Ctrl+Y` / `Ctrl+A` |
+| 注释 / 跳转行 | `Ctrl+/` / `Ctrl+G` |
 | 放大 / 缩小字号 | `Ctrl+=` / `Ctrl+-` |
 
 ## 架构
@@ -73,7 +76,7 @@ GPUI 的使用被隔离在 `nn-ui` / `nn-app`。
 ## 测试
 
 ```bash
-cargo test --workspace                          # 207 个单元测试
+cargo test --workspace                          # 216 个单元测试
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```

@@ -77,6 +77,7 @@ actions!(
         MoveLinesUp,
         MoveLinesDown,
         DuplicateLines,
+        ToggleComment,
         Find,
         FindNext,
         FindPrev,
@@ -509,6 +510,17 @@ impl CodeEditor {
         self.meta.eol
     }
 
+    /// 切换保存时使用的换行符（内存文档始终为 LF）。
+    pub fn set_eol(&mut self, eol: LineEnding, cx: &mut Context<Self>) {
+        if self.meta.eol == eol {
+            return;
+        }
+        self.meta.eol = eol;
+        self.dirty = true;
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
     /// 外部（面板 / 命令）修改文本后调用：全量失效派生缓存。
     pub fn replace_all_text(&mut self, text: &str, cx: &mut Context<Self>) {
         let doc = TextDocument::new(text);
@@ -648,6 +660,11 @@ impl CodeEditor {
     pub fn line_col(&self) -> (usize, usize) {
         let head = self.sel.head.min(self.doc.len_bytes());
         (self.doc.line_of(head) + 1, self.doc.col_of(head) + 1)
+    }
+
+    /// 逻辑行数（跳转到行 / 自测）。
+    pub fn line_count(&self) -> usize {
+        self.doc.line_count()
     }
 
     /// 同步期望列（水平移动 / 鼠标定位后调用）。
@@ -1060,6 +1077,7 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_move_lines_up))
             .on_action(cx.listener(Self::on_move_lines_down))
             .on_action(cx.listener(Self::on_duplicate_lines))
+            .on_action(cx.listener(Self::on_toggle_comment))
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_find_next))
             .on_action(cx.listener(Self::on_find_prev))
@@ -1386,6 +1404,18 @@ impl CodeEditor {
             commands::duplicate_lines(doc, sel, history, now);
         });
     }
+
+    fn on_toggle_comment(&mut self, _: &ToggleComment, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(prefix) = self.meta.language.line_comment else {
+            self.status_message = Some("当前语言没有行注释语法".into());
+            cx.notify();
+            return;
+        };
+        let now = self.now();
+        self.edit(cx, |doc, sel, history| {
+            commands::toggle_line_comment(doc, sel, history, prefix, now);
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1428,6 +1458,7 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("secondary-shift-up", MoveLinesUp, C),
         KeyBinding::new("secondary-shift-down", MoveLinesDown, C),
         KeyBinding::new("secondary-shift-d", DuplicateLines, C),
+        KeyBinding::new("secondary-/", ToggleComment, C),
         KeyBinding::new("secondary-f", Find, C),
         KeyBinding::new("escape", Escape, C),
         // 查找导航（与菜单同名命令共用实现）

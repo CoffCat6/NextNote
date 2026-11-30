@@ -16,6 +16,7 @@
 //! 可测），本文件只负责实体生命周期、焦点与持久化编排。
 
 mod encoding_picker;
+mod goto_line;
 mod menu_bar;
 mod quick_open;
 mod selftest;
@@ -62,7 +63,19 @@ actions!(
         QuickOpen,
         QuickOpenAccept,
         QuickOpenCancel,
-        ToggleSidebar
+        ToggleSidebar,
+        FocusSidebar,
+        SidebarUp,
+        SidebarDown,
+        SidebarLeft,
+        SidebarRight,
+        SidebarActivate,
+        SidebarEscape,
+        SidebarPromptAccept,
+        SidebarPromptCancel,
+        GoToLine,
+        GoToLineAccept,
+        GoToLineCancel
     ]
 );
 
@@ -125,18 +138,26 @@ struct Root {
     recovery: Option<RecoveryPrompt>,
     /// 模态框焦点：弹窗期间把键盘从编辑器上拿走。
     modal_focus: FocusHandle,
+    /// 文件树侧栏的键盘焦点（方向键导航 / `Ctrl+Shift+E`）。
+    sidebar_focus: FocusHandle,
     /// 设置面板是否打开。
     settings_open: bool,
     /// 当前展开的菜单（文件 / 编辑 / 视图 / 帮助）。
     open_menu: Option<menu_bar::MenuKind>,
     /// 快速打开面板（`Ctrl+P`）。
     quick_open: Option<quick_open::QuickOpenState>,
+    /// 跳转到行面板（`Ctrl+G`）。
+    goto_line: Option<goto_line::GoToLineState>,
     /// 编码选择面板。
     encoding_picker: Option<encoding_picker::EncodingPickerState>,
     /// 文件树侧栏（数据与展开状态）。
     sidebar: sidebar::SidebarState,
     /// 侧栏是否显示。
     sidebar_open: bool,
+    /// 文件树右键菜单。
+    sidebar_menu: Option<sidebar::SidebarMenuState>,
+    /// 新建 / 重命名 / 删除对话框。
+    sidebar_prompt: Option<sidebar::SidebarPromptState>,
     /// 本地有改动、磁盘又被外部修改的文件（浮动提示，不抢焦点）。
     conflicts: Vec<FileConflict>,
     /// 真实窗口自测模式：不写最近文件 / 会话（不污染用户数据）。
@@ -169,6 +190,8 @@ fn main() {
         cx.bind_keys(nn_ui::editor::keybindings());
         cx.bind_keys(app_keybindings());
         cx.bind_keys(quick_open_keybindings());
+        cx.bind_keys(sidebar_prompt_keybindings());
+        cx.bind_keys(goto_line_keybindings());
 
         let session = (!selftest && settings.restore_session)
             .then(storage::load_session)
@@ -228,6 +251,7 @@ fn main() {
             .as_ref()
             .map(|session| session.sidebar_open)
             .unwrap_or(true);
+        let sidebar_width = session.as_ref().and_then(|session| session.sidebar_width);
 
         let root_settings = settings.clone();
         let root_prefs = prefs.clone();
@@ -261,12 +285,16 @@ fn main() {
                             })
                         },
                         modal_focus: cx.focus_handle(),
+                        sidebar_focus: cx.focus_handle(),
                         settings_open: false,
                         open_menu: None,
                         quick_open: None,
+                        goto_line: None,
                         encoding_picker: None,
-                        sidebar: sidebar::SidebarState::new(workspace_root.clone()),
+                        sidebar: sidebar::SidebarState::new(workspace_root.clone(), sidebar_width),
                         sidebar_open,
+                        sidebar_menu: None,
+                        sidebar_prompt: None,
                         conflicts: Vec::new(),
                         selftest,
                     });
@@ -306,19 +334,24 @@ fn main() {
         let poll_root = root_entity.clone();
         cx.spawn(async move |cx| {
             let mut last_event = watcher::epochs().0;
+            let mut last_self = watcher::epochs().1;
             let mut ticks = 0u32;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(300))
                     .await;
                 ticks = ticks.wrapping_add(1);
-                let (event, _) = watcher::epochs();
+                let (event, self_epoch) = watcher::epochs();
+                let external = event != last_event && self_epoch == last_self;
                 if event == last_event && !ticks.is_multiple_of(4) {
                     continue;
                 }
                 last_event = event;
+                last_self = self_epoch;
+                // 外部事件即时刷新文件树；固定节奏兜底 watcher 漏报。
+                let refresh_tree = external || ticks.is_multiple_of(8);
                 if poll_root
-                    .update(cx, |root, cx| root.check_external_changes(cx))
+                    .update(cx, |root, cx| root.check_external_changes(refresh_tree, cx))
                     .is_err()
                 {
                     break;
@@ -445,7 +478,16 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-shift-s", SaveAs, C),
         KeyBinding::new("secondary-comma", ToggleSettings, C),
         KeyBinding::new("secondary-p", QuickOpen, C),
+        KeyBinding::new("secondary-g", GoToLine, C),
         KeyBinding::new("secondary-b", ToggleSidebar, C),
+        KeyBinding::new("secondary-shift-e", FocusSidebar, C),
+        // 侧栏获得焦点后的树导航（只在该上下文生效，不影响编辑器）
+        KeyBinding::new("up", SidebarUp, Some("Sidebar")),
+        KeyBinding::new("down", SidebarDown, Some("Sidebar")),
+        KeyBinding::new("left", SidebarLeft, Some("Sidebar")),
+        KeyBinding::new("right", SidebarRight, Some("Sidebar")),
+        KeyBinding::new("enter", SidebarActivate, Some("Sidebar")),
+        KeyBinding::new("escape", SidebarEscape, Some("Sidebar")),
         // 全局保存：焦点在查找框 / 状态栏时也能保存（编辑器内仍由 CodeEditor 处理）
         KeyBinding::new("secondary-s", SaveActive, C),
         KeyBinding::new("secondary-q", QuitApp, C),
@@ -472,6 +514,50 @@ fn quick_open_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", QuickOpenCancel, C),
         KeyBinding::new("up", ti::Up, C),
         KeyBinding::new("down", ti::Down, C),
+        KeyBinding::new("backspace", ti::Backspace, C),
+        KeyBinding::new("delete", ti::Delete, C),
+        KeyBinding::new("left", ti::Left, C),
+        KeyBinding::new("right", ti::Right, C),
+        KeyBinding::new("shift-left", ti::SelectLeft, C),
+        KeyBinding::new("shift-right", ti::SelectRight, C),
+        KeyBinding::new("home", ti::Home, C),
+        KeyBinding::new("end", ti::End, C),
+        KeyBinding::new("secondary-a", ti::SelectAll, C),
+        KeyBinding::new("secondary-c", ti::Copy, C),
+        KeyBinding::new("secondary-x", ti::Cut, C),
+        KeyBinding::new("secondary-v", ti::Paste, C),
+    ]
+}
+
+/// 侧栏文件操作对话框的键位：Enter 确认 / Esc 取消 + 单行输入编辑。
+fn sidebar_prompt_keybindings() -> Vec<KeyBinding> {
+    const C: Option<&str> = Some("SidebarPrompt");
+    use nn_ui::text_input as ti;
+    vec![
+        KeyBinding::new("enter", SidebarPromptAccept, C),
+        KeyBinding::new("escape", SidebarPromptCancel, C),
+        KeyBinding::new("backspace", ti::Backspace, C),
+        KeyBinding::new("delete", ti::Delete, C),
+        KeyBinding::new("left", ti::Left, C),
+        KeyBinding::new("right", ti::Right, C),
+        KeyBinding::new("shift-left", ti::SelectLeft, C),
+        KeyBinding::new("shift-right", ti::SelectRight, C),
+        KeyBinding::new("home", ti::Home, C),
+        KeyBinding::new("end", ti::End, C),
+        KeyBinding::new("secondary-a", ti::SelectAll, C),
+        KeyBinding::new("secondary-c", ti::Copy, C),
+        KeyBinding::new("secondary-x", ti::Cut, C),
+        KeyBinding::new("secondary-v", ti::Paste, C),
+    ]
+}
+
+/// 跳转到行面板的键位。
+fn goto_line_keybindings() -> Vec<KeyBinding> {
+    const C: Option<&str> = Some("GoToLine");
+    use nn_ui::text_input as ti;
+    vec![
+        KeyBinding::new("enter", GoToLineAccept, C),
+        KeyBinding::new("escape", GoToLineCancel, C),
         KeyBinding::new("backspace", ti::Backspace, C),
         KeyBinding::new("delete", ti::Delete, C),
         KeyBinding::new("left", ti::Left, C),
@@ -1076,6 +1162,17 @@ impl Root {
         }
     }
 
+    /// 切换活动标签保存时使用的换行符（内存始终 LF）。
+    fn set_active_eol(&mut self, eol: LineEnding, cx: &mut Context<Self>) {
+        if let Some(editor) = self.active_editor() {
+            editor.update(cx, |editor, cx| {
+                editor.set_eol(eol, cx);
+                editor.set_status(format!("换行符：{}", eol.id().to_uppercase()), cx);
+            });
+            cx.notify();
+        }
+    }
+
     /// 字号缩放（菜单 / `Ctrl+=` / `Ctrl+-`），按比例带动行高。
     fn zoom(&mut self, delta: f32, cx: &mut Context<Self>) {
         let old = self.settings.font_size;
@@ -1087,20 +1184,6 @@ impl Root {
                 .clamp(new + 2.0, 64.0);
             self.apply_settings(cx);
         }
-    }
-
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_open = !self.sidebar_open;
-        if self.sidebar_open {
-            self.sidebar.refresh();
-            if let Some(path) = self
-                .active_editor()
-                .and_then(|editor| editor.read(cx).meta().path.clone())
-            {
-                self.sidebar.reveal(&path);
-            }
-        }
-        cx.notify();
     }
 
     fn toggle_menu(&mut self, kind: menu_bar::MenuKind, cx: &mut Context<Self>) {
@@ -1219,16 +1302,28 @@ impl Root {
     // ---- 外部修改检测 ----
 
     /// 扫描所有有路径的标签：干净文档自动重载，脏文档排队等用户选择。
-    fn check_external_changes(&mut self, cx: &mut Context<Self>) {
-        if self.tabs.is_empty() {
-            return;
-        }
+    ///
+    /// `refresh_tree` 为真时同时清空侧栏目录缓存（文件系统事件 / 周期兜底）。
+    fn check_external_changes(&mut self, refresh_tree: bool, cx: &mut Context<Self>) {
         let paths: Vec<PathBuf> = self
             .tabs
             .iter()
             .filter_map(|entry| entry.item.editor.read(cx).meta().path.clone())
             .collect();
-        watcher::retarget_paths(&paths);
+        let dirs = if self.sidebar_open {
+            self.sidebar.expanded_dirs()
+        } else {
+            Vec::new()
+        };
+        watcher::retarget_watches(&paths, &dirs);
+
+        if refresh_tree && self.sidebar_open {
+            self.sidebar.refresh();
+            cx.notify();
+        }
+        if self.tabs.is_empty() {
+            return;
+        }
 
         let ids: Vec<u64> = self.tabs.iter().map(|entry| entry.item.id).collect();
         let mut changed = false;
@@ -1560,6 +1655,7 @@ impl Root {
             .collect();
         let mut session = SessionState::from_open_tabs(&views, self.tabs.active_index());
         session.sidebar_open = self.sidebar_open;
+        session.sidebar_width = Some(self.sidebar.width());
         session.workspace_root = Some(self.sidebar.root().to_path_buf());
         session.window = width
             .zip(height)
@@ -1585,6 +1681,34 @@ impl Root {
             .border_b_1()
             .border_color(rgb(theme.overlay))
             .overflow_hidden();
+
+        strip = strip.child(
+            gpui::div()
+                .id("tab-sidebar-toggle")
+                .px_2()
+                .h_full()
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .border_r_1()
+                .border_color(rgb(theme.overlay))
+                .text_size(px(13.))
+                .text_color(rgb(if self.sidebar_open {
+                    theme.fg
+                } else {
+                    theme.muted
+                }))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(rgb(theme.body_bg)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        root.toggle_sidebar(window, cx);
+                    }),
+                )
+                .child("≡"),
+        );
 
         for (index, entry) in self.tabs.iter().enumerate() {
             let is_active = index == active;
@@ -1851,7 +1975,10 @@ impl gpui::Render for Root {
         let strip = self.render_tab_strip(cx);
         let conflicts = self.render_conflict_panel(cx);
         let quick_open = quick_open::render(self, cx);
+        let goto_line = goto_line::render(self, cx);
         let encoding_picker = encoding_picker::render(self, cx);
+        let sidebar_menu = sidebar::render_menu(self, cx);
+        let sidebar_prompt = sidebar::render_prompt(self, cx);
         let backdrop = menu_bar::backdrop(self, cx);
         let dropdown = menu_bar::dropdown(self, cx);
         let modal = self
@@ -1879,7 +2006,19 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_quick_open_accept))
             .on_action(cx.listener(Self::on_quick_open_cancel))
+            .on_action(cx.listener(Self::on_goto_line))
+            .on_action(cx.listener(Self::on_goto_line_accept))
+            .on_action(cx.listener(Self::on_goto_line_cancel))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_focus_sidebar))
+            .on_action(cx.listener(Self::on_sidebar_up))
+            .on_action(cx.listener(Self::on_sidebar_down))
+            .on_action(cx.listener(Self::on_sidebar_left))
+            .on_action(cx.listener(Self::on_sidebar_right))
+            .on_action(cx.listener(Self::on_sidebar_activate))
+            .on_action(cx.listener(Self::on_sidebar_escape))
+            .on_action(cx.listener(Self::on_sidebar_prompt_accept))
+            .on_action(cx.listener(Self::on_sidebar_prompt_cancel))
             .on_drop::<gpui::ExternalPaths>(move |paths, window, cx| {
                 let dropped: Vec<PathBuf> = paths.paths().to_vec();
                 if dropped.is_empty() {
@@ -1919,7 +2058,10 @@ impl gpui::Render for Root {
             )
             .children(conflicts)
             .children(quick_open)
+            .children(goto_line)
             .children(encoding_picker)
+            .children(sidebar_menu)
+            .children(sidebar_prompt)
             .children(backdrop)
             .children(dropdown)
             .children(modal)
@@ -1933,7 +2075,9 @@ impl Root {
         self.recovery.is_some()
             || self.settings_open
             || self.quick_open.is_some()
+            || self.goto_line.is_some()
             || self.encoding_picker.is_some()
+            || self.sidebar_prompt.is_some()
     }
 
     fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1993,11 +2137,16 @@ impl Root {
         }
     }
 
-    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_toggle_sidebar(
+        &mut self,
+        _: &ToggleSidebar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.modal_open() {
             return;
         }
-        self.toggle_sidebar(cx);
+        self.toggle_sidebar(window, cx);
     }
 
     fn on_save_active(&mut self, _: &SaveActive, _: &mut Window, cx: &mut Context<Self>) {
@@ -2064,6 +2213,35 @@ impl Root {
         cx: &mut Context<Self>,
     ) {
         quick_open::close(self, window, cx);
+    }
+
+    fn on_goto_line(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
+        if self.goto_line.is_some() {
+            goto_line::close(self, window, cx);
+            return;
+        }
+        if self.modal_open() {
+            return;
+        }
+        goto_line::open(self, window, cx);
+    }
+
+    fn on_goto_line_accept(
+        &mut self,
+        _: &GoToLineAccept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        goto_line::accept(self, window, cx);
+    }
+
+    fn on_goto_line_cancel(
+        &mut self,
+        _: &GoToLineCancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        goto_line::close(self, window, cx);
     }
 }
 

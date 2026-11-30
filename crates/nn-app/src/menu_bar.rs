@@ -6,6 +6,7 @@
 //! 应用命令直接调 `Root` 的方法），避免两套逻辑各坏一边。
 
 use gpui::{CursorStyle, MouseButton, MouseDownEvent, prelude::*, px, rgb};
+use nn_core::LineEnding;
 
 use crate::Root;
 
@@ -71,15 +72,21 @@ pub(super) enum MenuCommand {
     Copy,
     Paste,
     SelectAll,
+    ToggleComment,
+    GoToLine,
     Find,
     FindNext,
     FindPrev,
     Replace,
     ToggleSidebar,
+    FocusSidebar,
     Fold,
     Unfold,
     FoldAll,
     UnfoldAll,
+    SetEolLf,
+    SetEolCrlf,
+    SetEolCr,
     Settings,
     ToggleLineNumbers,
     ThemeSystem,
@@ -97,6 +104,7 @@ enum Check {
     LineNumbers,
     Sidebar,
     Theme(&'static str),
+    Eol(&'static str),
 }
 
 struct MenuEntry {
@@ -168,6 +176,8 @@ const EDIT_MENU: &[MenuEntry] = &[
     item("复制", Some("Ctrl+C"), MenuCommand::Copy),
     item("粘贴", Some("Ctrl+V"), MenuCommand::Paste),
     item("全选", Some("Ctrl+A"), MenuCommand::SelectAll),
+    item("切换行注释", Some("Ctrl+/"), MenuCommand::ToggleComment),
+    item("跳转到行…", Some("Ctrl+G"), MenuCommand::GoToLine),
     item_after_sep("查找", Some("Ctrl+F"), MenuCommand::Find),
     item("查找下一个", Some("F3"), MenuCommand::FindNext),
     item("查找上一个", Some("Shift+F3"), MenuCommand::FindPrev),
@@ -183,10 +193,23 @@ const VIEW_MENU: &[MenuEntry] = &[
         true,
     ),
     check_item("侧边栏", MenuCommand::ToggleSidebar, Check::Sidebar, false),
+    item(
+        "聚焦侧边栏",
+        Some("Ctrl+Shift+E"),
+        MenuCommand::FocusSidebar,
+    ),
     item_after_sep("折叠当前区域", Some("Ctrl+Shift+["), MenuCommand::Fold),
     item("展开当前区域", Some("Ctrl+Shift+]"), MenuCommand::Unfold),
     item("全部折叠", None, MenuCommand::FoldAll),
     item("全部展开", None, MenuCommand::UnfoldAll),
+    check_item("换行符：LF", MenuCommand::SetEolLf, Check::Eol("lf"), true),
+    check_item(
+        "换行符：CRLF",
+        MenuCommand::SetEolCrlf,
+        Check::Eol("crlf"),
+        false,
+    ),
+    check_item("换行符：CR", MenuCommand::SetEolCr, Check::Eol("cr"), false),
     item_after_sep("放大字号", Some("Ctrl+="), MenuCommand::ZoomIn),
     item("缩小字号", Some("Ctrl+-"), MenuCommand::ZoomOut),
     check_item(
@@ -322,6 +345,9 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
             Check::LineNumbers => settings.show_line_numbers,
             Check::Sidebar => root.sidebar_open,
             Check::Theme(mode) => settings.theme_mode == mode,
+            Check::Eol(id) => root
+                .active_editor()
+                .is_some_and(|editor| editor.read(cx).eol().id() == id),
         };
         let command = entry.command;
         panel = panel.child(
@@ -389,15 +415,23 @@ pub(super) fn execute(
         MenuCommand::Copy => window.dispatch_action(Box::new(nn_ui::editor::Copy), cx),
         MenuCommand::Paste => window.dispatch_action(Box::new(nn_ui::editor::Paste), cx),
         MenuCommand::SelectAll => window.dispatch_action(Box::new(nn_ui::editor::SelectAll), cx),
+        MenuCommand::ToggleComment => {
+            window.dispatch_action(Box::new(nn_ui::editor::ToggleComment), cx)
+        }
+        MenuCommand::GoToLine => window.dispatch_action(Box::new(crate::GoToLine), cx),
         MenuCommand::Find => window.dispatch_action(Box::new(nn_ui::editor::Find), cx),
         MenuCommand::FindNext => window.dispatch_action(Box::new(nn_ui::editor::FindNext), cx),
         MenuCommand::FindPrev => window.dispatch_action(Box::new(nn_ui::editor::FindPrev), cx),
         MenuCommand::Replace => window.dispatch_action(Box::new(nn_ui::editor::Replace), cx),
-        MenuCommand::ToggleSidebar => root.toggle_sidebar(cx),
+        MenuCommand::ToggleSidebar => root.toggle_sidebar(window, cx),
+        MenuCommand::FocusSidebar => root.focus_sidebar(window, cx),
         MenuCommand::Fold => window.dispatch_action(Box::new(nn_ui::editor::FoldAtCursor), cx),
         MenuCommand::Unfold => window.dispatch_action(Box::new(nn_ui::editor::UnfoldAtCursor), cx),
         MenuCommand::FoldAll => window.dispatch_action(Box::new(nn_ui::editor::FoldAll), cx),
         MenuCommand::UnfoldAll => window.dispatch_action(Box::new(nn_ui::editor::UnfoldAll), cx),
+        MenuCommand::SetEolLf => root.set_active_eol(LineEnding::Lf, cx),
+        MenuCommand::SetEolCrlf => root.set_active_eol(LineEnding::Crlf, cx),
+        MenuCommand::SetEolCr => root.set_active_eol(LineEnding::Cr, cx),
         MenuCommand::Settings => root.open_settings(window, cx),
         MenuCommand::ToggleLineNumbers => root.toggle_line_numbers(cx),
         MenuCommand::ThemeSystem => root.set_theme_mode("system", cx),

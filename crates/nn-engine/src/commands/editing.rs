@@ -500,3 +500,117 @@ pub fn outdent_with(
         sel.anchor = sel.anchor.saturating_sub(removed_total);
     }
 }
+
+/// 行注释切换（`Ctrl+/`）：选中行全部已注释则取消，否则统一加注释。
+///
+/// 注释符插在行首缩进之后；空行不参与「是否已注释」判断，也不会被改动。
+/// 行注释语法由语言注册表提供（`Language::line_comment`）。
+pub fn toggle_line_comment(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    prefix: &str,
+    now: std::time::Instant,
+) {
+    if prefix.is_empty() {
+        return;
+    }
+    let start_line = doc.line_of(sel.start());
+    let end_line = doc.line_of(sel.end());
+    let mut lines = Vec::new();
+    let mut has_code = false;
+    let mut all_commented = true;
+    for line in start_line..=end_line {
+        let line_start = doc.line_start(line);
+        let line_end = doc.line_end(line);
+        let text = doc.text_slice(line_start..line_end);
+        if text.trim().is_empty() {
+            lines.push((line_start, text.len(), text, true));
+            continue;
+        }
+        has_code = true;
+        let indent = text.len() - text.trim_start().len();
+        if !text[indent..].starts_with(prefix) {
+            all_commented = false;
+        }
+        lines.push((line_start, indent, text, false));
+    }
+    if !has_code {
+        return;
+    }
+
+    #[derive(Clone, Copy)]
+    struct CommentEdit {
+        at: usize,
+        remove: usize,
+        insert: usize,
+    }
+    let mut edits = Vec::new();
+    for (line_start, indent, text, blank) in &lines {
+        if *blank {
+            continue;
+        }
+        if all_commented {
+            let at = line_start + indent;
+            let mut remove = prefix.len();
+            // 注释符后紧跟的一个空格也一并删除，避免反复切换累积空格
+            if text[indent + prefix.len()..].starts_with(' ') {
+                remove += 1;
+            }
+            edits.push(CommentEdit {
+                at,
+                remove,
+                insert: 0,
+            });
+        } else {
+            edits.push(CommentEdit {
+                at: line_start + indent,
+                remove: 0,
+                insert: prefix.len() + 1,
+            });
+        }
+    }
+    if edits.is_empty() {
+        return;
+    }
+
+    let anchor = sel.anchor;
+    let head = sel.head;
+    for edit in edits.iter().rev() {
+        let mut temp_sel = Selection::collapsed(edit.at);
+        if edit.remove > 0 {
+            delete_range(
+                doc,
+                &mut temp_sel,
+                history,
+                edit.at..edit.at + edit.remove,
+                now,
+            );
+        }
+        if edit.insert > 0 {
+            let text = format!("{prefix} ");
+            insert_text(doc, &mut temp_sel, history, &text, now);
+        }
+    }
+
+    // 所有编辑都在原始坐标系里记录；统一映射一次，避免逐条修正在
+    // 降序编辑时反向累加。
+    let mut ascending = edits;
+    ascending.sort_by_key(|edit| edit.at);
+    let map = |pos: usize| -> usize {
+        let mut shift: isize = 0;
+        for edit in &ascending {
+            let removed_end = edit.at + edit.remove;
+            let inserted = edit.insert as isize;
+            if pos >= removed_end {
+                shift += inserted - edit.remove as isize;
+            } else if pos > edit.at {
+                let inside = (pos - edit.at).min(edit.insert);
+                return (edit.at as isize + shift + inside as isize).max(0) as usize;
+            }
+        }
+        (pos as isize + shift).max(0) as usize
+    };
+    sel.anchor = map(anchor);
+    sel.head = map(head);
+}

@@ -156,7 +156,7 @@ pub(super) fn run(
                     editor.replace_all_text("本地未保存内容\n", cx)
                 });
                 std::fs::write(&test_path, "外部修改\n").unwrap();
-                root.update(cx, |root, cx| root.check_external_changes(cx));
+                root.update(cx, |root, cx| root.check_external_changes(false, cx));
                 let detected = root.read(cx).conflict_count();
                 root.update(cx, |root, cx| {
                     root.resolve_all_conflicts(ConflictAction::Reload, cx)
@@ -178,7 +178,7 @@ pub(super) fn run(
                     editor.replace_all_text("保留本地的内容\n", cx)
                 });
                 std::fs::write(&test_path, "第二次外部修改\n").unwrap();
-                root.update(cx, |root, cx| root.check_external_changes(cx));
+                root.update(cx, |root, cx| root.check_external_changes(false, cx));
                 let detected = root.read(cx).conflict_count();
                 root.update(cx, |root, cx| {
                     root.resolve_all_conflicts(ConflictAction::KeepLocal, cx)
@@ -571,6 +571,46 @@ fn run_probes(window: &mut Window, editor: &Entity<CodeEditor>, cx: &mut App) ->
         format!("doc_lines={line_count} cached={cached}"),
     );
 
+    // 17) Ctrl+/ 切换行注释（Rust 语法）
+    {
+        let rust = nn_core::LANGUAGES
+            .iter()
+            .find(|language| language.id == "rust")
+            .expect("Rust 注册表项");
+        editor.update(cx, |editor, cx| {
+            editor.meta_mut().language = rust;
+            editor.replace_all_text("let a = 1;\nlet b = 2;", cx);
+            editor.set_cursor_for_test(0, cx);
+        });
+        key(window, "secondary-a", cx);
+        key(window, "secondary-/", cx);
+        let commented = text(editor, cx);
+        key(window, "secondary-/", cx);
+        let restored = text(editor, cx);
+        probe(
+            "Ctrl+/ 切换行注释",
+            commented == "// let a = 1;\n// let b = 2;" && restored == "let a = 1;\nlet b = 2;",
+            format!("commented={commented:?} restored={restored:?}"),
+        );
+    }
+
+    // 18) Ctrl+G 跳转到行
+    {
+        editor.update(cx, |editor, cx| {
+            editor.replace_all_text("one\ntwo\nthree", cx);
+            editor.set_cursor_for_test(0, cx);
+        });
+        key(window, "secondary-g", cx);
+        key(window, "secondary-a", cx);
+        key(window, "3", cx);
+        key(window, "enter", cx);
+        let line = editor.read(cx).line_col().0;
+        probe("Ctrl+G 跳转到行", line == 3, format!("line={line}"));
+        // 后续多标签探针假定光标在文末（输入 x 追加到末尾）
+        let end = editor.read(cx).text().len();
+        editor.update(cx, |editor, cx| editor.set_cursor_for_test(end, cx));
+    }
+
     probes
 }
 
@@ -651,6 +691,87 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         sidebar_before && sidebar_closed && sidebar_reopened,
         format!("before={sidebar_before} closed={sidebar_closed} reopened={sidebar_reopened}"),
     );
+
+    // 4c) Ctrl+Shift+E 聚焦侧栏，Esc 把焦点还给编辑器
+    key(window, "secondary-shift-e", cx);
+    let sidebar_focused = root.read(cx).sidebar_is_focused(window);
+    key(window, "down", cx);
+    let selected_after_down = root.read(cx).sidebar_selected_name();
+    key(window, "up", cx);
+    let selected_after_up = root.read(cx).sidebar_selected_name();
+    key(window, "escape", cx);
+    let editor_refocused = first.read(cx).focus_handle(cx).is_focused(window);
+    probe(
+        "Ctrl+Shift+E 聚焦侧栏 / 方向键选择 / Esc 回到编辑器",
+        sidebar_focused && selected_after_down.is_some() && editor_refocused,
+        format!(
+            "sidebar_focused={sidebar_focused} down={selected_after_down:?} up={selected_after_up:?} editor_refocused={editor_refocused}"
+        ),
+    );
+
+    // 4d) 侧栏文件操作对话框：新建目录 → 重命名 → 删除
+    {
+        let original_root = root.read(cx).sidebar.root().to_path_buf();
+        let temp = std::env::temp_dir().join(format!("nn-sidebar-ops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::write(temp.join("seed.txt"), "seed").unwrap();
+        root.update(cx, |root, cx| root.set_workspace_root(temp.clone(), cx));
+
+        root.update(cx, |root, cx| {
+            crate::sidebar::begin_sidebar_prompt(
+                root,
+                crate::sidebar::SidebarPromptMode::CreateDir,
+                temp.clone(),
+                None,
+                window,
+                cx,
+            )
+        });
+        for ch in "selftestdir".chars() {
+            key(window, &ch.to_string(), cx);
+        }
+        key(window, "enter", cx);
+        let dir_created = temp.join("selftestdir").is_dir();
+
+        root.update(cx, |root, cx| {
+            crate::sidebar::begin_sidebar_prompt(
+                root,
+                crate::sidebar::SidebarPromptMode::Rename,
+                temp.join("seed.txt"),
+                Some("seed.txt".into()),
+                window,
+                cx,
+            )
+        });
+        key(window, "secondary-a", cx);
+        for ch in "renamed.txt".chars() {
+            key(window, &ch.to_string(), cx);
+        }
+        key(window, "enter", cx);
+        let renamed = temp.join("renamed.txt").is_file() && !temp.join("seed.txt").exists();
+
+        root.update(cx, |root, cx| {
+            crate::sidebar::begin_sidebar_prompt(
+                root,
+                crate::sidebar::SidebarPromptMode::Delete,
+                temp.join("renamed.txt"),
+                None,
+                window,
+                cx,
+            )
+        });
+        key(window, "enter", cx);
+        let deleted = !temp.join("renamed.txt").exists();
+
+        probe(
+            "侧栏新建目录 / 重命名 / 删除",
+            dir_created && renamed && deleted,
+            format!("dir={dir_created} renamed={renamed} deleted={deleted}"),
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+        root.update(cx, |root, cx| root.set_workspace_root(original_root, cx));
+    }
 
     // 5) Alt+F 打开 / 关闭文件菜单
     key(window, "alt-f", cx);

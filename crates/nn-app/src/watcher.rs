@@ -83,16 +83,22 @@ pub fn is_active() -> bool {
     SIGNALS.get().is_some()
 }
 
-/// 打开的文件路径变化时重新校准监听（供轮询循环调用）：
-/// 移除不再关注的旧路径（关闭标签后残留），再补上新的关注路径。
-pub fn retarget_paths(paths: &[PathBuf]) {
-    let mut desired: Vec<PathBuf> = Vec::new();
-    for path in paths {
-        if path.as_os_str().is_empty() || desired.contains(path) {
+/// 文件（非递归） + 文件树已展开目录（非递归）的监听集合。
+///
+/// 只监听展开目录，避免对整棵工作区（含 target / node_modules）做递归监听；
+/// 侧栏展开新目录后，下一次扫描会自动补上。
+pub fn retarget_watches(files: &[PathBuf], dirs: &[PathBuf]) {
+    let mut desired: Vec<(PathBuf, RecursiveMode)> = Vec::new();
+    for path in files.iter().chain(dirs) {
+        if path.as_os_str().is_empty() || desired.iter().any(|(p, _)| p == path) {
             continue;
         }
-        desired.push(path.clone());
+        desired.push((path.clone(), RecursiveMode::NonRecursive));
     }
+    retarget(desired);
+}
+
+fn retarget(desired: Vec<(PathBuf, RecursiveMode)>) {
     let Some(signals) = SIGNALS.get() else {
         return;
     };
@@ -106,23 +112,17 @@ pub fn retarget_paths(paths: &[PathBuf]) {
     // 持续抬升 event_epoch 触发无用扫描）
     let stale: Vec<PathBuf> = watched
         .iter()
-        .filter(|p| !desired.contains(p))
+        .filter(|p| !desired.iter().any(|(path, _)| path == *p))
         .cloned()
         .collect();
     for path in stale {
         let _ = watcher.unwatch(&path);
         watched.remove(&path);
     }
-    for path in desired {
-        if path.as_os_str().is_empty() || !watched.insert(path.clone()) {
+    for (path, mode) in desired {
+        if !watched.insert(path.clone()) {
             continue;
         }
-        let recursive = path.is_dir();
-        let mode = if recursive {
-            RecursiveMode::Recursive
-        } else {
-            RecursiveMode::NonRecursive
-        };
         // 已在监听 / 权限不足等错误一律忽略（轮询兜底仍在）
         let _ = watcher.watch(&path, mode);
     }

@@ -2,17 +2,29 @@
 //!
 //! 只做导航与展示；文件 IO 在 app 层完成（打开文件走 `Root::open_path`）。
 //! 目录内容按需读取并缓存，展开状态与缓存都放在 `SidebarState` 里。
+//!
+//! 侧栏自身可开关（`Ctrl+B` / 视图菜单 / 标签栏按钮）、可拖拽调宽；
+//! 聚焦后支持方向键导航（左右展开收起、回车打开、Esc 回到编辑器）。
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui::{
-    CursorStyle, MouseButton, MouseDownEvent, PathPromptOptions, ScrollHandle, prelude::*, px, rgb,
+    CursorStyle, DragMoveEvent, Entity, Focusable, MouseButton, MouseDownEvent, PathPromptOptions,
+    Pixels, Point, ScrollHandle, Subscription, Window, point, prelude::*, px, rgb, rgba,
+};
+use nn_ui::text_input::{TextInput, TextInputChanged};
+
+use crate::{
+    FocusSidebar, Root, SidebarActivate, SidebarDown, SidebarEscape, SidebarLeft,
+    SidebarPromptAccept, SidebarPromptCancel, SidebarRight, SidebarUp,
 };
 
-use crate::Root;
-
-const SIDEBAR_WIDTH: f32 = 236.0;
+pub(super) const DEFAULT_WIDTH: f32 = 236.0;
+const MIN_WIDTH: f32 = 160.0;
+const MAX_WIDTH: f32 = 480.0;
 const ROW_HEIGHT: f32 = 22.0;
 
 pub(super) struct SidebarState {
@@ -20,6 +32,11 @@ pub(super) struct SidebarState {
     expanded: HashSet<PathBuf>,
     dirs: HashMap<PathBuf, Vec<Entry>>,
     scroll: ScrollHandle,
+    width: f32,
+    /// 键盘导航 / 当前行；不是「正在编辑」的文件。
+    selected: Option<PathBuf>,
+    /// 下一次渲染把当前文件滚动到可见位置。
+    scroll_to_active: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -39,13 +56,72 @@ struct Row {
     hidden: bool,
 }
 
+/// 拖拽调宽时挂在 GPUI drag 上的值。
+struct SidebarDrag {
+    start_x: Rc<Cell<f32>>,
+    start_width: f32,
+}
+
+/// 拖拽调宽时的空预览（尺寸为 0，不遮挡界面）。
+struct DragGhost;
+
+impl gpui::Render for DragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        gpui::div().size(px(0.))
+    }
+}
+
+/// 右键菜单状态（目标 + 屏幕坐标）。
+pub(super) struct SidebarMenuState {
+    position: Point<Pixels>,
+    target: PathBuf,
+    is_dir: bool,
+    is_root: bool,
+}
+
+/// 文件操作对话框：新建 / 重命名 / 删除确认。
+pub(super) struct SidebarPromptState {
+    input: Entity<TextInput>,
+    mode: SidebarPromptMode,
+    /// 新建时为目标目录；重命名 / 删除时为原路径。
+    target: PathBuf,
+    error: Option<String>,
+    _subscription: Subscription,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SidebarPromptMode {
+    CreateFile,
+    CreateDir,
+    Rename,
+    Delete,
+}
+
+impl SidebarPromptMode {
+    fn title(self) -> &'static str {
+        match self {
+            Self::CreateFile => "新建文件",
+            Self::CreateDir => "新建文件夹",
+            Self::Rename => "重命名",
+            Self::Delete => "删除",
+        }
+    }
+
+    fn is_delete(self) -> bool {
+        self == Self::Delete
+    }
+}
+
 impl SidebarState {
-    pub(super) fn new(root: PathBuf) -> Self {
+    pub(super) fn new(root: PathBuf, width: Option<f32>) -> Self {
         let mut state = Self {
             root,
             expanded: HashSet::new(),
             dirs: HashMap::new(),
             scroll: ScrollHandle::new(),
+            width: sanitize_width(width),
+            selected: None,
+            scroll_to_active: false,
         };
         state.expanded.insert(state.root.clone());
         state.load(&state.root.clone());
@@ -56,12 +132,28 @@ impl SidebarState {
         &self.root
     }
 
+    pub(super) fn width(&self) -> f32 {
+        self.width
+    }
+
+    /// 设置宽度（自动钳制到可用范围）；返回是否真的变化。
+    pub(super) fn set_width(&mut self, width: f32) -> bool {
+        let width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+        if (self.width - width).abs() < 0.5 {
+            return false;
+        }
+        self.width = width;
+        true
+    }
+
     pub(super) fn set_root(&mut self, root: PathBuf) {
         self.root = root;
         self.expanded.clear();
         self.dirs.clear();
+        self.selected = None;
         self.expanded.insert(self.root.clone());
         self.load(&self.root.clone());
+        self.scroll_to_active = true;
     }
 
     /// 清空目录缓存并重新读取已展开的目录。
@@ -79,11 +171,38 @@ impl SidebarState {
     }
 
     pub(super) fn toggle(&mut self, dir: &Path) {
+        self.selected = Some(dir.to_path_buf());
         if !self.expanded.insert(dir.to_path_buf()) {
             self.expanded.remove(dir);
         } else {
             self.load(dir);
         }
+    }
+
+    /// 收起所有目录（保留工作区根展开）。
+    pub(super) fn collapse_all(&mut self) {
+        self.expanded.clear();
+        self.expanded.insert(self.root.clone());
+        self.load(&self.root.clone());
+        self.scroll_to_active = true;
+    }
+
+    /// 展开指定目录（新建文件夹后显示其内容）。
+    pub(super) fn expand(&mut self, dir: &Path) {
+        if self.expanded.insert(dir.to_path_buf()) {
+            self.load(dir);
+        }
+        self.selected = Some(dir.to_path_buf());
+        self.scroll_to_active = true;
+    }
+
+    /// 当前展开、且仍存在的目录（供 watcher 监听文件树变化）。
+    pub(super) fn expanded_dirs(&self) -> Vec<PathBuf> {
+        self.expanded
+            .iter()
+            .filter(|path| path.is_dir())
+            .cloned()
+            .collect()
     }
 
     /// 展开 `path` 的所有祖先（打开文件 / 快速打开后定位）。
@@ -104,6 +223,8 @@ impl SidebarState {
                 self.load(&current.clone());
             }
         }
+        self.selected = Some(path.to_path_buf());
+        self.scroll_to_active = true;
     }
 
     fn load(&mut self, dir: &Path) {
@@ -162,6 +283,57 @@ impl SidebarState {
             }
         }
     }
+
+    fn selected_index(&self, rows: &[Row]) -> Option<usize> {
+        let selected = self.selected.as_deref()?;
+        rows.iter().position(|row| row.path == selected)
+    }
+
+    fn scroll_to(&self, index: usize) {
+        self.scroll.scroll_to_item(index);
+    }
+}
+
+fn sanitize_width(width: Option<f32>) -> f32 {
+    width
+        .filter(|width| width.is_finite())
+        .unwrap_or(DEFAULT_WIDTH)
+        .clamp(MIN_WIDTH, MAX_WIDTH)
+}
+
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn create_empty_file(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map(|_| ())
+}
+
+fn create_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(path)
+}
+
+fn rename_path(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+fn delete_path(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
+}
+
+/// 重命名目录后，把旧前缀下的路径映射到新前缀；不在其下返回 None。
+fn remap_child(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    path.strip_prefix(from).ok().map(|rest| to.join(rest))
 }
 
 /// 侧栏渲染（Root::render 调用）。
@@ -176,8 +348,21 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| root.sidebar.root().display().to_string());
+    let width = root.sidebar.width();
     let rows = root.sidebar.visible();
     let scroll = root.sidebar.scroll.clone();
+    let focus = root.sidebar_focus.clone();
+    if root.sidebar.scroll_to_active {
+        root.sidebar.scroll_to_active = false;
+        if let Some(index) = rows
+            .iter()
+            .position(|row| !row.is_dir && active.as_deref() == Some(row.path.as_path()))
+            .or_else(|| root.sidebar.selected_index(&rows))
+        {
+            scroll.scroll_to_item(index);
+        }
+    }
+
     let mut row_elements = Vec::with_capacity(rows.len());
     for (index, row) in rows.into_iter().enumerate() {
         row_elements.push(row_element(root, theme, active.as_deref(), index, row, cx));
@@ -194,6 +379,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .child(
             gpui::div()
                 .flex_1()
+                .min_w(px(0.))
                 .text_size(px(11.))
                 .text_color(rgb(theme.muted))
                 .overflow_hidden()
@@ -201,37 +387,42 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
                 .text_ellipsis()
                 .child(root_name),
         )
+        .child(header_button(theme, "sidebar-reveal", "◎").on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.reveal_active_in_sidebar(cx);
+            }),
+        ))
         .child(
-            gpui::div()
-                .id("sidebar-open-folder")
-                .px_1()
-                .text_size(px(12.))
-                .text_color(rgb(theme.muted))
-                .cursor(CursorStyle::PointingHand)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|_, _: &MouseDownEvent, _, cx| prompt_open_folder(cx)),
-                )
-                .child("…"),
+            header_button(theme, "sidebar-collapse-all", "⊟").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                    root.sidebar.collapse_all();
+                    cx.notify();
+                }),
+            ),
         )
+        .child(header_button(theme, "sidebar-refresh", "⟳").on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.sidebar.refresh();
+                cx.notify();
+            }),
+        ))
         .child(
-            gpui::div()
-                .id("sidebar-refresh")
-                .px_1()
-                .text_size(px(12.))
-                .text_color(rgb(theme.muted))
-                .cursor(CursorStyle::PointingHand)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|root, _: &MouseDownEvent, _, cx| {
-                        root.sidebar.refresh();
-                        cx.notify();
-                    }),
-                )
-                .child("⟳"),
-        );
+            header_button(theme, "sidebar-open-folder", "…").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, _, cx| prompt_open_folder(cx)),
+            ),
+        )
+        .child(header_button(theme, "sidebar-close", "×").on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                root.toggle_sidebar(window, cx);
+            }),
+        ));
 
-    let list = gpui::div()
+    let mut list = gpui::div()
         .id("sidebar-list")
         .flex()
         .flex_col()
@@ -239,20 +430,535 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .min_h(px(0.))
         .overflow_y_scroll()
         .track_scroll(&scroll)
-        .py_1()
-        .children(row_elements);
+        .track_focus(&focus)
+        .key_context("Sidebar")
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|root, _: &MouseDownEvent, window, _| {
+                window.focus(&root.sidebar_focus);
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|root, event: &MouseDownEvent, window, cx| {
+                let root_path = root.sidebar.root.clone();
+                open_sidebar_menu(root, event.position, root_path, true, true, window, cx);
+            }),
+        )
+        .py_1();
+    if row_elements.is_empty() {
+        list = list.child(
+            gpui::div()
+                .px_2()
+                .py_2()
+                .text_size(px(11.))
+                .text_color(rgb(theme.muted))
+                .child("空目录（可点击 ⟳ 刷新）"),
+        );
+    }
+    list = list.children(row_elements);
+
+    let drag_start = Rc::new(Cell::new(0.0));
+    let drag = SidebarDrag {
+        start_x: drag_start.clone(),
+        start_width: width,
+    };
+    let divider = gpui::div()
+        .id("sidebar-resize")
+        .w(px(5.))
+        .h_full()
+        .flex_shrink_0()
+        .cursor(CursorStyle::ResizeLeftRight)
+        .hover(|style| style.bg(rgb(theme.overlay)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |_, event: &MouseDownEvent, _, _| {
+                drag_start.set(f32::from(event.position.x));
+            }),
+        )
+        .on_drag(drag, |_, _, _, cx| cx.new(|_| DragGhost))
+        .on_drag_move(
+            cx.listener(|root, event: &DragMoveEvent<SidebarDrag>, window, cx| {
+                let delta = f32::from(event.event.position.x) - event.drag(cx).start_x.get();
+                if root.sidebar.set_width(event.drag(cx).start_width + delta) {
+                    cx.notify();
+                }
+                cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
+            }),
+        );
+
+    let content = gpui::div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.))
+        .child(header)
+        .child(list);
 
     gpui::div()
-        .w(px(SIDEBAR_WIDTH))
+        .w(px(width))
         .h_full()
         .flex_shrink_0()
         .flex()
-        .flex_col()
         .bg(rgb(theme.surface))
         .border_r_1()
         .border_color(rgb(theme.overlay))
-        .child(header)
-        .child(list)
+        .child(content)
+        .child(divider)
+}
+
+fn header_button(
+    theme: nn_ui::Theme,
+    id: &'static str,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    gpui::div()
+        .id(id)
+        .px_1()
+        .rounded(px(3.))
+        .text_size(px(12.))
+        .text_color(rgb(theme.muted))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)))
+        .child(label)
+}
+
+fn menu_entry(
+    theme: nn_ui::Theme,
+    id: &'static str,
+    label: &'static str,
+    danger: bool,
+    cx: &mut gpui::Context<Root>,
+    handler: impl Fn(&mut Root, &mut Window, &mut gpui::Context<Root>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    gpui::div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(26.))
+        .px_2()
+        .rounded(px(3.))
+        .text_size(px(12.))
+        .text_color(rgb(if danger { theme.red } else { theme.fg }))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(rgb(theme.body_bg)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                handler(root, window, cx);
+            }),
+        )
+        .child(label)
+}
+
+fn menu_separator(theme: nn_ui::Theme) -> gpui::Div {
+    gpui::div().h(px(1.)).my_1().mx_1().bg(rgb(theme.overlay))
+}
+
+fn open_sidebar_menu(
+    root: &mut Root,
+    position: Point<Pixels>,
+    target: PathBuf,
+    is_dir: bool,
+    is_root: bool,
+    window: &mut Window,
+    cx: &mut gpui::Context<Root>,
+) {
+    let viewport = window.viewport_size();
+    let x = f32::from(position.x)
+        .min(f32::from(viewport.width) - 200.)
+        .max(4.);
+    let y = f32::from(position.y)
+        .min(f32::from(viewport.height) - 220.)
+        .max(4.);
+    root.sidebar_menu = Some(SidebarMenuState {
+        position: point(px(x), px(y)),
+        target: target.clone(),
+        is_dir,
+        is_root,
+    });
+    root.sidebar.selected = Some(target);
+    window.focus(&root.sidebar_focus);
+    cx.notify();
+}
+
+fn close_sidebar_menu(root: &mut Root, cx: &mut gpui::Context<Root>) {
+    if root.sidebar_menu.take().is_some() {
+        cx.notify();
+    }
+}
+
+/// 打开文件操作对话框。`initial` 为重命名时的原文件名。
+pub(super) fn begin_sidebar_prompt(
+    root: &mut Root,
+    mode: SidebarPromptMode,
+    target: PathBuf,
+    initial: Option<String>,
+    window: &mut Window,
+    cx: &mut gpui::Context<Root>,
+) {
+    let theme = root.theme;
+    let placeholder = match mode {
+        SidebarPromptMode::CreateFile => "文件名，如 note.md",
+        SidebarPromptMode::CreateDir => "文件夹名",
+        SidebarPromptMode::Rename => "新名称",
+        SidebarPromptMode::Delete => "",
+    };
+    let input = cx.new(|cx| {
+        let mut input = TextInput::new(placeholder, cx);
+        input.set_theme(theme, cx);
+        if let Some(name) = initial {
+            input.set_content(name, cx);
+        }
+        input
+    });
+    let subscription = cx.subscribe(&input, |root: &mut Root, _, _: &TextInputChanged, cx| {
+        if let Some(prompt) = root.sidebar_prompt.as_mut()
+            && prompt.error.take().is_some()
+        {
+            cx.notify();
+        }
+    });
+    root.sidebar_menu = None;
+    root.sidebar_prompt = Some(SidebarPromptState {
+        input: input.clone(),
+        mode,
+        target,
+        error: None,
+        _subscription: subscription,
+    });
+    if mode.is_delete() {
+        window.focus(&root.modal_focus);
+    } else {
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus);
+    }
+    cx.notify();
+}
+
+fn prompt_error(root: &mut Root, message: impl Into<String>, cx: &mut gpui::Context<Root>) {
+    if let Some(prompt) = root.sidebar_prompt.as_mut() {
+        prompt.error = Some(message.into());
+        cx.notify();
+    }
+}
+
+/// 右键菜单（绝对定位在鼠标位置）。
+pub(super) fn render_menu(
+    root: &mut Root,
+    cx: &mut gpui::Context<Root>,
+) -> Option<gpui::AnyElement> {
+    let (position, target, is_dir, is_root) = {
+        let menu = root.sidebar_menu.as_ref()?;
+        (
+            menu.position,
+            menu.target.clone(),
+            menu.is_dir,
+            menu.is_root,
+        )
+    };
+    let theme = root.theme;
+    let dir = if is_dir {
+        target.clone()
+    } else {
+        target
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| target.clone())
+    };
+    let mut card = gpui::div()
+        .absolute()
+        .left(position.x)
+        .top(position.y)
+        .w(px(186.))
+        .p_1()
+        .rounded(px(6.))
+        .bg(rgb(theme.surface))
+        .border_1()
+        .border_color(rgb(theme.overlay))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        );
+
+    let create_dir = dir.clone();
+    card = card.child(menu_entry(
+        theme,
+        "sidebar-menu-new-file",
+        "新建文件…",
+        false,
+        cx,
+        move |root, window, cx| {
+            begin_sidebar_prompt(
+                root,
+                SidebarPromptMode::CreateFile,
+                create_dir.clone(),
+                None,
+                window,
+                cx,
+            )
+        },
+    ));
+    let create_dir = dir.clone();
+    card = card.child(menu_entry(
+        theme,
+        "sidebar-menu-new-dir",
+        "新建文件夹…",
+        false,
+        cx,
+        move |root, window, cx| {
+            begin_sidebar_prompt(
+                root,
+                SidebarPromptMode::CreateDir,
+                create_dir.clone(),
+                None,
+                window,
+                cx,
+            )
+        },
+    ));
+
+    if !is_root {
+        card = card.child(menu_separator(theme));
+        let rename_target = target.clone();
+        card = card.child(menu_entry(
+            theme,
+            "sidebar-menu-rename",
+            "重命名…",
+            false,
+            cx,
+            move |root, window, cx| {
+                let name = rename_target
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                begin_sidebar_prompt(
+                    root,
+                    SidebarPromptMode::Rename,
+                    rename_target.clone(),
+                    Some(name),
+                    window,
+                    cx,
+                )
+            },
+        ));
+        let delete_target = target.clone();
+        card = card.child(menu_entry(
+            theme,
+            "sidebar-menu-delete",
+            "删除",
+            true,
+            cx,
+            move |root, window, cx| {
+                begin_sidebar_prompt(
+                    root,
+                    SidebarPromptMode::Delete,
+                    delete_target.clone(),
+                    None,
+                    window,
+                    cx,
+                )
+            },
+        ));
+    }
+
+    card = card.child(menu_separator(theme));
+    card = card.child(menu_entry(
+        theme,
+        "sidebar-menu-refresh",
+        "刷新",
+        false,
+        cx,
+        move |root, window, cx| {
+            close_sidebar_menu(root, cx);
+            root.sidebar.refresh();
+            cx.notify();
+            let _ = window;
+        },
+    ));
+
+    Some(
+        gpui::div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, _, cx| close_sidebar_menu(root, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|root, _: &MouseDownEvent, _, cx| close_sidebar_menu(root, cx)),
+            )
+            .child(card)
+            .into_any_element(),
+    )
+}
+
+/// 新建 / 重命名 / 删除对话框。
+pub(super) fn render_prompt(
+    root: &mut Root,
+    cx: &mut gpui::Context<Root>,
+) -> Option<gpui::AnyElement> {
+    let (mode, target, input, error) = {
+        let prompt = root.sidebar_prompt.as_ref()?;
+        (
+            prompt.mode,
+            prompt.target.clone(),
+            prompt.input.clone(),
+            prompt.error.clone(),
+        )
+    };
+    let theme = root.theme;
+    let display = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| target.display().to_string());
+    let confirm = match mode {
+        SidebarPromptMode::CreateFile => "创建",
+        SidebarPromptMode::CreateDir => "创建",
+        SidebarPromptMode::Rename => "重命名",
+        SidebarPromptMode::Delete => "删除",
+    };
+
+    let body = if mode.is_delete() {
+        let kind = if target.is_dir() {
+            "文件夹"
+        } else {
+            "文件"
+        };
+        gpui::div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(px(12.))
+            .text_color(rgb(theme.fg))
+            .child(format!("确定删除{kind}「{display}」？"))
+            .when(target.is_dir(), |body| {
+                body.child(
+                    gpui::div()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.red))
+                        .child("目录及其中的全部内容都会被删除，且不可撤销。"),
+                )
+            })
+    } else {
+        let error_row = error.map(|message| {
+            gpui::div()
+                .text_size(px(11.))
+                .text_color(rgb(theme.red))
+                .child(message)
+        });
+        gpui::div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(input)
+            .children(error_row)
+            .child(
+                gpui::div()
+                    .text_size(px(10.))
+                    .text_color(rgb(theme.muted))
+                    .child("Enter 确认 · Esc 取消"),
+            )
+    };
+
+    let card = gpui::div()
+        .id("sidebar-prompt")
+        .key_context("SidebarPrompt")
+        .w(px(420.))
+        .p_4()
+        .rounded(px(8.))
+        .bg(rgb(theme.surface))
+        .border_1()
+        .border_color(rgb(theme.overlay))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .when(mode.is_delete(), |card| card.track_focus(&root.modal_focus))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        )
+        .child(
+            gpui::div()
+                .text_size(px(14.))
+                .text_color(rgb(theme.fg))
+                .child(mode.title()),
+        )
+        .child(body)
+        .child(
+            gpui::div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    gpui::div()
+                        .id("sidebar-prompt-cancel")
+                        .px_3()
+                        .py_1()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(rgb(theme.overlay))
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.fg))
+                        .cursor(CursorStyle::PointingHand)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                                root.cancel_sidebar_prompt(window, cx);
+                            }),
+                        )
+                        .child("取消"),
+                )
+                .child(
+                    gpui::div()
+                        .id("sidebar-prompt-confirm")
+                        .px_3()
+                        .py_1()
+                        .rounded(px(4.))
+                        .bg(rgb(if mode.is_delete() {
+                            theme.red
+                        } else {
+                            theme.blue
+                        }))
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.bg))
+                        .cursor(CursorStyle::PointingHand)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                                root.accept_sidebar_prompt(window, cx);
+                            }),
+                        )
+                        .child(confirm),
+                ),
+        );
+
+    Some(
+        gpui::div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(theme.modal_backdrop))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                    root.cancel_sidebar_prompt(window, cx);
+                }),
+            )
+            .child(card)
+            .into_any_element(),
+    )
 }
 
 fn row_element(
@@ -264,6 +970,7 @@ fn row_element(
     cx: &mut gpui::Context<Root>,
 ) -> gpui::Stateful<gpui::Div> {
     let is_active = !row.is_dir && active == Some(row.path.as_path());
+    let is_selected = root.sidebar.selected.as_deref() == Some(row.path.as_path());
     let expanded = row.is_dir && root.sidebar.expanded.contains(&row.path);
     let icon = if row.is_dir {
         if expanded { "▾" } else { "▸" }
@@ -278,6 +985,7 @@ fn row_element(
         theme.fg
     };
     let path = row.path.clone();
+    let menu_path = row.path.clone();
     let is_dir = row.is_dir;
     gpui::div()
         .id(("sidebar-row", index))
@@ -287,27 +995,47 @@ fn row_element(
         .h(px(ROW_HEIGHT))
         .pl(px(6. + row.depth as f32 * 12.))
         .pr_2()
-        .bg(rgb(if is_active {
+        .bg(rgb(if is_active || is_selected {
             theme.body_bg
         } else {
             theme.surface
         }))
+        .when(is_active, |row| {
+            row.border_l_2().border_color(rgb(theme.blue))
+        })
+        .hover(|style| style.bg(rgb(theme.body_bg)))
         .text_size(px(11.))
         .text_color(rgb(color))
         .cursor(CursorStyle::PointingHand)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                root.sidebar.selected = Some(path.clone());
                 if is_dir {
                     root.sidebar.toggle(&path);
-                    cx.notify();
-                } else {
-                    if root.open_path(path.clone(), cx) {
-                        root.focus_active(window, cx);
-                        root.sync_window_title(window, cx);
-                    }
-                    cx.notify();
+                    window.focus(&root.sidebar_focus);
+                } else if root.open_path(path.clone(), cx) {
+                    root.focus_active(window, cx);
+                    root.sync_window_title(window, cx);
                 }
+                cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |root, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                let is_root = menu_path == root.sidebar.root;
+                open_sidebar_menu(
+                    root,
+                    event.position,
+                    menu_path.clone(),
+                    is_dir,
+                    is_root,
+                    window,
+                    cx,
+                );
             }),
         )
         .child(
@@ -364,6 +1092,64 @@ impl Root {
         self.sidebar_open
     }
 
+    /// 侧栏是否持有键盘焦点（自测）。
+    pub(super) fn sidebar_is_focused(&self, window: &Window) -> bool {
+        self.sidebar_focus.is_focused(window)
+    }
+
+    /// 侧栏当前选中行的文件名（自测）。
+    pub(super) fn sidebar_selected_name(&self) -> Option<String> {
+        self.sidebar.selected.as_ref().and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+    }
+
+    /// 打开 / 关闭侧栏；关闭时若焦点在树里则还给编辑器。
+    pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        if self.sidebar_open {
+            self.sidebar.refresh();
+            if let Some(path) = self
+                .active_editor()
+                .and_then(|editor| editor.read(cx).meta().path.clone())
+            {
+                self.sidebar.reveal(&path);
+            }
+        } else if self.sidebar_focus.is_focused(window) {
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// 让侧栏获得键盘焦点（`Ctrl+Shift+E`）：必要时先打开并定位当前文件。
+    pub(super) fn focus_sidebar(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        if !self.sidebar_open {
+            self.sidebar_open = true;
+            self.sidebar.refresh();
+        }
+        if let Some(path) = self
+            .active_editor()
+            .and_then(|editor| editor.read(cx).meta().path.clone())
+        {
+            self.sidebar.reveal(&path);
+        } else {
+            self.sidebar.scroll_to_active = true;
+        }
+        window.focus(&self.sidebar_focus);
+        cx.notify();
+    }
+
+    fn reveal_active_in_sidebar(&mut self, cx: &mut gpui::Context<Self>) {
+        if let Some(path) = self
+            .active_editor()
+            .and_then(|editor| editor.read(cx).meta().path.clone())
+        {
+            self.sidebar.reveal(&path);
+        }
+        cx.notify();
+    }
+
     pub(super) fn set_workspace_root(&mut self, root: PathBuf, cx: &mut gpui::Context<Self>) {
         if !root.is_dir() {
             return;
@@ -376,6 +1162,371 @@ impl Root {
             self.sidebar.reveal(&active);
         }
         cx.notify();
+    }
+
+    pub(super) fn cancel_sidebar_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.sidebar_prompt.take().is_some() {
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn accept_sidebar_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some((mode, target, name)) = self.sidebar_prompt.as_ref().map(|prompt| {
+            (
+                prompt.mode,
+                prompt.target.clone(),
+                prompt.input.read(cx).content(),
+            )
+        }) else {
+            return;
+        };
+        if mode.is_delete() {
+            self.delete_sidebar_target(target, window, cx);
+            return;
+        }
+        let name = name.trim().to_string();
+        if let Err(err) = nn_platform::validate_filename(&name) {
+            prompt_error(self, err, cx);
+            return;
+        }
+        let new_path = match mode {
+            SidebarPromptMode::CreateFile | SidebarPromptMode::CreateDir => target.join(&name),
+            SidebarPromptMode::Rename => target
+                .parent()
+                .map(|parent| parent.join(&name))
+                .unwrap_or_else(|| PathBuf::from(&name)),
+            SidebarPromptMode::Delete => unreachable!(),
+        };
+        if mode == SidebarPromptMode::Rename && new_path == target {
+            self.sidebar_prompt = None;
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+        let same_file = mode == SidebarPromptMode::Rename
+            && nn_platform::normalize_path_key(&new_path)
+                == nn_platform::normalize_path_key(&target);
+        // 大小写不敏感文件系统上的「只改大小写」重命名允许继续
+        if !same_file && new_path.exists() {
+            prompt_error(self, "同名文件或文件夹已存在", cx);
+            return;
+        }
+        let result = match mode {
+            SidebarPromptMode::CreateFile => create_empty_file(&new_path),
+            SidebarPromptMode::CreateDir => create_dir(&new_path),
+            SidebarPromptMode::Rename => rename_path(&target, &new_path),
+            SidebarPromptMode::Delete => unreachable!(),
+        };
+        if let Err(err) = result {
+            prompt_error(self, format!("操作失败：{err}"), cx);
+            return;
+        }
+
+        self.sidebar_prompt = None;
+        match mode {
+            SidebarPromptMode::CreateFile => {
+                self.sidebar.refresh();
+                let opened = self.open_path(new_path.clone(), cx);
+                if opened {
+                    self.focus_active(window, cx);
+                    self.sync_window_title(window, cx);
+                }
+                self.sidebar_status(format!("已创建 {}", display_name(&new_path)), cx);
+            }
+            SidebarPromptMode::CreateDir => {
+                self.sidebar.refresh();
+                self.sidebar.expand(&new_path);
+                window.focus(&self.sidebar_focus);
+                self.sidebar_status(format!("已创建文件夹 {}", display_name(&new_path)), cx);
+            }
+            SidebarPromptMode::Rename => {
+                self.remap_open_paths(&target, &new_path, cx);
+                self.sidebar.refresh();
+                self.sidebar.reveal(&new_path);
+                self.focus_active(window, cx);
+                self.sync_window_title(window, cx);
+                self.sidebar_status(
+                    format!(
+                        "已重命名 {} → {}",
+                        display_name(&target),
+                        display_name(&new_path)
+                    ),
+                    cx,
+                );
+            }
+            SidebarPromptMode::Delete => unreachable!(),
+        }
+        cx.notify();
+    }
+
+    fn delete_sidebar_target(
+        &mut self,
+        target: PathBuf,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let affected: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|entry| {
+                entry
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| path.starts_with(&target))
+            })
+            .map(|entry| entry.item.id)
+            .collect();
+        let dirty = affected.iter().any(|id| {
+            self.tab_index(*id).is_some_and(|index| {
+                self.tabs
+                    .get(index)
+                    .is_some_and(|entry| entry.item.editor.read(cx).is_dirty())
+            })
+        });
+        if dirty {
+            prompt_error(self, "目录内有未保存的标签，请先保存或关闭后再删除", cx);
+            return;
+        }
+        let result = delete_path(&target);
+        if let Err(err) = result {
+            prompt_error(self, format!("删除失败：{err}"), cx);
+            return;
+        }
+        self.sidebar_prompt = None;
+        for id in affected {
+            self.conflicts.retain(|conflict| conflict.tab_id != id);
+            self.close_tab_by_id(id, cx);
+        }
+        self.sidebar.refresh();
+        if let Some(parent) = target.parent() {
+            self.sidebar.selected = Some(parent.to_path_buf());
+            self.sidebar.reveal(parent);
+        }
+        self.focus_active(window, cx);
+        self.sync_window_title(window, cx);
+        self.sidebar_status(format!("已删除 {}", display_name(&target)), cx);
+        cx.notify();
+    }
+
+    /// 重命名成功后同步标签与冲突面板里的路径（目录下的文件按前缀替换）。
+    fn remap_open_paths(&mut self, from: &Path, to: &Path, cx: &mut gpui::Context<Self>) {
+        let remaps: Vec<(u64, PathBuf)> = self
+            .tabs
+            .iter()
+            .filter_map(|entry| {
+                let old = entry.path.as_deref()?;
+                Some((entry.item.id, remap_child(old, from, to)?))
+            })
+            .collect();
+        for (id, new_path) in remaps {
+            let Some(index) = self.tab_index(id) else {
+                continue;
+            };
+            let Some(entry) = self.tabs.get_mut(index) else {
+                continue;
+            };
+            entry.path = Some(new_path.clone());
+            let editor = entry.item.editor.clone();
+            editor.update(cx, |editor, cx| editor.set_path(new_path, cx));
+        }
+        for conflict in &mut self.conflicts {
+            if let Some(new_path) = remap_child(&conflict.path, from, to) {
+                conflict.path = new_path;
+            }
+        }
+    }
+
+    fn sidebar_status(&self, message: impl Into<String>, cx: &mut gpui::Context<Self>) {
+        if let Some(editor) = self.active_editor() {
+            editor.update(cx, |editor, cx| editor.set_status(message, cx));
+        }
+    }
+
+    fn sidebar_move(&mut self, delta: isize, cx: &mut gpui::Context<Self>) {
+        let rows = self.sidebar.visible();
+        if rows.is_empty() {
+            return;
+        }
+        let next = match self.sidebar.selected_index(&rows) {
+            Some(index) => (index as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+            None => {
+                if delta < 0 {
+                    rows.len() - 1
+                } else {
+                    0
+                }
+            }
+        };
+        self.sidebar.selected = Some(rows[next].path.clone());
+        self.sidebar.scroll_to(next);
+        cx.notify();
+    }
+
+    fn sidebar_expand(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let rows = self.sidebar.visible();
+        if rows.is_empty() {
+            return;
+        }
+        let index = self.sidebar.selected_index(&rows).unwrap_or(0);
+        let row = rows[index].clone();
+        if row.is_dir {
+            let expanded = self.sidebar.expanded.contains(&row.path);
+            if !expanded {
+                self.sidebar.toggle(&row.path);
+            } else if let Some(next) = rows.get(index + 1)
+                && next.depth > row.depth
+            {
+                self.sidebar.selected = Some(next.path.clone());
+                self.sidebar.scroll_to(index + 1);
+            }
+        } else {
+            self.sidebar_open_row(&row, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn sidebar_collapse(&mut self, cx: &mut gpui::Context<Self>) {
+        let rows = self.sidebar.visible();
+        if rows.is_empty() {
+            return;
+        }
+        let index = self.sidebar.selected_index(&rows).unwrap_or(0);
+        let row = rows[index].clone();
+        if row.is_dir && self.sidebar.expanded.contains(&row.path) && row.path != self.sidebar.root
+        {
+            self.sidebar.toggle(&row.path);
+        } else if let Some(parent) = row.path.parent()
+            && let Some(parent_index) = rows.iter().position(|candidate| candidate.path == parent)
+        {
+            self.sidebar.selected = Some(rows[parent_index].path.clone());
+            self.sidebar.scroll_to(parent_index);
+        }
+        cx.notify();
+    }
+
+    fn sidebar_activate(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        let rows = self.sidebar.visible();
+        if rows.is_empty() {
+            return;
+        }
+        let index = self.sidebar.selected_index(&rows).unwrap_or(0);
+        let row = rows[index].clone();
+        if row.is_dir {
+            self.sidebar.toggle(&row.path);
+            cx.notify();
+        } else {
+            self.sidebar_open_row(&row, window, cx);
+        }
+    }
+
+    fn sidebar_open_row(&mut self, row: &Row, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        self.sidebar.selected = Some(row.path.clone());
+        if self.open_path(row.path.clone(), cx) {
+            self.focus_active(window, cx);
+            self.sync_window_title(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn on_sidebar_up(
+        &mut self,
+        _: &SidebarUp,
+        _: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        close_sidebar_menu(self, cx);
+        self.sidebar_move(-1, cx);
+    }
+
+    pub(super) fn on_sidebar_down(
+        &mut self,
+        _: &SidebarDown,
+        _: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        close_sidebar_menu(self, cx);
+        self.sidebar_move(1, cx);
+    }
+
+    pub(super) fn on_sidebar_left(
+        &mut self,
+        _: &SidebarLeft,
+        _: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        close_sidebar_menu(self, cx);
+        self.sidebar_collapse(cx);
+    }
+
+    pub(super) fn on_sidebar_right(
+        &mut self,
+        _: &SidebarRight,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        close_sidebar_menu(self, cx);
+        self.sidebar_expand(window, cx);
+    }
+
+    pub(super) fn on_sidebar_activate(
+        &mut self,
+        _: &SidebarActivate,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        close_sidebar_menu(self, cx);
+        self.sidebar_activate(window, cx);
+    }
+
+    pub(super) fn on_sidebar_escape(
+        &mut self,
+        _: &SidebarEscape,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.sidebar_menu.take().is_some() {
+            cx.notify();
+        }
+        self.focus_active(window, cx);
+    }
+
+    pub(super) fn on_sidebar_prompt_accept(
+        &mut self,
+        _: &SidebarPromptAccept,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.accept_sidebar_prompt(window, cx);
+    }
+
+    pub(super) fn on_sidebar_prompt_cancel(
+        &mut self,
+        _: &SidebarPromptCancel,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.cancel_sidebar_prompt(window, cx);
+    }
+
+    pub(super) fn on_focus_sidebar(
+        &mut self,
+        _: &FocusSidebar,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if self.modal_open() {
+            return;
+        }
+        self.focus_sidebar(window, cx);
     }
 }
 
@@ -404,7 +1555,7 @@ mod tests {
     #[test]
     fn lists_directories_first_and_skips_git() {
         let dir = temp_project("list");
-        let mut sidebar = SidebarState::new(dir.clone());
+        let mut sidebar = SidebarState::new(dir.clone(), None);
         let rows = sidebar.visible();
         let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names[0], "docs", "目录排在文件前");
@@ -419,7 +1570,7 @@ mod tests {
     #[test]
     fn expanding_adds_children_with_depth() {
         let dir = temp_project("expand");
-        let mut sidebar = SidebarState::new(dir.clone());
+        let mut sidebar = SidebarState::new(dir.clone(), None);
         sidebar.toggle(&dir.join("src"));
         let rows = sidebar.visible();
         let main = rows.iter().find(|row| row.name == "main.rs").unwrap();
@@ -439,16 +1590,101 @@ mod tests {
     #[test]
     fn reveal_expands_ancestors_and_ignores_outside_paths() {
         let dir = temp_project("reveal");
-        let mut sidebar = SidebarState::new(dir.clone());
+        let mut sidebar = SidebarState::new(dir.clone(), None);
         let target = dir.join("src/nested/lib.rs");
         sidebar.reveal(&target);
         let rows = sidebar.visible();
         let lib = rows.iter().find(|row| row.name == "lib.rs").unwrap();
         assert_eq!(lib.depth, 2);
+        assert_eq!(sidebar.selected.as_deref(), Some(target.as_path()));
+        assert!(sidebar.scroll_to_active);
         // 工作区外的路径不改变展开状态
         sidebar.reveal(Path::new("/tmp/outside.txt"));
         let rows = sidebar.visible();
         assert!(rows.iter().all(|row| row.name != "outside.txt"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collapse_all_keeps_only_root_expanded() {
+        let dir = temp_project("collapse");
+        let mut sidebar = SidebarState::new(dir.clone(), None);
+        sidebar.toggle(&dir.join("src"));
+        sidebar.toggle(&dir.join("src/nested"));
+        sidebar.collapse_all();
+        let rows = sidebar.visible();
+        assert_eq!(sidebar.expanded.len(), 1);
+        assert!(sidebar.expanded.contains(&dir));
+        assert!(rows.iter().all(|row| row.depth == 0));
+        assert!(rows.iter().all(|row| row.name != "main.rs"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn width_is_clamped_and_sanitized() {
+        let dir = temp_project("width");
+        let mut sidebar = SidebarState::new(dir.clone(), None);
+        assert_eq!(sidebar.width(), DEFAULT_WIDTH);
+        assert!(sidebar.set_width(9999.0));
+        assert_eq!(sidebar.width(), MAX_WIDTH);
+        assert!(sidebar.set_width(10.0));
+        assert_eq!(sidebar.width(), MIN_WIDTH);
+        assert!(
+            !sidebar.set_width(MIN_WIDTH + 0.1),
+            "小于半个像素不触发重绘"
+        );
+        let restored = SidebarState::new(dir.clone(), Some(f32::NAN));
+        assert_eq!(restored.width(), DEFAULT_WIDTH);
+        let restored = SidebarState::new(dir.clone(), Some(300.0));
+        assert_eq!(restored.width(), 300.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_ops_create_rename_delete() {
+        let dir = temp_project("ops");
+        let file = dir.join("notes.md");
+        create_empty_file(&file).unwrap();
+        assert!(file.is_file());
+        assert!(
+            create_empty_file(&file).is_err(),
+            "create_new 不覆盖已有文件"
+        );
+
+        let folder = dir.join("drafts");
+        create_dir(&folder).unwrap();
+        assert!(folder.is_dir());
+        let renamed = dir.join("archive");
+        rename_path(&folder, &renamed).unwrap();
+        assert!(!folder.exists() && renamed.is_dir());
+
+        delete_path(&file).unwrap();
+        assert!(!file.exists());
+        delete_path(&renamed).unwrap();
+        assert!(!renamed.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remap_child_replaces_prefix_only() {
+        let from = Path::new("/tmp/project/src");
+        let to = Path::new("/tmp/project/lib");
+        assert_eq!(
+            remap_child(Path::new("/tmp/project/src/main.rs"), from, to),
+            Some(PathBuf::from("/tmp/project/lib/main.rs"))
+        );
+        assert_eq!(
+            remap_child(Path::new("/tmp/project/src/nested/lib.rs"), from, to),
+            Some(PathBuf::from("/tmp/project/lib/nested/lib.rs"))
+        );
+        assert_eq!(
+            remap_child(Path::new("/tmp/project/src"), from, to),
+            Some(PathBuf::from("/tmp/project/lib"))
+        );
+        assert_eq!(
+            remap_child(Path::new("/tmp/project/srcs/main.rs"), from, to),
+            None,
+            "前缀相同的兄弟目录不应被改写"
+        );
     }
 }

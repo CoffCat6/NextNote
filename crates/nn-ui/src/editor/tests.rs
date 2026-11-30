@@ -864,3 +864,32 @@ async fn moving_cursor_into_fold_unfolds(cx: &mut TestAppContext) {
         "光标进入折叠区应自动展开"
     );
 }
+
+/// `Ctrl+/` 切换行注释：整行注释 / 取消，缩进保留。
+#[gpui::test]
+async fn toggle_comment_shortcut_roundtrips(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "let a = 1;\n  let b = 2;").await;
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_keystrokes("secondary-/");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "// let a = 1;\n  // let b = 2;"
+    );
+    cx.simulate_keystrokes("secondary-/");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "let a = 1;\n  let b = 2;"
+    );
+}
+
+/// 换行符切换只改保存序列化，不改内存 LF 文本，并标记脏。
+#[gpui::test]
+async fn set_eol_marks_dirty_and_serializes(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "a\nb").await;
+    editor.update(&mut cx, |editor, cx| editor.set_eol(LineEnding::Crlf, cx));
+    assert_eq!(editor.read_with(&cx, |e, _| e.eol()), LineEnding::Crlf);
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "a\nb");
+    assert!(editor.read_with(&cx, |e, _| e.is_dirty()));
+    let bytes = editor.read_with(&cx, |e, _| e.bytes_for_save());
+    assert_eq!(bytes, b"a\r\nb");
+}
