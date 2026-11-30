@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use super::{CodeEditor, LineLayout};
+use nn_engine::bracket_match::{bracket_highlight_range, indent_level};
 
 pub(crate) struct PreparedLine {
     pub(crate) layout: Rc<LineLayout>,
@@ -260,7 +261,7 @@ impl Element for EditorElement {
         );
 
         let search = self.editor.read(cx).search.clone();
-        let (focused, theme, line_height, show_line_numbers, head, sel, marked) = {
+        let (focused, theme, line_height, show_line_numbers, head, sel, marked, tab_width) = {
             let e = self.editor.read(cx);
             let head = e.sel.head.min(e.doc.len_bytes());
             (
@@ -271,8 +272,13 @@ impl Element for EditorElement {
                 head,
                 e.sel.range(),
                 e.marked_range.clone(),
+                e.prefs.tab_width,
             )
         };
+        // 括号匹配：光标紧邻括号时高亮配对双方（选区存在时不显示）
+        let bracket_range = (focused && sel.is_empty())
+            .then(|| bracket_highlight_range(&self.editor.read(cx).doc, head))
+            .flatten();
 
         window.paint_quad(fill(bounds, rgb(theme.body_bg)));
 
@@ -285,6 +291,57 @@ impl Element for EditorElement {
             let total_height = px(rows as f32 * line_height);
             if top + total_height < bounds.origin.y || top > bounds.origin.y + bounds.size.height {
                 continue;
+            }
+
+            // 缩进参考线：前导空格的每个缩进级别画一条弱化竖线
+            {
+                let content = self
+                    .editor
+                    .read(cx)
+                    .doc
+                    .text_slice(layout.start..layout.end);
+                let level = indent_level(&content, tab_width);
+                if level > 0 {
+                    let char_w = f32::from(layout.x_for_offset(1, 0, line_height).max(px(0.)));
+                    for depth in 0..level {
+                        let x = text_x + px(char_w * ((depth + 1) as f32) * tab_width as f32);
+                        if f32::from(x) > f32::from(bounds.origin.x + bounds.size.width) {
+                            break;
+                        }
+                        let mut guide = fill(
+                            Bounds::new(point(x, top), gpui::size(px(1.), total_height)),
+                            rgb(theme.overlay),
+                        );
+                        guide.corner_radii = px(0.).into();
+                        window.paint_quad(guide);
+                    }
+                }
+            }
+
+            // 括号匹配高亮（配对双方各一个方框）
+            if let Some(range) = &bracket_range {
+                for offset in [range.start, range.end.saturating_sub(1)] {
+                    if offset < layout.start || offset >= layout.end {
+                        continue;
+                    }
+                    let local = offset - layout.start;
+                    let row = layout.row_for_offset(local);
+                    let x0 = layout.x_for_offset(local, row, line_height);
+                    let char_w = layout
+                        .x_for_offset(local + 1, row, line_height)
+                        .max(x0 + px(line_height * 0.5))
+                        - x0;
+                    let y = top + px(row as f32 * line_height);
+                    let mut quad = fill(
+                        Bounds::new(
+                            point(text_x + x0, y + px(1.)),
+                            gpui::size(char_w.max(px(2.)), px(line_height - 2.)),
+                        ),
+                        rgba(theme.selection),
+                    );
+                    quad.corner_radii = px(2.).into();
+                    window.paint_quad(quad);
+                }
             }
 
             // 当前行高亮（整行所有视觉行）

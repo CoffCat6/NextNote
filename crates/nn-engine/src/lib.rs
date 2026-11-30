@@ -13,11 +13,14 @@
 //! * [`history`]：事务 + 撤销栈（同类型 800ms 成组，计划书难点 4）
 //! * [`search`]：查找替换（大小写/全词/正则/保留大小写/选区作用域）
 
+pub mod bracket_match;
 pub mod commands;
 pub mod cursor;
 pub mod history;
 pub mod search;
 pub mod selection;
+
+pub use bracket_match::{bracket_highlight_range, indent_level, matching_bracket};
 
 pub use history::{CommandKind, History, RopeEdit};
 pub use search::{

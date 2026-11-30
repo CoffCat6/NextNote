@@ -171,6 +171,32 @@ impl<T> TabSet<T> {
         Some(self.active)
     }
 
+    /// 把 `from` 的标签移动到 `to`（拖拽排序）；返回是否真的移动。
+    ///
+    /// 活动索引跟随原标签：活动标签被拖走时活动索引更新为新位置。
+    pub fn reorder(&mut self, from: usize, to: usize) -> bool {
+        let len = self.entries.len();
+        if from >= len || to >= len || from == to {
+            return false;
+        }
+        let entry = self.entries.remove(from);
+        self.entries.insert(to, entry);
+        self.active = if self.active == from {
+            to
+        } else if from < self.active {
+            if to >= self.active {
+                self.active - 1
+            } else {
+                self.active
+            }
+        } else if to <= self.active {
+            self.active + 1
+        } else {
+            self.active
+        };
+        true
+    }
+
     fn active_opt(&self) -> Option<usize> {
         (!self.entries.is_empty()).then_some(self.active)
     }
@@ -186,6 +212,12 @@ mod tests {
             tabs.push(Some(PathBuf::from(path)), i as u32);
         }
         tabs
+    }
+
+    fn names(tabs: &TabSet<u32>) -> Vec<&str> {
+        tabs.iter()
+            .map(|entry| entry.path.as_deref().and_then(Path::to_str).unwrap_or("?"))
+            .collect()
     }
 
     #[test]
@@ -309,5 +341,39 @@ mod tests {
         let mut tabs = TabSet::new();
         tabs.push(Some(PathBuf::from("/tmp/Note.md")), 1);
         assert_eq!(tabs.find_path(Path::new("/tmp/note.md")), Some(0));
+    }
+
+    #[test]
+    fn move_reorders_entries_and_tracks_active() {
+        // 0 1 2（活动 2）：把 0 拖到末尾 -> 1 2 0，活动标签原位前移到 1
+        let mut tabs = set(&["a", "b", "c"]);
+        tabs.activate(2);
+        assert!(tabs.reorder(0, 2));
+        assert_eq!(names(&tabs), vec!["b", "c", "a"]);
+        assert_eq!(tabs.active_index(), 1);
+
+        // 把活动标签本身拖走
+        let mut tabs = set(&["a", "b", "c"]);
+        tabs.activate(1);
+        assert!(tabs.reorder(1, 0));
+        assert_eq!(names(&tabs), vec!["b", "a", "c"]);
+        assert_eq!(tabs.active_index(), 0);
+
+        // 非活动标签从后往前拖：位于活动之后的标签前移，活动索引 +1 修正
+        let mut tabs = set(&["a", "b", "c"]);
+        tabs.activate(0);
+        assert!(tabs.reorder(2, 0));
+        assert_eq!(names(&tabs), vec!["c", "a", "b"]);
+        assert_eq!(tabs.active_index(), 1);
+    }
+
+    #[test]
+    fn move_rejects_out_of_range_and_noop() {
+        let mut tabs = set(&["a", "b"]);
+        assert!(!tabs.reorder(0, 0));
+        assert!(!tabs.reorder(5, 0));
+        assert!(!tabs.reorder(0, 5));
+        assert_eq!(names(&tabs), vec!["a", "b"]);
+        assert_eq!(tabs.active_index(), 1);
     }
 }

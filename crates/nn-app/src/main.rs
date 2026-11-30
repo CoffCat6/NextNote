@@ -30,9 +30,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Application, Bounds, Context, CursorStyle, Entity,
-    FocusHandle, KeyBinding, MouseButton, MouseDownEvent, PathPromptOptions, Task, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, actions, prelude::*, px, rgb, size,
+    AnyWindowHandle, App, AppContext, Application, Bounds, Context, CursorStyle, DragMoveEvent,
+    Entity, FocusHandle, KeyBinding, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Task,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, prelude::*, px, rgb, size,
 };
 use nextnote::settings::Settings;
 use nextnote::storage::{self, FileStamp, RecoveryDoc, SessionState};
@@ -116,6 +116,19 @@ struct PendingSaveAs {
     tab_id: u64,
     /// 另存为成功后是否关闭该标签（关闭脏的未命名标签时）。
     close_after: bool,
+}
+
+/// 标签拖拽（排序）载荷：记录被拖标签的索引。
+#[derive(Clone, Copy, Debug)]
+struct TabDrag(#[allow(dead_code)] usize);
+
+/// 标签拖拽预览（0 尺寸，不遮挡）。
+struct TabDragGhost;
+
+impl gpui::Render for TabDragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        gpui::div().size(px(0.))
+    }
 }
 
 /// 窗口根视图：标签集合 + 应用级编排（自动保存任务 / 会话 / 对话框）。
@@ -774,6 +787,32 @@ impl Root {
             self.sync_window_title(window, cx);
             cx.notify();
         }
+    }
+
+    /// 拖拽排序的落点索引：根据 x 与各标签边界的相对位置计算。
+    ///
+    /// 没有任何已布局的标签信息时返回 None（首帧前 / 布局未知）。
+    fn tab_drop_index(
+        &self,
+        dragged: usize,
+        position: gpui::Point<Pixels>,
+        cx: &Context<Self>,
+    ) -> Option<usize> {
+        let editor = self.active_editor()?;
+        let bounds = editor.read(cx).content_bounds()?;
+        let strip_x = f32::from(position.x);
+        // 标签在编辑区上方的标签栏里，与编辑区共享横向范围；单个标签
+        // 实际宽度不可得时退化为均分。
+        let width = f32::from(bounds.size.width).max(1.0);
+        let count = self.tabs.len();
+        if count <= 1 {
+            return None;
+        }
+        let left = f32::from(bounds.origin.x);
+        let relative = (strip_x - left).clamp(0.0, width);
+        let slot = ((relative / width) * count as f32).floor() as usize;
+        let slot = slot.min(count - 1);
+        (slot != dragged).then_some(slot)
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1745,6 +1784,15 @@ impl Root {
                             root.activate_index(index, window, cx)
                         }),
                     )
+                    .on_drag(TabDrag(index), |_, _, _, cx| cx.new(|_| TabDragGhost))
+                    .on_drag_move(cx.listener(
+                        move |root, event: &DragMoveEvent<TabDrag>, _, cx| {
+                            let to = root.tab_drop_index(index, event.event.position, cx);
+                            if to.is_some_and(|to| root.tabs.reorder(index, to)) {
+                                cx.notify();
+                            }
+                        },
+                    ))
                     .child(gpui::div().size(px(6.)).rounded(px(3.)).bg(if dirty {
                         rgb(theme.blue).into()
                     } else {

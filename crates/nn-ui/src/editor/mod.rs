@@ -695,6 +695,11 @@ impl CodeEditor {
         self.doc.line_count()
     }
 
+    /// 编辑内容区边界（拖拽落点换算等 app 层用途）。
+    pub fn content_bounds(&self) -> Option<gpui::Bounds<Pixels>> {
+        self.element_bounds.get()
+    }
+
     /// 同步期望列（水平移动 / 鼠标定位后调用）。
     fn sync_desired_col(&self) {
         self.desired_col.set(self.doc.col_of(self.sel.head));
