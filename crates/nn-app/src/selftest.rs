@@ -742,18 +742,46 @@ fn run_probes(
             .as_ref()
             .map(|text| text.lines().count())
             .unwrap_or(0);
+        // 二期工具：颜色 / Cron / YAML 校验
+        root.update(cx, |root, cx| {
+            root.toolbox_select_kind(crate::toolbox::ToolKind::Color, cx);
+            root.toolbox_set_inputs("#336699", "", cx);
+            root.toolbox_run(cx);
+        });
+        let color_output = root.read(cx).toolbox_output();
+        root.update(cx, |root, cx| {
+            root.toolbox_select_kind(crate::toolbox::ToolKind::Cron, cx);
+            root.toolbox_set_inputs("* * * * *", "2", cx);
+            root.toolbox_run(cx);
+        });
+        let cron_output = root.read(cx).toolbox_output();
+        root.update(cx, |root, cx| {
+            root.toolbox_select_kind(crate::toolbox::ToolKind::Yaml, cx);
+            root.toolbox_set_inputs("name: nextnote\nversion: 1\n", "validate", cx);
+            root.toolbox_run(cx);
+        });
+        let yaml_output = root.read(cx).toolbox_output();
         root.update(cx, |root, cx| crate::toolbox::close(root, window, cx));
         let toolbox_closed = !root.read(cx).toolbox_is_open();
         probe(
-            "Ctrl+Shift+T 工具箱（JSON 校验 + UUID）",
+            "Ctrl+Shift+T 工具箱（JSON / UUID / 颜色 / Cron / YAML）",
             toolbox_opened
                 && json_result
                     .as_deref()
                     .is_some_and(|text| text.contains("格式正确"))
                 && uuid_count == 3
+                && color_output
+                    .as_deref()
+                    .is_some_and(|text| text.contains("#336699") && text.contains("hsl(210"))
+                && cron_output
+                    .as_deref()
+                    .is_some_and(|text| text.lines().filter(|l| l.contains('Z')).count() == 2)
+                && yaml_output
+                    .as_deref()
+                    .is_some_and(|text| text.contains("格式正确"))
                 && toolbox_closed,
             format!(
-                "opened={toolbox_opened} json={json_result:?} uuid_count={uuid_count} closed={toolbox_closed}"
+                "opened={toolbox_opened} json={json_result:?} uuid_count={uuid_count} color={color_output:?} cron={cron_output:?} yaml={yaml_output:?} closed={toolbox_closed}"
             ),
         );
         editor.update(cx, |editor, cx| {

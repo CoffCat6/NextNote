@@ -55,6 +55,75 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// 流式计算文件哈希（64 KB 缓冲，避免整文件读入内存）。
+pub fn hash_file(kind: HashKind, path: &std::path::Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(|err| format!("打开文件失败：{err}"))?;
+    let mut buffer = [0u8; 64 * 1024];
+    match kind {
+        HashKind::Md5 => {
+            let mut hasher = Md5::new();
+            read_update(&mut file, &mut buffer, |chunk| hasher.update(chunk))?;
+            Ok(hex(&hasher.finalize()))
+        }
+        HashKind::Sha1 => {
+            let mut hasher = Sha1::new();
+            read_update(&mut file, &mut buffer, |chunk| hasher.update(chunk))?;
+            Ok(hex(&hasher.finalize()))
+        }
+        HashKind::Sha256 => {
+            let mut hasher = Sha256::new();
+            read_update(&mut file, &mut buffer, |chunk| hasher.update(chunk))?;
+            Ok(hex(&hasher.finalize()))
+        }
+        HashKind::Crc32 => {
+            let mut hasher = Crc32::new();
+            read_update(&mut file, &mut buffer, |chunk| hasher.update(chunk))?;
+            Ok(format!("{:08x}", hasher.finalize()))
+        }
+    }
+}
+
+/// 一次遍历同时计算四种哈希（大文件只读一遍）。
+pub fn hash_file_all(path: &std::path::Path) -> Result<Vec<(HashKind, String)>, String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|err| format!("打开文件失败：{err}"))?;
+    let mut buffer = [0u8; 64 * 1024];
+    let (mut md5, mut sha1, mut sha256, mut crc) =
+        (Md5::new(), Sha1::new(), Sha256::new(), Crc32::new());
+    loop {
+        let read = file.read(&mut buffer).map_err(|err| err.to_string())?;
+        if read == 0 {
+            break;
+        }
+        let chunk = &buffer[..read];
+        md5.update(chunk);
+        sha1.update(chunk);
+        sha256.update(chunk);
+        crc.update(chunk);
+    }
+    Ok(vec![
+        (HashKind::Md5, hex(&md5.finalize())),
+        (HashKind::Sha1, hex(&sha1.finalize())),
+        (HashKind::Sha256, hex(&sha256.finalize())),
+        (HashKind::Crc32, format!("{:08x}", crc.finalize())),
+    ])
+}
+
+fn read_update(
+    file: &mut std::fs::File,
+    buffer: &mut [u8],
+    mut update: impl FnMut(&[u8]),
+) -> Result<(), String> {
+    use std::io::Read;
+    loop {
+        let read = file.read(buffer).map_err(|err| err.to_string())?;
+        if read == 0 {
+            return Ok(());
+        }
+        update(&buffer[..read]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +166,51 @@ mod tests {
             assert_eq!(HashKind::from_id(kind.id()), Some(kind));
         }
         assert_eq!(HashKind::from_id("nope"), None);
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    fn temp_file(tag: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("nn-hash-{tag}-{}.bin", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    #[test]
+    fn hash_file_matches_text_hash() {
+        let path = temp_file("same", b"abc");
+        assert_eq!(
+            hash_file(HashKind::Md5, &path).unwrap(),
+            hash_text(HashKind::Md5, "abc")
+        );
+        assert_eq!(
+            hash_file(HashKind::Sha256, &path).unwrap(),
+            hash_text(HashKind::Sha256, "abc")
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn hash_file_all_consistent() {
+        let path = temp_file("all", b"123456789");
+        let all = hash_file_all(&path).unwrap();
+        assert_eq!(all.len(), 4);
+        let crc = all
+            .iter()
+            .find(|(kind, _)| *kind == HashKind::Crc32)
+            .unwrap();
+        assert_eq!(crc.1, "cbf43926");
+        for (kind, digest) in all {
+            assert_eq!(digest, hash_file(kind, &path).unwrap());
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn hash_missing_file_is_error() {
+        assert!(hash_file(HashKind::Md5, std::path::Path::new("/nonexistent/x")).is_err());
     }
 }

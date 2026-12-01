@@ -5,8 +5,8 @@
 //! 键位 `Ctrl+Shift+T` 打开 / 关闭。
 
 use gpui::{
-    CursorStyle, Entity, Focusable, MouseButton, MouseDownEvent, Subscription, prelude::*, px, rgb,
-    rgba,
+    CursorStyle, Entity, Focusable, MouseButton, MouseDownEvent, Subscription, Task, prelude::*,
+    px, rgb, rgba,
 };
 use nn_tools as tools;
 use nn_ui::text_input::{TextInput, TextInputChanged};
@@ -23,10 +23,14 @@ pub(super) enum ToolKind {
     Hash,
     Uuid,
     Diff,
+    Color,
+    Jwt,
+    Cron,
+    Yaml,
 }
 
 impl ToolKind {
-    const ALL: [ToolKind; 7] = [
+    const ALL: [ToolKind; 11] = [
         Self::Json,
         Self::Regex,
         Self::Timestamp,
@@ -34,6 +38,10 @@ impl ToolKind {
         Self::Hash,
         Self::Uuid,
         Self::Diff,
+        Self::Color,
+        Self::Jwt,
+        Self::Cron,
+        Self::Yaml,
     ];
 
     fn label(self) -> &'static str {
@@ -45,6 +53,10 @@ impl ToolKind {
             Self::Hash => "哈希",
             Self::Uuid => "UUID",
             Self::Diff => "Diff",
+            Self::Color => "颜色",
+            Self::Jwt => "JWT",
+            Self::Cron => "Cron",
+            Self::Yaml => "YAML",
         }
     }
 }
@@ -59,6 +71,8 @@ pub(super) struct ToolboxState {
     pub(super) output: String,
     is_error: bool,
     _subscriptions: Vec<Subscription>,
+    /// 后台任务（大文件哈希等），Drop 即取消。
+    _task: Option<Task<()>>,
 }
 
 pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
@@ -90,6 +104,7 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
         output: String::new(),
         is_error: false,
         _subscriptions: subscriptions,
+        _task: None,
     });
     let focus = root
         .toolbox
@@ -159,15 +174,83 @@ impl Root {
         cx.notify();
     }
 
-    pub(super) fn toolbox_run(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some(state) = self.toolbox.as_mut() else {
+    /// 直接设置两个输入框（自测 / 程序化调用）。
+    pub(super) fn toolbox_set_inputs(
+        &mut self,
+        main: &str,
+        second: &str,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(state) = self.toolbox.as_ref() else {
             return;
         };
+        let input = state.input.clone();
+        let input2 = state.input2.clone();
+        let main = main.to_string();
+        let second = second.to_string();
+        input.update(cx, move |input, cx| input.set_content(main, cx));
+        input2.update(cx, move |input, cx| input.set_content(second, cx));
+        if let Some(state) = self.toolbox.as_mut() {
+            state.output.clear();
+            state.is_error = false;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toolbox_run(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(state) = self.toolbox.as_ref() else {
+            return;
+        };
+        let kind = state.kind;
         let main = state.input.read(cx).content();
         let second = state.input2.read(cx).content();
-        let (output, is_error) = run_tool(state.kind, main, second);
-        state.output = output;
-        state.is_error = is_error;
+
+        // 文件哈希：后台线程流式计算，避免大文件卡住 UI
+        if kind == ToolKind::Hash && second.trim() == "file" {
+            let path = main.trim().to_string();
+            if let Some(state) = self.toolbox.as_mut() {
+                state.output = "计算中…".to_string();
+                state.is_error = false;
+            }
+            let task = cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { nn_tools::hash_file_all(std::path::Path::new(&path)) })
+                    .await;
+                this.update(cx, |root, cx| {
+                    if let Some(state) = root.toolbox.as_mut() {
+                        match result {
+                            Ok(hashes) => {
+                                state.output = hashes
+                                    .into_iter()
+                                    .map(|(kind, digest)| format!("{}\t{digest}", kind.id()))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                state.is_error = false;
+                            }
+                            Err(err) => {
+                                state.output = err;
+                                state.is_error = true;
+                            }
+                        }
+                        state._task = None;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+            if let Some(state) = self.toolbox.as_mut() {
+                state._task = Some(task);
+            }
+            cx.notify();
+            return;
+        }
+
+        let (output, is_error) = run_tool(kind, main, second);
+        if let Some(state) = self.toolbox.as_mut() {
+            state.output = output;
+            state.is_error = is_error;
+        }
         cx.notify();
     }
 }
@@ -300,6 +383,70 @@ fn run_tool(kind: ToolKind, main: String, second: String) -> (String, bool) {
             }
             (out, false)
         }
+        ToolKind::Color => match tools::convert_color(main) {
+            Ok(report) => (
+                format!(
+                    "HEX  {}\nRGB  {}\nHSL  {}\nRGBA ({}, {}, {}, {:.2})",
+                    report.hex,
+                    report.rgb,
+                    report.hsl,
+                    report.rgba.r,
+                    report.rgba.g,
+                    report.rgba.b,
+                    report.rgba.a
+                ),
+                false,
+            ),
+            Err(err) => (err, true),
+        },
+        ToolKind::Jwt => match tools::decode_jwt(main) {
+            Ok(info) => {
+                let mut out = String::new();
+                out.push_str("Header:\n");
+                out.push_str(&info.header_json);
+                out.push_str("\n\nPayload:\n");
+                out.push_str(&info.payload_json);
+                if !info.time_notes.is_empty() {
+                    out.push_str("\n\n时间声明:\n");
+                    out.push_str(&info.time_notes.join("\n"));
+                }
+                out.push_str(&format!("\n\n签名段 {} 字节（未验证）", info.signature_len));
+                (out, false)
+            }
+            Err(err) => (err, true),
+        },
+        ToolKind::Cron => {
+            if main.trim().is_empty() {
+                return ("请输入 cron 表达式".to_string(), true);
+            }
+            let count = second.trim().parse::<usize>().unwrap_or(5);
+            let result = tools::next_runs(main, count);
+            unwrap_result(result.map(|runs| {
+                let mut out = format!("接下来 {} 次运行（UTC）：\n", runs.len());
+                for run in runs {
+                    out.push_str(&format!("  {run}\n"));
+                }
+                out
+            }))
+        }
+        ToolKind::Yaml => {
+            let result = match second.trim() {
+                "validate" | "" => match tools::validate_yaml(main) {
+                    Ok(()) => Ok("✓ YAML 格式正确".to_string()),
+                    Err((msg, line, col)) => Err(match (line, col) {
+                        (Some(line), Some(col)) => format!("第 {line} 行第 {col} 列：{msg}"),
+                        _ => msg,
+                    }),
+                },
+                "format" => tools::format_yaml(main),
+                "json" => tools::yaml_to_json(main),
+                "fromjson" => tools::json_to_yaml(main),
+                other => Err(format!(
+                    "未知子命令 {other:?}（validate / format / json / fromjson）"
+                )),
+            };
+            unwrap_result(result)
+        }
     }
 }
 
@@ -380,9 +527,22 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         ToolKind::Regex => ("正则模式", "被测文本"),
         ToolKind::Timestamp => ("留空（自动判断方向）", "Unix 时间戳或 ISO8601"),
         ToolKind::Codec => ("子命令：b64e / b64d / urle / urld", "输入文本"),
-        ToolKind::Hash => ("算法：md5 / sha1 / sha256 / crc32 / all", "被哈希文本"),
+        ToolKind::Hash => (
+            "算法：md5 / sha1 / sha256 / crc32 / all；填 file 对 main 路径计算",
+            "被哈希文本或文件路径",
+        ),
         ToolKind::Uuid => ("数量（默认 1）", "版本：v4（默认）/ v7"),
         ToolKind::Diff => ("新文本", "旧文本"),
+        ToolKind::Color => (
+            "留空（输出 HEX / RGB / HSL）",
+            "颜色：#336699 / rgb(...) / hsl(...)",
+        ),
+        ToolKind::Jwt => ("留空（解码 header / payload）", "JWT 令牌"),
+        ToolKind::Cron => ("次数（默认 5）", "cron 表达式（5 或 6 段）"),
+        ToolKind::Yaml => (
+            "子命令：validate / format / json / fromjson",
+            "YAML 或 JSON 文本",
+        ),
     };
 
     let output_row = gpui::div()
