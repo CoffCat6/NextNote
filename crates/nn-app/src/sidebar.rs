@@ -9,7 +9,6 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use gpui::{
     ClipboardItem, CursorStyle, DragMoveEvent, Entity, Focusable, MouseButton, MouseDownEvent,
@@ -38,6 +37,13 @@ pub(super) struct SidebarState {
     selected: Option<PathBuf>,
     /// 下一次渲染把当前文件滚动到可见位置。
     scroll_to_active: bool,
+    /// 拖拽调宽的起点（窗口 x / 起始宽度）。
+    ///
+    /// 必须存在 SidebarState 而不是每帧新建的 Rc：鼠标按下后 hover 等
+    /// 会触发重绘，重绘会换掉拖拽值；用每帧 Rc 会丢掉起点（取到 0），
+    /// 宽度直接跳到上限。
+    drag_start_x: Cell<f32>,
+    drag_start_width: Cell<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,11 +63,8 @@ struct Row {
     hidden: bool,
 }
 
-/// 拖拽调宽时挂在 GPUI drag 上的值。
-struct SidebarDrag {
-    start_x: Rc<Cell<f32>>,
-    start_width: f32,
-}
+/// 拖拽调宽的 GPUI drag 标记（起止宽度存在 SidebarState，跨帧稳定）。
+struct SidebarDrag;
 
 /// 拖拽调宽时的空预览（尺寸为 0，不遮挡界面）。
 struct DragGhost;
@@ -123,6 +126,8 @@ impl SidebarState {
             width: sanitize_width(width),
             selected: None,
             scroll_to_active: false,
+            drag_start_x: Cell::new(0.0),
+            drag_start_width: Cell::new(DEFAULT_WIDTH),
         };
         state.expanded.insert(state.root.clone());
         state.load(&state.root.clone());
@@ -459,11 +464,6 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
     }
     list = list.children(row_elements);
 
-    let drag_start = Rc::new(Cell::new(0.0));
-    let drag = SidebarDrag {
-        start_x: drag_start.clone(),
-        start_width: width,
-    };
     let divider = gpui::div()
         .id("sidebar-resize")
         .w(px(5.))
@@ -473,15 +473,23 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .hover(|style| style.bg(rgb(theme.overlay)))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |_, event: &MouseDownEvent, _, _| {
-                drag_start.set(f32::from(event.position.x));
+            cx.listener(|root, event: &MouseDownEvent, _, _| {
+                root.sidebar.drag_start_x.set(f32::from(event.position.x));
+                root.sidebar.drag_start_width.set(root.sidebar.width());
             }),
         )
-        .on_drag(drag, |_, _, _, cx| cx.new(|_| DragGhost))
+        .on_drag(SidebarDrag, |_, _, _, cx| cx.new(|_| DragGhost))
         .on_drag_move(
             cx.listener(|root, event: &DragMoveEvent<SidebarDrag>, window, cx| {
-                let delta = f32::from(event.event.position.x) - event.drag(cx).start_x.get();
-                if root.sidebar.set_width(event.drag(cx).start_width + delta) {
+                let start_x = root.sidebar.drag_start_x.get();
+                if start_x <= 0.0 {
+                    return;
+                }
+                let delta = f32::from(event.event.position.x) - start_x;
+                if root
+                    .sidebar
+                    .set_width(root.sidebar.drag_start_width.get() + delta)
+                {
                     cx.notify();
                 }
                 cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
