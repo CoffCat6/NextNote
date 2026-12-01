@@ -35,6 +35,29 @@ pub fn json_to_yaml(text: &str) -> Result<String, String> {
     serde_yaml::to_string(&yaml).map_err(|err| err.to_string())
 }
 
+/// 错误位置附近的文本上下文（行内容 + 插入符），供面板显示更详细错误。
+///
+/// `line` / `column` 均为 1 起；列越界时插入符落到行尾。
+pub fn error_context(text: &str, line: usize, column: usize) -> String {
+    // split('\n') 保留末尾空行：错误指向 EOF 时仍能画插入符
+    let lines: Vec<&str> = text.split('\n').collect();
+    let Some(source) = lines.get(line.saturating_sub(1)) else {
+        return String::new();
+    };
+    let source = source.trim_end_matches('\r');
+    let chars = source.chars().count();
+    let caret_col = column.saturating_sub(1).min(chars);
+    let mut caret = String::new();
+    for (index, ch) in source.chars().enumerate() {
+        if index == caret_col {
+            break;
+        }
+        // 制表符保留宽度，其他字符按 1 列占位（中日韩字符显示宽但定位够用）
+        caret.push(if ch == '\t' { '\t' } else { ' ' });
+    }
+    format!("  {source}\n  {caret}^")
+}
+
 fn yaml_to_json_value(value: &serde_yaml::Value) -> Value {
     match value {
         serde_yaml::Value::Null => Value::Null,
@@ -142,6 +165,21 @@ mod tests {
         let back = json_to_yaml(&json).unwrap();
         assert!(back.contains("name: next"));
         assert!(back.contains("ok: true"));
+    }
+
+    #[test]
+    fn error_context_points_at_column() {
+        let text = "name: next\nversion: [1,\n";
+        let context = error_context(text, 2, 11);
+        assert!(context.contains("version: [1,"));
+        assert!(context.ends_with("^"));
+        assert!(error_context(text, 99, 1).is_empty());
+        // 列越界钳到行尾
+        let context = error_context("abc", 1, 99);
+        assert!(context.ends_with("   ^"));
+        // 错误指向文件末尾（trailing newline 后的空行）
+        let context = error_context("a: 1\n", 2, 1);
+        assert!(context.ends_with("^"), "EOF 也应显示插入符：{context:?}");
     }
 
     #[test]

@@ -781,6 +781,51 @@ fn run_probes(
         });
     }
 
+    // 17a2) 工具箱正则跳转 + YAML 错误定位
+    {
+        root.update(cx, |root, cx| crate::toolbox::open(root, window, cx));
+        let (first_match, second_match, regex_count) = root.update(cx, |root, cx| {
+            root.toolbox_select_kind(crate::toolbox::ToolKind::Regex, cx);
+            root.toolbox_set_inputs("foo bar foo baz foo", "foo", cx);
+            root.toolbox_run(cx);
+            let count = root
+                .toolbox
+                .as_ref()
+                .map(|state| state.regex_matches.len())
+                .unwrap_or(0);
+            root.toolbox_regex_first(window, cx);
+            let first = root
+                .toolbox
+                .as_ref()
+                .map(|state| state.input.read(cx).selection_text());
+            root.toolbox_regex_next(window, cx);
+            let second = root
+                .toolbox
+                .as_ref()
+                .map(|state| state.input.read(cx).selection_text());
+            (first, second, count)
+        });
+
+        root.update(cx, |root, cx| {
+            root.toolbox_select_kind(crate::toolbox::ToolKind::Yaml, cx);
+            root.toolbox_set_inputs("name: [unclosed\n", "validate", cx);
+            root.toolbox_run(cx);
+        });
+        let yaml_detail = root.read(cx).toolbox_output();
+        root.update(cx, |root, cx| crate::toolbox::close(root, window, cx));
+        probe(
+            "工具箱正则跳转 / YAML 错误定位",
+            first_match.as_deref() == Some("foo")
+                && second_match.as_deref() == Some("foo")
+                && yaml_detail
+                    .as_deref()
+                    .is_some_and(|text| text.contains("第") && text.contains('^')),
+            format!(
+                "first={first_match:?} second={second_match:?} count={regex_count} yaml={yaml_detail:?}"
+            ),
+        );
+    }
+
     // 17b) 多光标：Ctrl+Alt+↓ 加光标后输入落到所有行
     {
         editor.update(cx, |editor, cx| {

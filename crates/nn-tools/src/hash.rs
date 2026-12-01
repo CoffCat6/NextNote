@@ -85,8 +85,20 @@ pub fn hash_file(kind: HashKind, path: &std::path::Path) -> Result<String, Strin
 
 /// 一次遍历同时计算四种哈希（大文件只读一遍）。
 pub fn hash_file_all(path: &std::path::Path) -> Result<Vec<(HashKind, String)>, String> {
+    hash_file_all_with_progress(path, |_, _| true)
+}
+
+/// 带进度的四哈希：`progress(done, total)` 返回 false 表示取消。
+///
+/// `total` 取文件元数据长度；读取过程中不会超过它。
+pub fn hash_file_all_with_progress(
+    path: &std::path::Path,
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> Result<Vec<(HashKind, String)>, String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(|err| format!("打开文件失败：{err}"))?;
+    let total = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let mut done = 0u64;
     let mut buffer = [0u8; 64 * 1024];
     let (mut md5, mut sha1, mut sha256, mut crc) =
         (Md5::new(), Sha1::new(), Sha256::new(), Crc32::new());
@@ -100,7 +112,12 @@ pub fn hash_file_all(path: &std::path::Path) -> Result<Vec<(HashKind, String)>, 
         sha1.update(chunk);
         sha256.update(chunk);
         crc.update(chunk);
+        done += read as u64;
+        if !progress(done, total) {
+            return Err("已取消".to_string());
+        }
     }
+    let _ = progress(done, total);
     Ok(vec![
         (HashKind::Md5, hex(&md5.finalize())),
         (HashKind::Sha1, hex(&sha1.finalize())),
@@ -212,5 +229,25 @@ mod file_tests {
     #[test]
     fn hash_missing_file_is_error() {
         assert!(hash_file(HashKind::Md5, std::path::Path::new("/nonexistent/x")).is_err());
+    }
+
+    #[test]
+    fn hash_progress_reports_total_and_can_cancel() {
+        let path = temp_file("progress", &[0u8; 300 * 1024]);
+        let mut seen = Vec::new();
+        let all = hash_file_all_with_progress(&path, |done, total| {
+            seen.push((done, total));
+            true
+        })
+        .unwrap();
+        assert_eq!(all.len(), 4);
+        let (last_done, total) = *seen.last().unwrap();
+        assert_eq!(last_done, 300 * 1024);
+        assert_eq!(total, 300 * 1024);
+        assert!(seen.len() >= 4, "300KB 至少分 4 块上报");
+
+        let cancelled = hash_file_all_with_progress(&path, |_, _| false);
+        assert!(cancelled.is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }

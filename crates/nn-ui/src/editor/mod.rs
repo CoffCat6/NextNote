@@ -673,6 +673,19 @@ impl CodeEditor {
         cx.notify();
     }
 
+    /// 选中指定字节范围并滚动到可见（工具面板 / 搜索结果跳转用）。
+    pub fn set_selection_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let start = range.start.min(self.doc.len_bytes());
+        let end = range.end.min(self.doc.len_bytes()).max(start);
+        self.sel = Selection {
+            anchor: start,
+            head: end,
+        };
+        self.sync_desired_col();
+        self.ensure_cursor_visible();
+        cx.notify();
+    }
+
     /// 跳转到行 / 自测用：1 起行号的当前光标位置。
     pub fn line_col(&self) -> (usize, usize) {
         let head = self.sel.head.min(self.doc.len_bytes());

@@ -27,7 +27,7 @@ pub use codec::{base64_decode, base64_encode, url_decode, url_encode};
 pub use color::{ColorReport, Rgba, convert as convert_color};
 pub use cron_tools::{next_runs, next_runs_from, validate as validate_cron};
 pub use diff_tools::{DiffLine, DiffSummary, DiffTag, diff_lines, summarize, unified_diff};
-pub use hash::{HashKind, hash_file, hash_file_all, hash_text};
+pub use hash::{HashKind, hash_file, hash_file_all, hash_file_all_with_progress, hash_text};
 pub use json_tools::{compact, format_pretty, json_to_toml, toml_to_json, validate};
 pub use jwt::{JwtInfo, decode as decode_jwt};
 pub use regex_tester::{MatchInfo, RegexReport, match_ranges, test_regex};
@@ -36,5 +36,6 @@ pub use timestamp::{
 };
 pub use uuid_tools::{UuidVersion, generate, generate_batch};
 pub use yaml_tools::{
-    format as format_yaml, json_to_yaml, validate as validate_yaml, yaml_to_json,
+    error_context as yaml_error_context, format as format_yaml, json_to_yaml,
+    validate as validate_yaml, yaml_to_json,
 };

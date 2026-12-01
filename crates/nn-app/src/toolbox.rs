@@ -4,9 +4,14 @@
 //! 结果展示在输出区，一键复制或替换编辑器选区。
 //! 键位 `Ctrl+Shift+T` 打开 / 关闭。
 
+use std::ops::Range;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use gpui::{
     ClipboardItem, CursorStyle, Entity, Focusable, MouseButton, MouseDownEvent, ScrollHandle,
-    Subscription, Task, prelude::*, px, rgb, rgba,
+    Subscription, Task, prelude::*, px, relative, rgb, rgba,
 };
 use nn_core::{EncodingId, LineEnding, TextDocument, detect_language};
 use nn_tools as tools;
@@ -75,9 +80,28 @@ pub(super) struct ToolboxState {
     pub(super) output: String,
     is_error: bool,
     output_scroll: ScrollHandle,
+    /// 正则工具最近一次匹配（字节范围）与导航位置。
+    pub(super) regex_matches: Vec<Range<usize>>,
+    regex_cursor: usize,
+    /// 文件哈希进度 (已处理, 总大小)。
+    pub(super) progress: Option<(u64, u64)>,
+    /// 关闭面板时置位，通知后台哈希线程尽快退出。
+    cancel: Arc<AtomicBool>,
     _subscriptions: Vec<Subscription>,
     /// 后台任务（大文件哈希等），Drop 即取消。
     _task: Option<Task<()>>,
+}
+
+impl Drop for ToolboxState {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 后台哈希线程 → UI 的消息。
+enum HashMsg {
+    Progress(u64, u64),
+    Done(Result<Vec<(nn_tools::HashKind, String)>, String>),
 }
 
 pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
@@ -137,6 +161,10 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
         output: String::new(),
         is_error: false,
         output_scroll: ScrollHandle::new(),
+        regex_matches: Vec::new(),
+        regex_cursor: 0,
+        progress: None,
+        cancel: Arc::new(AtomicBool::new(false)),
         _subscriptions: subscriptions,
         _task: None,
     });
@@ -174,6 +202,8 @@ fn clear_output(root: &mut Root, cx: &mut gpui::Context<Root>) {
     if let Some(state) = root.toolbox.as_mut() {
         state.output.clear();
         state.is_error = false;
+        state.regex_matches.clear();
+        state.regex_cursor = 0;
         cx.notify();
     }
 }
@@ -290,39 +320,88 @@ impl Root {
             state.param.read(cx).content()
         };
 
-        // 文件哈希：后台线程流式计算，避免大文件卡住 UI
+        // 文件哈希：后台线程流式计算 + 进度上报，避免大文件卡住 UI
         if kind == ToolKind::Hash && second.trim() == "file" {
             let path = main.trim().to_string();
+            let cancel = state.cancel.clone();
+            let (tx, rx) = std::sync::mpsc::channel::<HashMsg>();
+            std::thread::spawn(move || {
+                let mut last_sent = 0u64;
+                let result = nn_tools::hash_file_all_with_progress(
+                    std::path::Path::new(&path),
+                    |done, total| {
+                        if cancel.load(Ordering::Relaxed) {
+                            return false;
+                        }
+                        // 每 512KB 或完成时上报一次，避免消息过多
+                        if done == total || done.saturating_sub(last_sent) >= 512 * 1024 {
+                            last_sent = done;
+                            let _ = tx.send(HashMsg::Progress(done, total));
+                        }
+                        true
+                    },
+                );
+                let _ = tx.send(HashMsg::Done(result));
+            });
             if let Some(state) = self.toolbox.as_mut() {
                 state.output = "计算中…".to_string();
                 state.is_error = false;
+                state.progress = Some((0, 0));
+                state.regex_matches.clear();
+                state.regex_cursor = 0;
             }
             let task = cx.spawn(async move |this, cx| {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move { nn_tools::hash_file_all(std::path::Path::new(&path)) })
-                    .await;
-                this.update(cx, |root, cx| {
-                    if let Some(state) = root.toolbox.as_mut() {
-                        match result {
-                            Ok(hashes) => {
-                                state.output = hashes
-                                    .into_iter()
-                                    .map(|(kind, digest)| format!("{}\t{digest}", kind.id()))
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                state.is_error = false;
-                            }
-                            Err(err) => {
-                                state.output = err;
-                                state.is_error = true;
-                            }
+                loop {
+                    let mut finished = false;
+                    while let Ok(message) = rx.try_recv() {
+                        let alive = this
+                            .update(cx, |root, cx| {
+                                let Some(state) = root.toolbox.as_mut() else {
+                                    return false;
+                                };
+                                match message {
+                                    HashMsg::Progress(done, total) => {
+                                        state.progress = Some((done, total));
+                                    }
+                                    HashMsg::Done(result) => {
+                                        state.progress = None;
+                                        match result {
+                                            Ok(hashes) => {
+                                                state.output = hashes
+                                                    .into_iter()
+                                                    .map(|(kind, digest)| {
+                                                        format!("{}\t{digest}", kind.id())
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n");
+                                                state.is_error = false;
+                                            }
+                                            Err(err) => {
+                                                state.output = err;
+                                                state.is_error = true;
+                                            }
+                                        }
+                                        finished = true;
+                                    }
+                                }
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false);
+                        if !alive {
+                            return;
                         }
-                        state._task = None;
+                        if finished {
+                            break;
+                        }
                     }
-                    cx.notify();
-                })
-                .ok();
+                    if finished {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                }
             });
             if let Some(state) = self.toolbox.as_mut() {
                 state._task = Some(task);
@@ -331,12 +410,89 @@ impl Root {
             return;
         }
 
+        let regex_matches: Vec<Range<usize>> = if kind == ToolKind::Regex {
+            tools::test_regex(&second, &main)
+                .matches
+                .into_iter()
+                .map(|m| m.range)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let (output, is_error) = run_tool(kind, main, second);
         if let Some(state) = self.toolbox.as_mut() {
             state.output = output;
             state.is_error = is_error;
+            state.progress = None;
+            state.regex_matches = regex_matches;
+            state.regex_cursor = 0;
         }
         cx.notify();
+    }
+
+    /// 正则匹配跳转：0=首个，其它为相对移动。
+    fn regex_goto(
+        &mut self,
+        index: Option<usize>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(state) = self.toolbox.as_ref() else {
+            return;
+        };
+        let len = state.regex_matches.len();
+        if len == 0 {
+            return;
+        }
+        let current = state.regex_cursor.min(len - 1);
+        let next = match index {
+            Some(index) => index % len,
+            None => (current + len - 1) % len,
+        };
+        let range = state.regex_matches[next].clone();
+        let input = state.input.clone();
+        input.update(cx, |editor, cx| editor.set_selection_range(range, cx));
+        input.read(cx).focus(window);
+        if let Some(state) = self.toolbox.as_mut() {
+            state.regex_cursor = next;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn toolbox_regex_prev(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(state) = self.toolbox.as_ref() else {
+            return;
+        };
+        let len = state.regex_matches.len();
+        if len == 0 {
+            return;
+        }
+        let prev = (state.regex_cursor + len - 1) % len;
+        self.regex_goto(Some(prev), window, cx);
+    }
+
+    pub(super) fn toolbox_regex_first(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.regex_goto(Some(0), window, cx);
+    }
+
+    pub(super) fn toolbox_regex_next(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let next = self
+            .toolbox
+            .as_ref()
+            .map(|state| (state.regex_cursor + 1) % state.regex_matches.len().max(1));
+        self.regex_goto(next, window, cx);
     }
 }
 
@@ -359,7 +515,7 @@ fn run_tool(kind: ToolKind, main: String, second: String) -> (String, bool) {
             unwrap_result(result)
         }
         ToolKind::Regex => {
-            let report = tools::test_regex(main, second);
+            let report = tools::test_regex(second, main);
             match report.error {
                 Some(err) => (err, true),
                 None if report.matches.is_empty() => ("没有匹配".to_string(), false),
@@ -515,16 +671,20 @@ fn run_tool(kind: ToolKind, main: String, second: String) -> (String, bool) {
             }))
         }
         ToolKind::Yaml => {
+            let validated = tools::validate_yaml(main);
             let result = match second.trim() {
-                "validate" | "" => match tools::validate_yaml(main) {
+                "validate" | "" => match validated {
                     Ok(()) => Ok("✓ YAML 格式正确".to_string()),
-                    Err((msg, line, col)) => Err(match (line, col) {
-                        (Some(line), Some(col)) => format!("第 {line} 行第 {col} 列：{msg}"),
-                        _ => msg,
-                    }),
+                    Err((msg, line, col)) => Err(yaml_error(main, &msg, line, col)),
                 },
-                "format" => tools::format_yaml(main),
-                "json" => tools::yaml_to_json(main),
+                "format" => match validated {
+                    Ok(()) => tools::format_yaml(main),
+                    Err((msg, line, col)) => Err(yaml_error(main, &msg, line, col)),
+                },
+                "json" => match validated {
+                    Ok(()) => tools::yaml_to_json(main),
+                    Err((msg, line, col)) => Err(yaml_error(main, &msg, line, col)),
+                },
                 "fromjson" => tools::json_to_yaml(main),
                 other => Err(format!(
                     "未知子命令 {other:?}（validate / format / json / fromjson）"
@@ -532,6 +692,61 @@ fn run_tool(kind: ToolKind, main: String, second: String) -> (String, bool) {
             };
             unwrap_result(result)
         }
+    }
+}
+
+fn yaml_error(text: &str, message: &str, line: Option<usize>, column: Option<usize>) -> String {
+    match (line, column) {
+        (Some(line), Some(column)) => {
+            let context = tools::yaml_error_context(text, line, column);
+            if context.is_empty() {
+                format!("第 {line} 行第 {column} 列：{message}")
+            } else {
+                format!("第 {line} 行第 {column} 列：{message}\n{context}")
+            }
+        }
+        _ => message.to_string(),
+    }
+}
+
+fn regex_button(
+    theme: nn_ui::Theme,
+    id: &'static str,
+    label: &'static str,
+    cx: &mut gpui::Context<Root>,
+    handler: impl Fn(&mut Root, &mut gpui::Window, &mut gpui::Context<Root>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    gpui::div()
+        .id(id)
+        .px_2()
+        .py(px(2.))
+        .rounded(px(3.))
+        .border_1()
+        .border_color(rgb(theme.overlay))
+        .text_size(px(11.))
+        .text_color(rgb(theme.fg))
+        .cursor(CursorStyle::PointingHand)
+        .hover(|style| style.bg(rgb(theme.body_bg)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                handler(root, window, cx);
+            }),
+        )
+        .child(label)
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let value = bytes as f64;
+    if value >= KB * KB * KB {
+        format!("{:.1} GB", value / (KB * KB * KB))
+    } else if value >= KB * KB {
+        format!("{:.1} MB", value / (KB * KB))
+    } else if value >= KB {
+        format!("{:.1} KB", value / KB)
+    } else {
+        format!("{bytes} B")
     }
 }
 
@@ -572,6 +787,9 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
     let output = state.output.clone();
     let is_error = state.is_error;
     let output_scroll = state.output_scroll.clone();
+    let progress = state.progress;
+    let regex_count = state.regex_matches.len();
+    let regex_cursor = state.regex_cursor;
     let mono = root.prefs.font_family.clone();
     let input = state.input.clone();
     let input2 = state.input2.clone();
@@ -822,6 +1040,83 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
                 .child("Ctrl+Enter 运行 · Ctrl+Shift+T 关闭"),
         );
 
+    let progress_view = progress.map(|(done, total)| {
+        let ratio = if total > 0 {
+            (done as f32 / total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        gpui::div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_shrink_0()
+            .child(
+                gpui::div()
+                    .flex()
+                    .items_center()
+                    .text_size(px(10.))
+                    .text_color(rgb(theme.muted))
+                    .child("计算中")
+                    .child(gpui::div().flex_1())
+                    .child(format!(
+                        "{:.0}% · {} / {}",
+                        ratio * 100.0,
+                        format_bytes(done),
+                        format_bytes(total)
+                    )),
+            )
+            .child(
+                gpui::div()
+                    .h(px(5.))
+                    .w_full()
+                    .rounded(px(2.5))
+                    .bg(rgb(theme.overlay))
+                    .child(
+                        gpui::div()
+                            .h_full()
+                            .w(relative(ratio))
+                            .rounded(px(2.5))
+                            .bg(rgb(theme.blue)),
+                    ),
+            )
+    });
+
+    let regex_nav = (kind == ToolKind::Regex && regex_count > 0).then(|| {
+        gpui::div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(
+                gpui::div()
+                    .text_size(px(10.))
+                    .text_color(rgb(theme.muted))
+                    .child(format!("匹配 {}/{}", regex_cursor + 1, regex_count)),
+            )
+            .child(regex_button(
+                theme,
+                "toolbox-regex-first",
+                "首个",
+                cx,
+                |root, window, cx| root.toolbox_regex_first(window, cx),
+            ))
+            .child(regex_button(
+                theme,
+                "toolbox-regex-prev",
+                "上一个",
+                cx,
+                |root, window, cx| root.toolbox_regex_prev(window, cx),
+            ))
+            .child(regex_button(
+                theme,
+                "toolbox-regex-next",
+                "下一个",
+                cx,
+                |root, window, cx| root.toolbox_regex_next(window, cx),
+            ))
+    });
+
     let output_lines = output.lines().count();
     let output_header = gpui::div()
         .flex()
@@ -841,6 +1136,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
                 .text_color(rgb(theme.muted))
                 .child(match kind {
                     ToolKind::Diff => "行级差异",
+                    ToolKind::Regex if regex_count > 0 => "点击导航按钮在输入中选中匹配",
                     _ => "纯文本结果",
                 }),
         );
@@ -921,6 +1217,8 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         .child(editor_area)
         .children(param_area)
         .child(buttons)
+        .children(regex_nav)
+        .children(progress_view)
         .child(output_header)
         .child(output_body);
 
