@@ -1260,5 +1260,58 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // 10) 跨文件搜索替换：未打开文件 → 原子写盘（命中 2 处 foo → X）
+    {
+        let dir = std::env::temp_dir().join(format!("nn-gsreplace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "foo bar\nfoo\n").unwrap();
+        let original_root = root.read(cx).sidebar.root().to_path_buf();
+        root.update(cx, |root, cx| root.set_workspace_root(dir.clone(), cx));
+        root.update(cx, |root, cx| crate::global_search::open(root, window, cx));
+        root.update(cx, |root, cx| {
+            crate::global_search::presearch(root, window, cx, "foo", "X")
+        });
+        let hits_before = root.read(cx).global_search_hit_count();
+        root.update(cx, |root, cx| {
+            crate::global_search::replace_all_now(root, window, cx)
+        });
+        let disk = std::fs::read_to_string(&file).ok();
+        let replaced_ok = disk.as_deref() == Some("X bar\nX\n");
+        root.update(cx, |root, cx| crate::global_search::close(root, window, cx));
+        root.update(cx, |root, cx| root.set_workspace_root(original_root, cx));
+        probe(
+            "跨文件搜索替换（未打开文件写盘）",
+            hits_before >= 1 && replaced_ok,
+            format!("hits={hits_before} disk={disk:?}"),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 11) 打开图片 / 二进制文件应被拒绝（不建标签，避免当成巨行整形卡死）
+    {
+        let dir = std::env::temp_dir().join(format!("nn-binary-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let img = dir.join("photo.jpg");
+        std::fs::write(
+            &img,
+            [
+                0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00,
+            ],
+        )
+        .unwrap();
+        let before = root.read(cx).tab_state().0;
+        let opened = root.update(cx, |root, cx| root.open_path(img.clone(), cx));
+        let after = root.read(cx).tab_state().0;
+        probe(
+            "打开图片 / 二进制文件应被拒绝",
+            !opened && after == before,
+            format!("opened={opened} tabs {before}->{after}"),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     probes
 }

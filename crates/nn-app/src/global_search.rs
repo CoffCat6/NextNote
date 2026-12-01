@@ -13,7 +13,7 @@ use gpui::{
     rgba,
 };
 use nn_core::TextDocument;
-use nn_engine::SearchOptions;
+use nn_engine::{History, SearchOptions, Selection};
 use nn_ui::text_input::{TextInput, TextInputChanged, TextInputMoved};
 
 use crate::Root;
@@ -27,7 +27,9 @@ const SNIPPET_CONTEXT: usize = 48;
 
 pub(super) struct GlobalSearchState {
     input: Entity<TextInput>,
+    replace_input: Entity<TextInput>,
     query: String,
+    replacement: String,
     case_sensitive: bool,
     whole_word: bool,
     use_regex: bool,
@@ -35,6 +37,10 @@ pub(super) struct GlobalSearchState {
     /// 展开前的扁平 (结果索引, 该行第几个匹配)。
     pub(super) filtered: Vec<usize>,
     selected: usize,
+    /// 「全部替换」是否已进入二次确认（防误触逐文件写盘）。
+    confirm_replace: bool,
+    /// 上一次替换的结果提示。
+    message: Option<String>,
     _subscription: Vec<Subscription>,
 }
 
@@ -62,6 +68,11 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
         input.set_theme(theme, cx);
         input
     });
+    let replace_input = cx.new(|cx| {
+        let mut input = TextInput::new("替换为…", cx);
+        input.set_theme(theme, cx);
+        input
+    });
     let subscriptions = vec![
         cx.subscribe(
             &input,
@@ -70,6 +81,7 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
                 if let Some(state) = root.global_search.as_mut() {
                     state.query = query;
                     state.selected = 0;
+                    state.confirm_replace = false;
                 }
                 cx.notify();
             },
@@ -80,19 +92,33 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
                 cx.notify();
             }
         }),
+        cx.subscribe(
+            &replace_input,
+            |root: &mut Root, _, event: &TextInputChanged, cx| {
+                if let Some(state) = root.global_search.as_mut() {
+                    state.replacement = event.0.clone();
+                    state.confirm_replace = false;
+                }
+                cx.notify();
+            },
+        ),
     ];
     let focus = input.read(cx).focus_handle(cx);
     window.focus(&focus);
     root.open_menu = None;
     root.global_search = Some(GlobalSearchState {
         input,
+        replace_input,
         query: String::new(),
+        replacement: String::new(),
         case_sensitive: true,
         whole_word: false,
         use_regex: false,
         results: Vec::new(),
         filtered: Vec::new(),
         selected: 0,
+        confirm_replace: false,
+        message: None,
         _subscription: subscriptions,
     });
     cx.notify();
@@ -183,6 +209,7 @@ impl Root {
             GlobalSearchOption::Word => state.whole_word = !state.whole_word,
             GlobalSearchOption::Regex => state.use_regex = !state.use_regex,
         }
+        state.confirm_replace = false;
         cx.notify();
     }
 }
@@ -219,7 +246,173 @@ fn run_search(root: &mut Root, _window: &mut gpui::Window, cx: &mut gpui::Contex
     state.results = results;
     state.filtered = filtered;
     state.selected = 0;
+    state.confirm_replace = false;
     cx.notify();
+}
+
+/// 程序化设置查询 / 替换并立即搜索（自测 / 脚本入口用）。
+pub(super) fn presearch(
+    root: &mut Root,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Root>,
+    query: &str,
+    replacement: &str,
+) {
+    if let Some(state) = root.global_search.as_mut() {
+        state.query = query.to_string();
+        state.replacement = replacement.to_string();
+        state.confirm_replace = false;
+    }
+    run_search(root, window, cx);
+}
+
+/// 跳过二次确认直接执行跨文件替换（自测入口用）。
+pub(super) fn replace_all_now(
+    root: &mut Root,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Root>,
+) {
+    replace_all(root, window, cx);
+}
+
+/// 「全部替换」按钮：首次点击进入确认态，再次点击执行。
+pub(super) fn request_replace(
+    root: &mut Root,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Root>,
+) {
+    let (empty, has_results) = match root.global_search.as_ref() {
+        Some(state) => (state.query.is_empty(), !state.results.is_empty()),
+        None => return,
+    };
+    if empty {
+        return;
+    }
+    if !has_results {
+        run_search(root, window, cx);
+    }
+    let confirm = root
+        .global_search
+        .as_ref()
+        .map(|state| state.confirm_replace)
+        .unwrap_or(false);
+    if !confirm {
+        if let Some(state) = root.global_search.as_mut() {
+            state.confirm_replace = true;
+        }
+        cx.notify();
+        return;
+    }
+    replace_all(root, window, cx);
+}
+
+/// 执行跨文件替换。
+///
+/// 安全策略：**已打开的文件**改内存缓冲（可撤销、不直接写盘），**未打开的文件**
+/// 仅在严格 UTF-8 时原子写盘，非 UTF-8 / 写入失败则跳过并计数。
+fn replace_all(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
+    let Some((query, replacement, opts)) = root.global_search.as_ref().map(|state| {
+        (
+            state.query.clone(),
+            state.replacement.clone(),
+            SearchOptions {
+                case_sensitive: state.case_sensitive,
+                whole_word: state.whole_word,
+                use_regex: state.use_regex,
+                preserve_case: false,
+                scope: None,
+            },
+        )
+    }) else {
+        return;
+    };
+    if query.is_empty() {
+        return;
+    }
+    let paths = collect_targets(&root.global_search.as_ref().unwrap().results);
+    let mut replaced = 0usize;
+    let mut changed_files = 0usize;
+    let mut skipped = 0usize;
+    for path in paths {
+        if let Some(index) = root.tabs.find_path(&path) {
+            let Some(editor) = root.tabs.get(index).map(|tab| tab.item.editor.clone()) else {
+                continue;
+            };
+            let count = editor.update(cx, |editor, cx| {
+                editor.replace_all_search(&query, &replacement, opts.clone(), cx)
+            });
+            if count > 0 {
+                replaced += count;
+                changed_files += 1;
+            }
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            skipped += 1;
+            continue;
+        };
+        let (new_text, count) = replace_in_text(text, &query, &replacement, &opts);
+        if count == 0 {
+            continue;
+        }
+        if crate::storage::save_atomic_bytes(&path, new_text.as_bytes()).is_ok() {
+            replaced += count;
+            changed_files += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    if let Some(state) = root.global_search.as_mut() {
+        state.confirm_replace = false;
+        let skipped_note = if skipped > 0 {
+            format!("；跳过 {skipped} 个（非 UTF-8 或写入失败）")
+        } else {
+            String::new()
+        };
+        state.message = Some(format!(
+            "已替换 {replaced} 处 / {changed_files} 个文件{skipped_note}（已打开文件的改动在缓冲区，保存后生效）"
+        ));
+    }
+    run_search(root, window, cx);
+    cx.notify();
+}
+
+/// 去重收集结果涉及的文件的路径（保持首次出现顺序）。
+fn collect_targets(results: &[SearchHit]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for hit in results {
+        if seen.insert(hit.path.clone()) {
+            out.push(hit.path.clone());
+        }
+    }
+    out
+}
+
+/// 对一段文本按查询整体替换（供未打开文件使用，保留原换行 / BOM）。
+fn replace_in_text(
+    text: &str,
+    query: &str,
+    replacement: &str,
+    opts: &SearchOptions,
+) -> (String, usize) {
+    let mut doc = TextDocument::new(text);
+    let mut sel = Selection::collapsed(0);
+    let mut hist = History::new();
+    let count = nn_engine::replace_all_with_search(
+        &mut doc,
+        &mut sel,
+        &mut hist,
+        query,
+        replacement,
+        opts.clone(),
+        std::time::Instant::now(),
+    );
+    (doc.text(), count)
 }
 
 /// 递归扫描工作区并收集每文件命中（同步、限量）。
@@ -547,6 +740,45 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                         .flex()
                         .items_center()
                         .gap_1()
+                        .child(gpui::div().flex_1().child(state.replace_input.clone()))
+                        .child(
+                            gpui::div()
+                                .id("gs-replace-all")
+                                .px_2()
+                                .py(px(2.))
+                                .rounded(px(3.))
+                                .border_1()
+                                .border_color(rgb(theme.overlay))
+                                .bg(rgb(if state.confirm_replace {
+                                    theme.red
+                                } else {
+                                    theme.body_bg
+                                }))
+                                .text_size(px(11.))
+                                .text_color(rgb(if state.confirm_replace {
+                                    theme.bg
+                                } else {
+                                    theme.fg
+                                }))
+                                .cursor(CursorStyle::PointingHand)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                                        request_replace(root, window, cx)
+                                    }),
+                                )
+                                .child(if state.confirm_replace {
+                                    "确认替换"
+                                } else {
+                                    "全部替换"
+                                }),
+                        ),
+                )
+                .child(
+                    gpui::div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .child(option_row(
                             "Aa",
                             state.case_sensitive,
@@ -567,7 +799,15 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                                     "{total} 个文件命中 · Enter 搜索 / 打开 · Esc 关闭"
                                 )),
                         ),
-                ),
+                )
+                .when(state.message.is_some(), |panel| {
+                    panel.child(
+                        gpui::div()
+                            .text_size(px(10.))
+                            .text_color(rgb(theme.blue))
+                            .child(state.message.clone().unwrap_or_default()),
+                    )
+                }),
         )
         .child(gpui::div().h(px(1.)).bg(rgb(theme.overlay)))
         .child(gpui::div().max_h(px(320.)).overflow_hidden().child(rows));
@@ -661,5 +901,31 @@ mod tests {
         let hits = search_workspace(&dir, "foo", &opts);
         assert!(hits.iter().any(|hit| hit.path.ends_with("c.txt")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_in_text_preserves_crlf_and_counts() {
+        let opts = SearchOptions::default();
+        let (out, n) = replace_in_text("foo\r\nbar foo\r\n", "foo", "X", &opts);
+        assert_eq!(n, 2);
+        assert_eq!(out, "X\r\nbar X\r\n", "CRLF 原样保留");
+        // 无匹配：原样返回、计数 0
+        let (same, n) = replace_in_text("abc", "zzz", "X", &opts);
+        assert_eq!((same.as_str(), n), ("abc", 0));
+    }
+
+    #[test]
+    fn collect_targets_dedupes_preserving_order() {
+        let hit = |path: &str, line: usize| SearchHit {
+            path: PathBuf::from(path),
+            line,
+            line_text: String::new(),
+            matches: Vec::new(),
+        };
+        let hits = vec![hit("/a", 0), hit("/b", 3), hit("/a", 7)];
+        assert_eq!(
+            collect_targets(&hits),
+            vec![PathBuf::from("/a"), PathBuf::from("/b")]
+        );
     }
 }

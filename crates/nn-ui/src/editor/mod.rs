@@ -549,6 +549,34 @@ impl CodeEditor {
         changed
     }
 
+    /// 全文按查询替换（跨文件替换作用于已打开文件时走内存缓冲，可撤销）。
+    /// 返回替换处数。
+    pub fn replace_all_search(
+        &mut self,
+        query: &str,
+        replacement: &str,
+        opts: SearchOptions,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let now = self.now();
+        let count = nn_engine::replace_all_with_search(
+            &mut self.doc,
+            &mut self.sel,
+            &mut self.history,
+            query,
+            replacement,
+            opts,
+            now,
+        );
+        if count > 0 {
+            self.dirty = true;
+            self.invalidate_from_edit_log();
+            cx.emit(EditorEvent::Changed);
+            self.after_move(cx);
+        }
+        count
+    }
+
     /// 紧凑模式：隐藏行号槽与状态栏（工具箱等内嵌编辑器用）。
     pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
         if self.compact != compact {

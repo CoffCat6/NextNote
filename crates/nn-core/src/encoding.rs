@@ -251,6 +251,31 @@ pub fn is_binary(bytes: &[u8]) -> bool {
     head.contains(&0)
 }
 
+/// 常见图片 / 二进制扩展名：直接拒绝以文本打开，避免把巨量不可读字节
+/// 当成超长行送进整形与高亮（会导致界面卡死）。
+///
+/// 只按扩展名判定（大小写不敏感）；`.svg` 是文本，**不**在此列。
+pub fn is_binary_extension(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        // 图片
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "ico" | "tif" | "tiff" | "heic"
+            | "heif" | "avif" | "psd" | "raw"
+            // 音视频
+            | "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac"
+            | "mp4" | "m4v" | "mov" | "avi" | "mkv" | "webm" | "wmv" | "flv"
+            // 压缩 / 归档 / 可执行 / 库
+            | "zip" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "tar"
+            | "exe" | "dll" | "so" | "dylib" | "a" | "o" | "obj" | "bin" | "class"
+            | "jar" | "wasm" | "pyc" | "pyd" | "deb" | "rpm" | "appimage" | "dmg"
+            | "iso" | "apk" | "msi"
+            // 字体 / 文档
+            | "ttf" | "otf" | "woff" | "woff2" | "eot"
+            | "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx"
+            | "sqlite" | "db"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +378,18 @@ mod tests {
         assert!(!is_binary(b"plain text file\n"));
         assert!(is_binary(&[b'a', 0, b'b']));
         assert!(!is_binary(&[]));
+    }
+
+    #[test]
+    fn binary_extension_guard() {
+        for ext in [
+            "jpg", "JPG", "jpeg", "png", "gif", "pdf", "zip", "ttf", "mp4", "exe",
+        ] {
+            assert!(is_binary_extension(ext), "{ext} 应识别为二进制扩展名");
+        }
+        for ext in ["rs", "txt", "md", "svg", "json", "toml", "html", "yml"] {
+            assert!(!is_binary_extension(ext), "{ext} 是文本扩展名，不应拒绝");
+        }
     }
 }
 

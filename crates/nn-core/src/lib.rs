@@ -11,7 +11,9 @@ pub mod language;
 pub mod line_ending;
 pub mod text_document;
 
-pub use encoding::{DecodedText, EncodingId, decode, decode_with, encode, is_binary};
+pub use encoding::{
+    DecodedText, EncodingId, decode, decode_with, encode, is_binary, is_binary_extension,
+};
 pub use indent::detect_indentation;
 pub use language::{LANGUAGES, Language, PLAIN, detect_language};
 pub use line_ending::{LineEnding, apply_line_ending, detect_line_ending, normalize_to_lf};

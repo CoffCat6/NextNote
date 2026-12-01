@@ -41,7 +41,7 @@ use nextnote::storage::{self, FileStamp, RecoveryDoc, SessionState};
 use nextnote::tabs::TabSet;
 use nn_core::{
     EncodingId, LineEnding, TextDocument, decode, detect_indentation, detect_language,
-    detect_line_ending, is_binary, normalize_to_lf,
+    detect_line_ending, is_binary, is_binary_extension, normalize_to_lf,
 };
 use nn_ui::{CodeEditor, DocumentMeta, EditorEvent, EditorPrefs, Theme};
 
@@ -2640,11 +2640,19 @@ impl Root {
 /// 读取源文件，产出内存文档与元信息。
 /// 编码链路：BOM → UTF-8 严格校验 → chardetng 嗅探（nn-core::decode）。
 fn load_path(path: &Path) -> Result<LoadedFile, String> {
-    let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
-    let mut warning = None;
-    if is_binary(&bytes) {
-        warning = Some("疑似二进制文件，以文本模式打开".to_string());
+    // 图片 / 二进制文件不以文本方式打开：把巨量不可读字节当成超长行送去整形 /
+    // 高亮会让界面卡死，这里按扩展名先挡一刀。
+    if let Some(ext) = path.extension().and_then(|ext| ext.to_str())
+        && is_binary_extension(ext)
+    {
+        return Err(format!("不支持以文本打开 .{ext} 文件（图片 / 二进制）"));
     }
+    let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
+    // 扩展名不可靠时再按内容兜底：含 NUL 视为二进制，直接拒绝而非勉强当文本打开。
+    if is_binary(&bytes) {
+        return Err("疑似二进制文件（含 NUL 字节），不支持以文本方式打开".to_string());
+    }
+    let mut warning = None;
     let decoded = decode(&bytes);
     if decoded.had_errors {
         warning = Some(format!("按 {} 解码存在非法字节", decoded.encoding.label()));
