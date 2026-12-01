@@ -1206,5 +1206,59 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         );
     }
 
+    // 9) 打开识别缩进 + 保存修剪行尾空白（走真实 app 打开 / 保存链路）
+    {
+        let dir = std::env::temp_dir().join(format!("nn-indent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        // 打开一个 Tab 缩进的文件：检测到 (4, insert_spaces=false)
+        let indent_path = dir.join("indent.txt");
+        std::fs::write(&indent_path, "\tfoo\n\t\tbar\n").unwrap();
+        root.update(cx, |root, cx| {
+            root.open_path(indent_path.clone(), cx);
+        });
+        let detected = root.read(cx).active_editor().map(|editor| {
+            let e = editor.read(cx);
+            (e.prefs().tab_width, e.prefs().insert_spaces)
+        });
+        let indent_ok = detected == Some((4, false));
+
+        // 开启保存修剪后，脏文档保存到磁盘应是修剪过的内容
+        let trim_path = dir.join("trim.txt");
+        std::fs::write(&trim_path, "x\n").unwrap();
+        root.update(cx, |root, cx| {
+            root.settings.trim_trailing_whitespace_on_save = true;
+            root.apply_settings(cx);
+            root.open_path(trim_path.clone(), cx);
+        });
+        if let Some(editor) = root.read(cx).active_editor() {
+            editor.update(cx, |e, cx| e.replace_all_text("a   \nb\t \n", cx));
+        }
+        root.update(cx, |root, cx| root.save_active(cx));
+        let disk = std::fs::read_to_string(&trim_path).ok();
+        let trim_ok = disk.as_deref() == Some("a\nb\n");
+
+        // 关闭两个临时标签（active 依次是 trim / indent 标签）并恢复设置
+        root.update(cx, |root, cx| {
+            for _ in 0..2 {
+                if let Some(id) = root.tabs.active_item().map(|tab| tab.id) {
+                    root.close_tab_by_id(id, cx);
+                }
+            }
+        });
+        root.update(cx, |root, cx| {
+            root.settings.trim_trailing_whitespace_on_save = false;
+            root.apply_settings(cx);
+        });
+        let (count, active) = root.read(cx).tab_state();
+        probe(
+            "打开识别缩进 / 保存修剪行尾空白",
+            indent_ok && trim_ok && count == 1 && active == 0,
+            format!("detected={detected:?} disk={disk:?} tabs={count}"),
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     probes
 }

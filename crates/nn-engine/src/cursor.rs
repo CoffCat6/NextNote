@@ -191,6 +191,7 @@ pub fn column_selections(
     anchor_col: usize,
     line: usize,
     col: usize,
+    tab_width: usize,
 ) -> Vec<Selection> {
     let line_count = doc.line_count();
     if line_count == 0 {
@@ -204,11 +205,53 @@ pub fn column_selections(
     let end_col = anchor_col.max(col);
     (start_line..=end_line)
         .map(|line| {
-            let anchor = doc.offset_at_col(line, start_col);
-            let head = doc.offset_at_col(line, end_col);
+            let anchor = offset_at_visual_col(doc, line, start_col, tab_width);
+            let head = offset_at_visual_col(doc, line, end_col, tab_width);
             Selection { anchor, head }
         })
         .collect()
+}
+
+/// 行内字符列 → 可视列：Tab 跳到下一个 `tab_width` 整数倍，其余字符每字 +1。
+pub fn visual_col_of(doc: &TextDocument, line: usize, char_col: usize, tab_width: usize) -> usize {
+    let tab = tab_width.max(1);
+    let text = doc.text_slice(doc.line_start(line)..doc.line_end(line));
+    let mut col = 0;
+    for (index, ch) in text.chars().enumerate() {
+        if index >= char_col {
+            break;
+        }
+        match ch {
+            '\t' => col += tab - (col % tab),
+            _ => col += 1,
+        }
+    }
+    col
+}
+
+/// 可视列 → 行内字节偏移；越过行尾钳到行尾，落在 Tab 内部时对齐到 Tab 之后。
+pub fn offset_at_visual_col(
+    doc: &TextDocument,
+    line: usize,
+    visual_col: usize,
+    tab_width: usize,
+) -> usize {
+    let tab = tab_width.max(1);
+    let start = doc.line_start(line);
+    let text = doc.text_slice(start..doc.line_end(line));
+    let mut col = 0;
+    let mut byte = start;
+    for ch in text.chars() {
+        if col >= visual_col {
+            break;
+        }
+        match ch {
+            '\t' => col += tab - (col % tab),
+            _ => col += 1,
+        }
+        byte += ch.len_utf8();
+    }
+    byte
 }
 
 #[cfg(test)]
@@ -302,20 +345,44 @@ mod tests {
     fn column_selections_cover_lines_and_clamp_short_lines() {
         let d = TextDocument::new("abcd\nefgh\nij");
         // 从第 0 行第 1 列拖到第 2 行第 3 列
-        let sels = column_selections(&d, 0, 1, 2, 3);
+        let sels = column_selections(&d, 0, 1, 2, 3, 4);
         assert_eq!(sels.len(), 3);
         assert_eq!(sels[0].range(), 1..3);
         assert_eq!(sels[1].range(), 6..8);
         assert_eq!(sels[2].range(), 11..12);
 
         // 反向拖拽列区间仍然规范化为 start <= end
-        let sels = column_selections(&d, 2, 5, 0, 3);
+        let sels = column_selections(&d, 2, 5, 0, 3, 4);
         assert_eq!(sels[0].range(), 3..4);
         assert_eq!(sels[2].range(), 12..12);
 
         // 同一行拖拽退化为普通选区
-        let sels = column_selections(&d, 0, 0, 0, 4);
+        let sels = column_selections(&d, 0, 0, 0, 4, 4);
         assert_eq!(sels.len(), 1);
         assert_eq!(sels[0].range(), 0..4);
+    }
+
+    #[test]
+    fn visual_col_helpers_expand_tabs() {
+        // "\tab"：Tab 占 0..4，a 在 4，b 在 5
+        let d = TextDocument::new("\tab");
+        assert_eq!(visual_col_of(&d, 0, 0, 4), 0);
+        assert_eq!(visual_col_of(&d, 0, 1, 4), 4, "Tab 后为可视列 4");
+        assert_eq!(visual_col_of(&d, 0, 2, 4), 5);
+        // 反向：可视列 → 字节
+        assert_eq!(offset_at_visual_col(&d, 0, 0, 4), 0);
+        assert_eq!(offset_at_visual_col(&d, 0, 4, 4), 1, "可视 4 → Tab 之后");
+        assert_eq!(offset_at_visual_col(&d, 0, 6, 4), 3, "越过行尾钳到行尾");
+    }
+
+    #[test]
+    fn column_selections_align_by_visual_column_with_tabs() {
+        // 第 0 行以 Tab 缩进，第 1 行以 4 空格缩进：可视列相同则选中相同“视觉区间”
+        let d = TextDocument::new("\tab\n    cd\n");
+        let sels = column_selections(&d, 0, 4, 1, 6, 4);
+        // 行 0 "\tab"：可视 4..6 → 字节 1..3（a、b）
+        assert_eq!(sels[0].range(), 1..3);
+        // 行 1 "    cd"（行首字节 4）：可视 4..6 → 字节 8..10（c、d）
+        assert_eq!(sels[1].range(), 8..10);
     }
 }

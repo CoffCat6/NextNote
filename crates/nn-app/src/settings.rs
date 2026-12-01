@@ -83,6 +83,8 @@ pub struct Settings {
     pub autosave_delay_ms: u64,
     /// 启动时是否恢复上次会话。
     pub restore_session: bool,
+    /// 保存时自动修剪行尾空白（不改变全局默认，仅在写盘前处理当前文档）。
+    pub trim_trailing_whitespace_on_save: bool,
     /// 设置结构版本（迁移链依据；缺失视为 v1 旧格式）。
     #[serde(default = "default_settings_version")]
     pub version: u32,
@@ -110,6 +112,7 @@ impl Default for Settings {
             font_fallbacks: Vec::new(),
             autosave_delay_ms: 800,
             restore_session: true,
+            trim_trailing_whitespace_on_save: false,
             version: SETTINGS_VERSION,
         }
     }
@@ -249,6 +252,7 @@ mod tests {
         assert!(s.font_fallbacks.is_empty());
         assert_eq!(s.autosave_delay_ms, 800);
         assert!(s.restore_session);
+        assert!(!s.trim_trailing_whitespace_on_save);
         assert_eq!(s.version, SETTINGS_VERSION);
     }
 
@@ -326,6 +330,7 @@ mod tests {
             font_fallbacks: vec!["Noto Sans Mono CJK SC".into(), "DejaVu Sans Mono".into()],
             autosave_delay_ms: 0,
             restore_session: false,
+            trim_trailing_whitespace_on_save: true,
             ..Default::default()
         };
         save_in(&dir, &settings).unwrap();

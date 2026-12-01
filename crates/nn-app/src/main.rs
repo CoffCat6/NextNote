@@ -40,8 +40,8 @@ use nextnote::settings::Settings;
 use nextnote::storage::{self, FileStamp, RecoveryDoc, SessionState};
 use nextnote::tabs::TabSet;
 use nn_core::{
-    EncodingId, LineEnding, TextDocument, decode, detect_language, detect_line_ending, is_binary,
-    normalize_to_lf,
+    EncodingId, LineEnding, TextDocument, decode, detect_indentation, detect_language,
+    detect_line_ending, is_binary, normalize_to_lf,
 };
 use nn_ui::{CodeEditor, DocumentMeta, EditorEvent, EditorPrefs, Theme};
 
@@ -741,10 +741,16 @@ impl Root {
         let theme = self.theme;
         let prefs = self.prefs.clone();
         let show_line_numbers = self.show_line_numbers;
+        // 打开时按文件内容识别缩进风格（覆盖全局 Tab 设置，不写回全局）
+        let detected_indent = {
+            let text = doc.text();
+            detect_indentation(&text)
+        };
         let editor = cx.new(|cx| {
             let mut editor = CodeEditor::new(doc, meta, theme, cx);
             editor.set_prefs(prefs, cx);
             editor.set_show_line_numbers(show_line_numbers, cx);
+            editor.set_detected_indent(detected_indent, cx);
             if let Some(warning) = warning {
                 editor.set_status(warning, cx);
             }
@@ -1010,6 +1016,11 @@ impl Root {
         path: &Path,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.settings.trim_trailing_whitespace_on_save {
+            editor.update(cx, |editor, cx| {
+                editor.trim_trailing_whitespace_all(cx);
+            });
+        }
         let bytes = editor.read(cx).bytes_for_save();
         match storage::save_atomic_bytes(path, &bytes) {
             Ok(()) => {
@@ -1111,6 +1122,11 @@ impl Root {
         };
         if !dirty {
             return;
+        }
+        if self.settings.trim_trailing_whitespace_on_save {
+            editor.update(cx, |editor, cx| {
+                editor.trim_trailing_whitespace_all(cx);
+            });
         }
         let bytes = editor.read(cx).bytes_for_save();
         match storage::save_atomic_bytes(&path, &bytes) {

@@ -1346,6 +1346,46 @@ async fn editor_font_applies_ligature_and_fallback_prefs(cx: &mut TestAppContext
     assert_eq!(fallbacks, vec!["Noto Sans Mono CJK SC", "DejaVu Sans Mono"]);
 }
 
+/// 打开文件检测到的缩进覆盖全局 Tab 设置，且改设置（set_prefs）后仍保留。
+#[gpui::test]
+async fn detected_indent_overrides_and_survives_set_prefs(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "a\n\tb\n").await;
+    editor.update(&mut cx, |e, cx| e.set_detected_indent(Some((2, true)), cx));
+    assert_eq!(
+        editor.read_with(&cx, |e, _| (e.prefs().tab_width, e.prefs().insert_spaces)),
+        (2, true)
+    );
+    // 改变全局 prefs（如切换换行）后，检测到的缩进仍然生效
+    editor.update(&mut cx, |e, cx| {
+        e.set_prefs(
+            super::EditorPrefs {
+                tab_width: 8,
+                insert_spaces: false,
+                word_wrap: true,
+                ..Default::default()
+            },
+            cx,
+        )
+    });
+    assert_eq!(
+        editor.read_with(&cx, |e, _| (e.prefs().tab_width, e.prefs().insert_spaces)),
+        (2, true),
+        "检测到的缩进应覆盖全局 Tab / 空格设置"
+    );
+}
+
+/// 保存时的「修剪行尾空白」整篇执行且可重复无副作用。
+#[gpui::test]
+async fn trim_trailing_whitespace_all_trims_document(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "a   \nb\t \n").await;
+    let changed = editor.update(&mut cx, |e, cx| e.trim_trailing_whitespace_all(cx));
+    assert!(changed, "应检测到行尾空白并修剪");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "a\nb\n");
+    // 已无行尾空白：再次修剪无变化
+    let again = editor.update(&mut cx, |e, cx| e.trim_trailing_whitespace_all(cx));
+    assert!(!again);
+}
+
 /// 悬挂缩进开启时，渲染层的实际折行行数必须与行高表一致（否则滚动 / 命中错位）。
 #[gpui::test]
 async fn hanging_indent_measurement_matches_rendered_rows(cx: &mut TestAppContext) {

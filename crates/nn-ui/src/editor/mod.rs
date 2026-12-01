@@ -361,6 +361,8 @@ pub struct CodeEditor {
     pub(crate) char_width: Cell<f32>,
     pub(crate) pairs: SmartPairs,
     pub(crate) prefs: EditorPrefs,
+    /// 打开文件时检测到的缩进风格（覆盖全局 Tab 设置；None = 用全局）。
+    pub(crate) detected_indent: Option<(usize, bool)>,
     /// 是否绘制行号列。
     pub(crate) show_line_numbers: bool,
     /// 查找 / 替换面板状态。
@@ -413,6 +415,7 @@ impl CodeEditor {
             char_width: Cell::new(8.0),
             pairs,
             prefs: EditorPrefs::default(),
+            detected_indent: None,
             show_line_numbers: true,
             search: search::SearchState::default(),
             search_inputs: None,
@@ -466,6 +469,11 @@ impl CodeEditor {
     pub fn set_prefs(&mut self, prefs: EditorPrefs, cx: &mut Context<Self>) {
         if self.prefs != prefs {
             self.prefs = prefs.clone();
+            // 打开文件检测到的缩进覆盖全局 Tab 设置（换设置时不丢失）
+            if let Some((width, spaces)) = self.detected_indent {
+                self.prefs.tab_width = width.clamp(1, 8);
+                self.prefs.insert_spaces = spaces;
+            }
             self.mono_font = prefs.font_family;
             self.font_size = prefs.font_size.clamp(8.0, 48.0);
             self.line_height = (prefs.font_size.clamp(8.0, 48.0)
@@ -499,6 +507,46 @@ impl CodeEditor {
             self.show_line_numbers = show;
             cx.notify();
         }
+    }
+
+    /// 应用打开文件时检测到的缩进风格（覆盖全局 Tab 设置；`None` = 不覆盖）。
+    pub fn set_detected_indent(&mut self, indent: Option<(usize, bool)>, cx: &mut Context<Self>) {
+        if self.detected_indent == indent {
+            return;
+        }
+        self.detected_indent = indent;
+        if let Some((width, spaces)) = indent {
+            self.prefs.tab_width = width.clamp(1, 8);
+            self.prefs.insert_spaces = spaces;
+        }
+        // Tab 宽度会影响折叠级别与折行：让渲染层重新测量
+        self.wrap = WrapLayout::default();
+        self.pending_scroll_line = None;
+        cx.notify();
+    }
+
+    /// 修剪全篇行尾空白（保存时按需调用，可撤销）。返回是否发生变化。
+    pub fn trim_trailing_whitespace_all(&mut self, cx: &mut Context<Self>) -> bool {
+        let saved = self.sel;
+        self.sel = Selection {
+            anchor: 0,
+            head: self.doc.len_bytes(),
+        };
+        let now = self.now();
+        let changed = self.edit_bool(cx, |doc, sel, history| {
+            commands::trim_trailing_whitespace(doc, sel, history, now)
+        });
+        // 恢复原光标（钳到新长度），避免整篇保持选中
+        let len = self.doc.len_bytes();
+        self.sel = Selection {
+            anchor: saved.anchor.min(len),
+            head: saved.head.min(len),
+        };
+        self.sync_desired_col();
+        if changed {
+            cx.notify();
+        }
+        changed
     }
 
     /// 紧凑模式：隐藏行号槽与状态栏（工具箱等内嵌编辑器用）。
@@ -1067,8 +1115,13 @@ impl CodeEditor {
         // 按下时先只记录锚点；mouse up 时若没拖动过再按“加光标”处理。
         if event.modifiers.alt || event.modifiers.secondary() {
             let line = self.doc.line_of(offset);
-            let col = self.doc.col_of(offset);
-            self.column_anchor = Some((line, col));
+            let visual = cursor::visual_col_of(
+                &self.doc,
+                line,
+                self.doc.col_of(offset),
+                self.prefs.tab_width,
+            );
+            self.column_anchor = Some((line, visual));
             self.column_dragged = false;
             self.is_dragging.set(true);
             cx.notify();
@@ -1112,13 +1165,24 @@ impl CodeEditor {
         };
         let offset = self.offset_at(position);
         let line = self.doc.line_of(offset);
-        let col = self.doc.col_of(offset);
-        if !self.column_dragged && (line, col) == (anchor_line, anchor_col) {
+        let visual = cursor::visual_col_of(
+            &self.doc,
+            line,
+            self.doc.col_of(offset),
+            self.prefs.tab_width,
+        );
+        if !self.column_dragged && (line, visual) == (anchor_line, anchor_col) {
             return;
         }
         self.column_dragged = true;
-        let mut selections =
-            cursor::column_selections(&self.doc, anchor_line, anchor_col, line, col);
+        let mut selections = cursor::column_selections(
+            &self.doc,
+            anchor_line,
+            anchor_col,
+            line,
+            visual,
+            self.prefs.tab_width,
+        );
         if selections.is_empty() {
             return;
         }
@@ -1172,7 +1236,7 @@ impl CodeEditor {
             return;
         }
         // Alt/Ctrl + 单击（没有拖动）：在点击处加一个附加光标。
-        let offset = self.doc.offset_at_col(line, col);
+        let offset = cursor::offset_at_visual_col(&self.doc, line, col, self.prefs.tab_width);
         if !self
             .all_cursors()
             .iter()

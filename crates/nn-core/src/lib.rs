@@ -6,11 +6,13 @@
 //! * [`language`] —— 文件语言判定（扩展名 + 内容嗅探）
 
 pub mod encoding;
+pub mod indent;
 pub mod language;
 pub mod line_ending;
 pub mod text_document;
 
 pub use encoding::{DecodedText, EncodingId, decode, decode_with, encode, is_binary};
+pub use indent::detect_indentation;
 pub use language::{LANGUAGES, Language, PLAIN, detect_language};
 pub use line_ending::{LineEnding, apply_line_ending, detect_line_ending, normalize_to_lf};
 pub use text_document::{EditLog, EditRecord, TextDocument};

@@ -573,6 +573,26 @@ fn saving_rows(root: &crate::Root, cx: &mut gpui::Context<crate::Root>) -> Vec<g
             }),
         ),
     ));
+    // 保存时修剪行尾空白
+    rows.push(row(
+        theme,
+        "保存时修剪行尾空白",
+        toggle(
+            theme,
+            "settings-trim-on-save",
+            "开启",
+            "关闭",
+            settings.trim_trailing_whitespace_on_save,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.settings.trim_trailing_whitespace_on_save = true;
+                root.apply_settings(cx);
+            }),
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.settings.trim_trailing_whitespace_on_save = false;
+                root.apply_settings(cx);
+            }),
+        ),
+    ));
     // 会话恢复
     rows.push(row(
         theme,
@@ -903,62 +923,84 @@ fn cycle_ruler(current: usize, delta: isize) -> usize {
     RULER_STEPS[next]
 }
 
-/// 主字体之外的候选作为回退链（主字体不在候选里时回退到全部候选）。
-fn fallback_chain_for(primary: &str) -> Vec<String> {
-    let chain: Vec<String> = MONO_FONT_CANDIDATES
-        .iter()
-        .filter(|font| **font != primary)
-        .map(|font| font.to_string())
-        .collect();
-    if chain.is_empty() && MONO_FONT_CANDIDATES.contains(&primary) {
-        // 只有一个候选的极端情况：保留它自己，避免空回退链
-        vec![primary.to_string()]
-    } else if !MONO_FONT_CANDIDATES.contains(&primary) {
-        MONO_FONT_CANDIDATES.iter().map(|f| f.to_string()).collect()
-    } else {
-        chain
-    }
-}
-
-/// 主字体变化后，若已启用回退链则按新主字体重建。
+/// 主字体变化后，把新主字体从回退链里剔除（其余选择保留）。
 fn refresh_fallbacks(root: &mut crate::Root) {
-    if !root.settings.font_fallbacks.is_empty() {
-        root.settings.font_fallbacks = fallback_chain_for(&root.settings.font_family);
+    if root.settings.font_fallbacks.is_empty() {
+        return;
+    }
+    let primary = root.settings.font_family.clone();
+    root.settings.font_fallbacks.retain(|font| font != &primary);
+    normalize_fallback(&mut root.settings.font_fallbacks);
+}
+
+/// 切换某个候选字体是否在回退链中，并保持候选顺序。
+fn toggle_fallback(chain: &mut Vec<String>, candidate: &str) {
+    if let Some(pos) = chain.iter().position(|font| font == candidate) {
+        chain.remove(pos);
+    } else {
+        chain.push(candidate.to_string());
+    }
+    normalize_fallback(chain);
+}
+
+/// 回退链规范化：按候选表顺序排序并去重（未知字体排在末尾）。
+fn normalize_fallback(chain: &mut Vec<String>) {
+    chain.sort_by_key(|font| {
+        MONO_FONT_CANDIDATES
+            .iter()
+            .position(|candidate| candidate == font)
+            .unwrap_or(usize::MAX)
+    });
+    chain.dedup();
+}
+
+/// 候选字体在按钮上的短名。
+fn font_short(name: &str) -> &str {
+    match name {
+        "Maple Mono NF CN" => "Maple",
+        "Noto Sans Mono CJK SC" => "Noto Mono",
+        "DejaVu Sans Mono" => "DejaVu",
+        other => other,
     }
 }
 
-/// 字体回退链控件：启用 / 关闭 + 当前链预览。
+/// 字体回退链控件：逐个等宽候选可勾选（选中即加入回退链，按候选顺序）。
 fn font_fallback_control(
     theme: Theme,
     settings: &Settings,
     cx: &mut gpui::Context<crate::Root>,
 ) -> gpui::Div {
-    let enabled = !settings.font_fallbacks.is_empty();
-    let label = if enabled {
-        settings.font_fallbacks.join(" · ")
-    } else {
-        "未启用".to_string()
-    };
-    gpui::div()
-        .flex()
-        .items_center()
-        .gap_1()
-        .child(toggle(
-            theme,
-            "settings-font-fallback",
-            "启用",
-            "关闭",
-            enabled,
-            cx.listener(|root, _: &MouseDownEvent, _, cx| {
-                root.settings.font_fallbacks = fallback_chain_for(&root.settings.font_family);
-                root.apply_settings(cx);
-            }),
-            cx.listener(|root, _: &MouseDownEvent, _, cx| {
-                root.settings.font_fallbacks.clear();
-                root.apply_settings(cx);
-            }),
-        ))
-        .child(value_chip(theme, label))
+    let primary = settings.font_family.clone();
+    let mut control = gpui::div().flex().items_center().gap_1();
+    let mut any_candidate = false;
+    for (index, candidate) in MONO_FONT_CANDIDATES.iter().enumerate() {
+        if *candidate == primary {
+            continue;
+        }
+        any_candidate = true;
+        let active = settings.font_fallbacks.iter().any(|font| font == candidate);
+        let candidate = candidate.to_string();
+        control = control.child(
+            pill(theme, font_short(&candidate), active)
+                .id(("settings-fallback", index))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                        toggle_fallback(&mut root.settings.font_fallbacks, &candidate);
+                        root.apply_settings(cx);
+                    }),
+                ),
+        );
+    }
+    if !any_candidate {
+        control = control.child(
+            gpui::div()
+                .text_size(px(11.))
+                .text_color(rgb(theme.muted))
+                .child("（无其他等宽候选）"),
+        );
+    }
+    control
 }
 
 #[cfg(test)]
@@ -1057,14 +1099,19 @@ mod tests {
     }
 
     #[test]
-    fn fallback_chain_excludes_primary_and_falls_back_to_all() {
-        let chain = fallback_chain_for("Maple Mono NF CN");
-        assert!(!chain.is_empty());
-        assert!(!chain.contains(&"Maple Mono NF CN".to_string()));
-        assert!(chain.contains(&"DejaVu Sans Mono".to_string()));
+    fn fallback_chain_toggles_and_normalizes() {
+        let mut chain = Vec::new();
+        toggle_fallback(&mut chain, "DejaVu Sans Mono");
+        toggle_fallback(&mut chain, "Noto Sans Mono CJK SC");
+        // 规范化后按候选表顺序：Noto 在 DejaVu 之前
+        assert_eq!(chain, vec!["Noto Sans Mono CJK SC", "DejaVu Sans Mono"]);
+        // 再次点击移出
+        toggle_fallback(&mut chain, "Noto Sans Mono CJK SC");
+        assert_eq!(chain, vec!["DejaVu Sans Mono"]);
 
-        // 未知主字体：回退链为全部候选
-        let all = fallback_chain_for("Some Unknown Font");
-        assert_eq!(all.len(), MONO_FONT_CANDIDATES.len());
+        // 短名映射
+        assert_eq!(font_short("Maple Mono NF CN"), "Maple");
+        assert_eq!(font_short("DejaVu Sans Mono"), "DejaVu");
+        assert_eq!(font_short("Custom"), "Custom");
     }
 }
