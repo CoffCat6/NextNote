@@ -5,8 +5,8 @@
 //! 渲染正常时靠肉眼和日志都发现不了——必须用真实的按键派发来验证。
 
 use gpui::{
-    Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowAppearance, point, prelude::*,
-    px,
+    Modifiers, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext, WindowAppearance,
+    point, prelude::*, px,
 };
 use nn_core::{EncodingId, Language, LineEnding, TextDocument, detect_language};
 
@@ -969,4 +969,279 @@ async fn multi_cursor_movement(cx: &mut TestAppContext) {
     assert_eq!(text, "aa\nbb", "移动不改文本");
     // 所有光标都应左移且仍存在
     assert!(editor.read_with(&cx, |e, _| e.extra_cursor_count()) >= 1);
+}
+
+// ---------------------------------------------------------------------------
+// 鼠标选择 / 基础导航 / 多选相同词 / 文本变换 / 选区内查找
+// ---------------------------------------------------------------------------
+
+/// 双击选词、三击选行；多击不会退化成单点选择。
+#[gpui::test]
+async fn double_and_triple_click_select_word_and_line(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "alpha beta\nsecond line").await;
+    let (bounds, gutter, line_height) = editor.read_with(&cx, |e, _| {
+        (
+            e.element_bounds.get().expect("首帧边界"),
+            e.gutter_width.get(),
+            e.line_height,
+        )
+    });
+    let position = point(
+        bounds.origin.x + px(gutter) + px(2.),
+        bounds.origin.y + px(line_height * 0.5),
+    );
+
+    let click = |count| MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Modifiers::default(),
+        click_count: count,
+        first_mouse: false,
+    };
+    cx.simulate_event(click(2));
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.selection()),
+        0..5,
+        "双击应选中 alpha"
+    );
+    cx.simulate_event(click(3));
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.selection()),
+        0..11,
+        "三击应选中整行（含换行）"
+    );
+}
+
+/// 拖拽选择到视口下方时自动滚动。
+#[gpui::test]
+async fn dragging_below_viewport_autoscrolls(cx: &mut TestAppContext) {
+    let text = (0..300).map(|i| format!("line {i}\n")).collect::<String>();
+    let (mut cx, editor) = open(cx, &text).await;
+    let bounds = editor
+        .read_with(&cx, |e, _| e.element_bounds.get())
+        .expect("首帧边界");
+    let x = bounds.origin.x + px(80.);
+    cx.simulate_mouse_down(
+        point(x, bounds.origin.y + px(10.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        point(x, bounds.origin.y + bounds.size.height - px(2.)),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    let scroll = editor.read_with(&cx, |e, _| e.scroll.offset());
+    assert!(scroll > 0.0, "拖到视口下方应自动滚动：scroll={scroll}");
+    cx.simulate_mouse_up(
+        point(x, bounds.origin.y + bounds.size.height - px(2.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert!(
+        !editor.read_with(&cx, |e, _| e.is_dragging.get()),
+        "松开鼠标后应结束拖拽"
+    );
+}
+
+/// PageUp / PageDown 按视口行数移动；Ctrl+Home/End 到文档边界。
+#[gpui::test]
+async fn page_and_document_navigation(cx: &mut TestAppContext) {
+    let text = (0..80).map(|i| format!("line {i}\n")).collect::<String>();
+    let (mut cx, editor) = open(cx, &text).await;
+    let page = editor.read_with(&cx, |e, _| e.page_lines());
+
+    cx.simulate_keystrokes("pagedown");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.doc.line_of(e.sel.head)),
+        page,
+        "PageDown 应下移一页"
+    );
+    cx.simulate_keystrokes("pageup");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.doc.line_of(e.sel.head)),
+        0,
+        "PageUp 应回到首行"
+    );
+
+    cx.simulate_keystrokes("pagedown pagedown");
+    cx.simulate_keystrokes("secondary-home");
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_offset()), 0);
+    let len = editor.read_with(&cx, |e, _| e.doc_len());
+    cx.simulate_keystrokes("secondary-end");
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_offset()), len);
+}
+
+/// Ctrl+L 选中整行。
+#[gpui::test]
+async fn ctrl_l_selects_line(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "aa\nbb").await;
+    cx.simulate_keystrokes("secondary-l");
+    assert_eq!(editor.read_with(&cx, |e, _| e.selection()), 0..3);
+}
+
+/// Ctrl+D：先选词，再加下一个相同词；输入同时替换所有选区。
+#[gpui::test]
+async fn ctrl_d_selects_next_occurrence_and_edits_all(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "foo bar foo baz foo").await;
+    cx.simulate_keystrokes("secondary-d");
+    assert_eq!(editor.read_with(&cx, |e, _| e.selection()), 0..3);
+    assert_eq!(editor.read_with(&cx, |e, _| e.extra_cursor_count()), 0);
+
+    cx.simulate_keystrokes("secondary-d");
+    let second = 8..11;
+    assert_eq!(editor.read_with(&cx, |e, _| e.selection()), second);
+    assert_eq!(editor.read_with(&cx, |e, _| e.extra_cursor_count()), 1);
+
+    cx.simulate_input("X");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "X bar X baz foo",
+        "两个选区应同时被替换"
+    );
+    // 同一事务：一次撤销全部还原
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "foo bar foo baz foo"
+    );
+}
+
+/// 文本变换命令走与菜单相同的动作派发链路。
+#[gpui::test]
+async fn text_transform_actions_edit_selection(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "b\na\nc  ").await;
+    cx.simulate_keystrokes("secondary-a");
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(super::SortLines), cx);
+    });
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "a\nb\nc  ");
+
+    // 选区在排序后仍覆盖整个块；再修剪行尾空白
+    cx.simulate_keystrokes("secondary-a");
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(super::TrimTrailingWhitespace), cx);
+    });
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "a\nb\nc");
+}
+
+/// Tab → 空格（默认宽度 4）与大小写命令。
+#[gpui::test]
+async fn tabs_to_spaces_and_case_actions(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "\tX").await;
+    cx.simulate_keystrokes("secondary-a");
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(super::TabsToSpaces), cx);
+    });
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "    X");
+
+    cx.simulate_keystrokes("secondary-a");
+    cx.update(|window, cx| {
+        window.dispatch_action(Box::new(super::TransformLower), cx);
+    });
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "    x");
+}
+
+/// 选区内查找：作用域取打开面板时的选区，选中匹配不会缩小作用域。
+#[gpui::test]
+async fn find_in_selection_limits_matches(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "foo bar foo baz foo").await;
+    editor.update(&mut cx, |editor, cx| {
+        editor.set_selection_range(0..7, cx);
+        editor.open_search(cx);
+        editor.set_search_query("foo", cx);
+    });
+    assert_eq!(editor.read_with(&cx, |e, _| e.search.matches.len()), 3);
+
+    editor.update(&mut cx, |editor, cx| {
+        editor.toggle_search_in_selection(cx);
+    });
+    assert!(editor.read_with(&cx, |e, _| e.search.in_selection));
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.search.matches.clone()),
+        vec![0..3],
+        "只应命中选区内的 foo"
+    );
+
+    editor.update(&mut cx, |editor, cx| {
+        editor.toggle_search_in_selection(cx);
+    });
+    assert_eq!(editor.read_with(&cx, |e, _| e.search.matches.len()), 3);
+}
+
+// ---------------------------------------------------------------------------
+// 鼠标多光标 / 列选择
+// ---------------------------------------------------------------------------
+
+fn text_origin(
+    editor: &gpui::Entity<CodeEditor>,
+    cx: &VisualTestContext,
+) -> (gpui::Point<gpui::Pixels>, f32) {
+    editor.read_with(cx, |e, _| {
+        let bounds = e.element_bounds.get().expect("首帧边界");
+        (
+            point(bounds.origin.x + px(e.gutter_width.get()), bounds.origin.y),
+            e.line_height,
+        )
+    })
+}
+
+/// Alt+单击在点击处加光标，主光标保持不动。
+#[gpui::test]
+async fn alt_click_adds_cursor(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "abcd\nefgh\nijkl").await;
+    let (origin, line_height) = text_origin(&editor, &cx);
+    let position = point(origin.x + px(2.), origin.y + px(line_height * 1.5));
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    cx.simulate_mouse_down(position, MouseButton::Left, alt);
+    cx.simulate_mouse_up(position, MouseButton::Left, alt);
+
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_offset()), 0);
+    assert_eq!(editor.read_with(&cx, |e, _| e.extra_cursor_count()), 1);
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.extra_cursors[0].head),
+        5,
+        "附加光标应落在第二行行首"
+    );
+
+    cx.simulate_input("X");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "Xabcd\nXefgh\nijkl");
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "abcd\nefgh\nijkl");
+}
+
+/// Alt+纵向拖拽形成多行同列光标；输入同时作用到每一行。
+#[gpui::test]
+async fn alt_drag_creates_column_cursors(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "abcd\nefgh\nijkl").await;
+    let (origin, line_height) = text_origin(&editor, &cx);
+    let x = origin.x + px(2.);
+    let start = point(x, origin.y + px(line_height * 0.5));
+    let end = point(x, origin.y + px(line_height * 2.5));
+    let alt = Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    cx.simulate_mouse_down(start, MouseButton::Left, alt);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), alt);
+    cx.simulate_mouse_up(end, MouseButton::Left, alt);
+
+    assert_eq!(editor.read_with(&cx, |e, _| e.extra_cursor_count()), 2);
+    let mut offsets: Vec<usize> = editor.read_with(&cx, |e, _| {
+        e.all_cursors()
+            .into_iter()
+            .map(|cursor| cursor.head)
+            .collect()
+    });
+    offsets.sort_unstable();
+    assert_eq!(offsets, vec![0, 5, 10], "三行行首各一个光标");
+
+    cx.simulate_input("X");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "Xabcd\nXefgh\nXijkl"
+    );
 }

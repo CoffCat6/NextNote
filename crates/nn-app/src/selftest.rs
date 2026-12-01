@@ -1084,5 +1084,38 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         ),
     );
 
+    // 7) 最近文件菜单：打开最近条目 → 清空记录（执行层，渲染由菜单栏统一负责）
+    {
+        let recent_path =
+            std::env::temp_dir().join(format!("nn-recent-selftest-{}.txt", std::process::id()));
+        let _ = std::fs::write(&recent_path, "recent\n");
+        let _ = nextnote::storage::push_recent(&recent_path);
+        root.update(cx, |root, cx| {
+            crate::menu_bar::execute(
+                root,
+                crate::menu_bar::MenuCommand::OpenRecent(0),
+                window,
+                cx,
+            )
+        });
+        let opened_path = {
+            let active = root.read(cx).active_editor();
+            active.and_then(|editor| editor.read(cx).meta().path.clone())
+        };
+        let opened = opened_path.as_deref() == Some(recent_path.as_path());
+        root.update(cx, |root, cx| {
+            crate::menu_bar::execute(root, crate::menu_bar::MenuCommand::ClearRecents, window, cx)
+        });
+        let cleared = nextnote::storage::load_recents().is_empty();
+        key(window, "secondary-w", cx);
+        let (count, active) = root.read(cx).tab_state();
+        probe(
+            "最近文件菜单 / 清空记录",
+            opened && cleared && count == 1 && active == 0,
+            format!("opened={opened} cleared={cleared} tabs={count} active={active}"),
+        );
+        let _ = std::fs::remove_file(&recent_path);
+    }
+
     probes
 }

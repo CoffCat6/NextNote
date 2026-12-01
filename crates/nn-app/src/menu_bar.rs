@@ -1,28 +1,33 @@
-//! 应用内菜单栏（文件 / 编辑 / 视图 / 帮助）。
+//! 应用内菜单栏（文件 / 编辑 / 文本 / 视图 / 帮助）。
 //!
 //! GPUI 0.2 在 Linux 上只把 `App::set_menus` 存起来、不绘制原生菜单，所以菜单栏
 //! 由本模块自绘：顶部一条 28px 的菜单条 + 打开时叠加的下拉面板。
 //! 菜单项与快捷键**共用同一套实现**（编辑命令走 `CodeEditor::run_command`，
 //! 应用命令直接调 `Root` 的方法），避免两套逻辑各坏一边。
 
+use std::path::Path;
+
 use gpui::{CursorStyle, MouseButton, MouseDownEvent, prelude::*, px, rgb};
 use nn_core::LineEnding;
+use nn_ui::Theme;
 
-use crate::Root;
+use crate::{Root, storage};
 
 /// 顶层菜单。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MenuKind {
     File,
     Edit,
+    Text,
     View,
     Help,
 }
 
 impl MenuKind {
-    pub(super) const ALL: [MenuKind; 4] = [
+    pub(super) const ALL: [MenuKind; 5] = [
         MenuKind::File,
         MenuKind::Edit,
+        MenuKind::Text,
         MenuKind::View,
         MenuKind::Help,
     ];
@@ -31,6 +36,7 @@ impl MenuKind {
         match self {
             MenuKind::File => "文件",
             MenuKind::Edit => "编辑",
+            MenuKind::Text => "文本",
             MenuKind::View => "视图",
             MenuKind::Help => "帮助",
         }
@@ -40,8 +46,9 @@ impl MenuKind {
         match self {
             MenuKind::File => 0,
             MenuKind::Edit => 1,
-            MenuKind::View => 2,
-            MenuKind::Help => 3,
+            MenuKind::Text => 2,
+            MenuKind::View => 3,
+            MenuKind::Help => 4,
         }
     }
 
@@ -49,6 +56,7 @@ impl MenuKind {
         match self {
             MenuKind::File => FILE_MENU,
             MenuKind::Edit => EDIT_MENU,
+            MenuKind::Text => TEXT_MENU,
             MenuKind::View => VIEW_MENU,
             MenuKind::Help => HELP_MENU,
         }
@@ -73,6 +81,16 @@ pub(super) enum MenuCommand {
     Paste,
     SelectAll,
     ToggleComment,
+    TransformUpper,
+    TransformLower,
+    TransformTitle,
+    SortLines,
+    DedupeLines,
+    ReverseLines,
+    RemoveBlankLines,
+    TrimTrailingWhitespace,
+    TabsToSpaces,
+    SpacesToTabs,
     GoToLine,
     GlobalSearch,
     ToggleToolbox,
@@ -97,6 +115,10 @@ pub(super) enum MenuCommand {
     ZoomIn,
     ZoomOut,
     About,
+    /// 渲染时展开为「最近文件」动态列表（本身不可点击）。
+    RecentPlaceholder,
+    OpenRecent(usize),
+    ClearRecents,
 }
 
 /// 菜单项上的勾选状态来源。
@@ -164,6 +186,7 @@ const FILE_MENU: &[MenuEntry] = &[
     item("新建标签", Some("Ctrl+N"), MenuCommand::NewTab),
     item("打开文件…", Some("Ctrl+O"), MenuCommand::Open),
     item("快速打开…", Some("Ctrl+P"), MenuCommand::QuickOpen),
+    item_after_sep("最近文件", None, MenuCommand::RecentPlaceholder),
     item("编码…", None, MenuCommand::Encoding),
     item("保存", Some("Ctrl+S"), MenuCommand::Save),
     item("另存为…", Some("Ctrl+Shift+S"), MenuCommand::SaveAs),
@@ -186,6 +209,19 @@ const EDIT_MENU: &[MenuEntry] = &[
     item("查找下一个", Some("F3"), MenuCommand::FindNext),
     item("查找上一个", Some("Shift+F3"), MenuCommand::FindPrev),
     item("替换当前匹配", None, MenuCommand::Replace),
+];
+
+const TEXT_MENU: &[MenuEntry] = &[
+    item("转为大写", None, MenuCommand::TransformUpper),
+    item("转为小写", None, MenuCommand::TransformLower),
+    item("标题式大小写", None, MenuCommand::TransformTitle),
+    item_after_sep("排序行", None, MenuCommand::SortLines),
+    item("去重行", None, MenuCommand::DedupeLines),
+    item("反转行", None, MenuCommand::ReverseLines),
+    item("删除空行", None, MenuCommand::RemoveBlankLines),
+    item("修剪行尾空白", None, MenuCommand::TrimTrailingWhitespace),
+    item_after_sep("Tab 缩进转空格", None, MenuCommand::TabsToSpaces),
+    item("空格缩进转 Tab", None, MenuCommand::SpacesToTabs),
 ];
 
 const VIEW_MENU: &[MenuEntry] = &[
@@ -376,8 +412,13 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
         .flex_col();
 
     for (index, entry) in kind.entries().iter().enumerate() {
+        // 「最近文件」占位项：展开成动态列表（含“清空最近记录”）。
+        if matches!(entry.command, MenuCommand::RecentPlaceholder) {
+            panel = recent_section(panel, theme, cx);
+            continue;
+        }
         if entry.separator_before {
-            panel = panel.child(gpui::div().h(px(1.)).my_1().mx_1().bg(rgb(theme.overlay)));
+            panel = panel.child(separator(theme));
         }
         let checked = match entry.check {
             Check::None => false,
@@ -388,41 +429,140 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
                 .active_editor()
                 .is_some_and(|editor| editor.read(cx).eol().id() == id),
         };
-        let command = entry.command;
-        panel = panel.child(
-            gpui::div()
-                .id((kind.label(), index))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px_2()
-                .py_1()
-                .rounded(px(3.))
-                .text_size(px(12.))
-                .text_color(rgb(theme.fg))
-                .cursor(CursorStyle::PointingHand)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |root, _: &MouseDownEvent, window, cx| {
-                        execute(root, command, window, cx)
-                    }),
-                )
-                .child(
-                    gpui::div()
-                        .w(px(14.))
-                        .text_color(rgb(theme.blue))
-                        .child(if checked { "✓" } else { "" }),
-                )
-                .child(gpui::div().flex_1().child(entry.label))
-                .child(
-                    gpui::div()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme.muted))
-                        .child(shortcut_label(entry.shortcut)),
-                ),
-        );
+        panel = panel.child(menu_row(
+            theme,
+            (kind.label(), index),
+            entry.label,
+            entry.shortcut,
+            checked,
+            entry.command,
+            cx,
+        ));
     }
     Some(panel.into_any_element())
+}
+
+/// 最近文件菜单最多显示条数（持久化上限为 10，菜单里保留 8 条避免过高）。
+const RECENT_MENU_LIMIT: usize = 8;
+
+fn separator(theme: Theme) -> gpui::Div {
+    gpui::div().h(px(1.)).my_1().mx_1().bg(rgb(theme.overlay))
+}
+
+/// 单行菜单项（静态项与最近文件动态项共用）。
+fn menu_row(
+    theme: Theme,
+    id: (&'static str, usize),
+    label: &str,
+    shortcut: Option<&str>,
+    checked: bool,
+    command: MenuCommand,
+    cx: &mut gpui::Context<Root>,
+) -> gpui::Stateful<gpui::Div> {
+    gpui::div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px_2()
+        .py_1()
+        .rounded(px(3.))
+        .text_size(px(12.))
+        .text_color(rgb(theme.fg))
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                execute(root, command, window, cx)
+            }),
+        )
+        .child(
+            gpui::div()
+                .w(px(14.))
+                .text_color(rgb(theme.blue))
+                .child(if checked { "✓" } else { "" }),
+        )
+        .child(gpui::div().flex_1().child(label.to_owned()))
+        .child(
+            gpui::div()
+                .text_size(px(11.))
+                .text_color(rgb(theme.muted))
+                .child(shortcut_label(shortcut)),
+        )
+}
+
+/// 文件菜单里的「最近文件」区块：标题 + 最近条目 + 清空按钮。
+fn recent_section(mut panel: gpui::Div, theme: Theme, cx: &mut gpui::Context<Root>) -> gpui::Div {
+    panel = panel.child(separator(theme));
+    panel = panel.child(
+        gpui::div()
+            .px_2()
+            .pt_1()
+            .pb_1()
+            .text_size(px(11.))
+            .text_color(rgb(theme.muted))
+            .child("最近文件"),
+    );
+    let recents = storage::load_recents();
+    if recents.is_empty() {
+        panel = panel.child(
+            gpui::div()
+                .px_2()
+                .py_1()
+                .text_size(px(12.))
+                .text_color(rgb(theme.muted))
+                .child("（无最近文件）"),
+        );
+        return panel.child(separator(theme));
+    }
+    for (index, path) in recents.iter().take(RECENT_MENU_LIMIT).enumerate() {
+        panel = panel.child(menu_row(
+            theme,
+            ("recent", index),
+            &recent_label(path),
+            None,
+            false,
+            MenuCommand::OpenRecent(index),
+            cx,
+        ));
+    }
+    panel = panel.child(separator(theme));
+    panel.child(menu_row(
+        theme,
+        ("recent-clear", 0),
+        "清空最近记录",
+        None,
+        false,
+        MenuCommand::ClearRecents,
+        cx,
+    ))
+}
+
+/// 最近文件显示为「文件名 · 父目录」，过长时按字符截断。
+fn recent_label(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let parent = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty());
+    let label = match parent {
+        Some(parent) => format!("{name}  ·  {parent}"),
+        None => name,
+    };
+    truncate_label(&label, 44)
+}
+
+fn truncate_label(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// 执行一条菜单命令。
@@ -457,6 +597,34 @@ pub(super) fn execute(
         MenuCommand::ToggleComment => {
             window.dispatch_action(Box::new(nn_ui::editor::ToggleComment), cx)
         }
+        MenuCommand::TransformUpper => {
+            window.dispatch_action(Box::new(nn_ui::editor::TransformUpper), cx)
+        }
+        MenuCommand::TransformLower => {
+            window.dispatch_action(Box::new(nn_ui::editor::TransformLower), cx)
+        }
+        MenuCommand::TransformTitle => {
+            window.dispatch_action(Box::new(nn_ui::editor::TransformTitle), cx)
+        }
+        MenuCommand::SortLines => window.dispatch_action(Box::new(nn_ui::editor::SortLines), cx),
+        MenuCommand::DedupeLines => {
+            window.dispatch_action(Box::new(nn_ui::editor::DedupeLines), cx)
+        }
+        MenuCommand::ReverseLines => {
+            window.dispatch_action(Box::new(nn_ui::editor::ReverseLines), cx)
+        }
+        MenuCommand::RemoveBlankLines => {
+            window.dispatch_action(Box::new(nn_ui::editor::RemoveBlankLines), cx)
+        }
+        MenuCommand::TrimTrailingWhitespace => {
+            window.dispatch_action(Box::new(nn_ui::editor::TrimTrailingWhitespace), cx)
+        }
+        MenuCommand::TabsToSpaces => {
+            window.dispatch_action(Box::new(nn_ui::editor::TabsToSpaces), cx)
+        }
+        MenuCommand::SpacesToTabs => {
+            window.dispatch_action(Box::new(nn_ui::editor::SpacesToTabs), cx)
+        }
         MenuCommand::GoToLine => window.dispatch_action(Box::new(crate::GoToLine), cx),
         MenuCommand::GlobalSearch => window.dispatch_action(Box::new(crate::GlobalSearch), cx),
         MenuCommand::ToggleToolbox => window.dispatch_action(Box::new(crate::ToggleToolbox), cx),
@@ -480,6 +648,20 @@ pub(super) fn execute(
         MenuCommand::ThemeDark => root.set_theme_mode("dark", cx),
         MenuCommand::ZoomIn => root.zoom(1.0, cx),
         MenuCommand::ZoomOut => root.zoom(-1.0, cx),
+        MenuCommand::RecentPlaceholder => {}
+        MenuCommand::OpenRecent(index) => {
+            if let Some(path) = storage::load_recents().get(index).cloned()
+                && root.open_path(path, cx)
+            {
+                root.focus_active(window, cx);
+            }
+        }
+        MenuCommand::ClearRecents => {
+            storage::clear_recents();
+            if let Some(editor) = root.active_editor() {
+                editor.update(cx, |editor, cx| editor.set_status("已清空最近文件记录", cx));
+            }
+        }
         MenuCommand::About => {
             if let Some(editor) = root.active_editor() {
                 editor.update(cx, |editor, cx| {
@@ -495,7 +677,7 @@ pub(super) fn execute(
 }
 
 /// 快捷键显示：macOS 用 ⌘，其余平台 Ctrl。
-pub(super) fn shortcut_label(shortcut: Option<&'static str>) -> String {
+pub(super) fn shortcut_label(shortcut: Option<&str>) -> String {
     let Some(shortcut) = shortcut else {
         return String::new();
     };
@@ -540,5 +722,39 @@ mod tests {
             assert_eq!(label, "Ctrl+S");
         }
         assert_eq!(shortcut_label(None), "");
+    }
+
+    #[test]
+    fn recent_labels_are_compact_and_truncated() {
+        assert_eq!(
+            recent_label(Path::new("/home/u/proj/main.rs")),
+            "main.rs  ·  proj"
+        );
+        assert_eq!(recent_label(Path::new("/main.rs")), "main.rs");
+
+        let long = "长".repeat(60);
+        let label = truncate_label(&long, 10);
+        assert_eq!(label.chars().count(), 10);
+        assert!(label.ends_with('…'));
+    }
+
+    #[test]
+    fn file_menu_has_recent_section() {
+        let commands: Vec<MenuCommand> = FILE_MENU.iter().map(|entry| entry.command).collect();
+        assert!(commands.contains(&MenuCommand::RecentPlaceholder));
+        // 最近文件区块位于“快速打开”与“编码”之间
+        let quick = commands
+            .iter()
+            .position(|command| *command == MenuCommand::QuickOpen)
+            .unwrap();
+        let recent = commands
+            .iter()
+            .position(|command| *command == MenuCommand::RecentPlaceholder)
+            .unwrap();
+        let encoding = commands
+            .iter()
+            .position(|command| *command == MenuCommand::Encoding)
+            .unwrap();
+        assert!(quick < recent && recent < encoding);
     }
 }

@@ -3,8 +3,13 @@
 //! [`wrap_selection`] / [`wrap_or_insert_pair`] 是与具体标记无关的包裹
 //! 原语（供 [`super::editing::SmartPairs`] 与上层快捷键复用）；
 //! [`move_lines_up`] / [`move_lines_down`] / [`duplicate_lines`] 为纯行操作。
+//! 文本变换（大小写 / 排序 / 去重 / 缩进转换）同样在这里，全部单事务可撤销。
+
+use std::collections::HashSet;
+use std::ops::Range;
 
 use nn_core::TextDocument;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::history::{CommandKind, History, RopeEdit};
 use crate::selection::Selection;
@@ -202,4 +207,285 @@ pub fn duplicate_lines(
     insert_text(doc, &mut temp_sel, history, &insert_str, now);
     sel.anchor = (old_anchor + shift).min(doc.len_bytes());
     sel.head = (old_head + shift).min(doc.len_bytes());
+}
+
+// ---------------------------------------------------------------------------
+// 文本变换（编辑菜单 / 右键菜单共用；均为单事务）
+// ---------------------------------------------------------------------------
+
+/// 大小写转换模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaseMode {
+    Upper,
+    Lower,
+    Title,
+}
+
+/// 选区所在行块：完整字节区间（含末尾换行）、各行内容、是否带尾随换行。
+fn selected_line_block(doc: &TextDocument, sel: &Selection) -> (Range<usize>, Vec<String>, bool) {
+    let (start_line, end_line) = line_span_for_selection(doc, sel);
+    let start = doc.line_start(start_line);
+    let last_end = doc.line_end(end_line);
+    let end = if end_line + 1 < doc.line_count() {
+        doc.line_start(end_line + 1)
+    } else {
+        last_end
+    };
+    let trailing_newline = end > last_end;
+    let lines = (start_line..=end_line)
+        .map(|line| doc.text_slice(doc.line_start(line)..doc.line_end(line)))
+        .collect();
+    (start..end, lines, trailing_newline)
+}
+
+/// 对选区覆盖的整行块应用变换，文本变化时记为单个事务并重新选中该块。
+fn apply_line_transform(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+    transform: impl FnOnce(Vec<String>) -> Vec<String>,
+) -> bool {
+    let was_collapsed = sel.is_empty();
+    let local = sel
+        .head
+        .saturating_sub(doc.line_start(line_span_for_selection(doc, sel).0));
+    let (range, lines, trailing_newline) = selected_line_block(doc, sel);
+    let new_lines = transform(lines);
+    let text = if new_lines.is_empty() {
+        // 空块（例如删除空行把整段删光）：连同行尾换行一起删除
+        String::new()
+    } else {
+        let mut text = new_lines.join("\n");
+        if trailing_newline {
+            text.push('\n');
+        }
+        text
+    };
+    if doc.text_slice(range.clone()) == text {
+        return false;
+    }
+    replace_range(doc, sel, history, range.clone(), &text, now);
+    *sel = if was_collapsed {
+        Selection::collapsed((range.start + local).min(range.start + text.len()))
+    } else {
+        Selection {
+            anchor: range.start,
+            head: (range.start + text.len()).min(doc.len_bytes()),
+        }
+    };
+    true
+}
+
+/// 大小写转换：有选区转换选区，无选区转换当前行内容；保留选中范围。
+pub fn transform_case(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    mode: CaseMode,
+    now: std::time::Instant,
+) -> bool {
+    let range = if sel.is_empty() {
+        let line = doc.line_of(sel.head.min(doc.len_bytes()));
+        doc.line_start(line)..doc.line_end(line)
+    } else {
+        sel.range()
+    };
+    if range.is_empty() {
+        return false;
+    }
+    let was_collapsed = sel.is_empty();
+    let local = sel.head.saturating_sub(range.start);
+    let original = doc.text_slice(range.clone());
+    let transformed = match mode {
+        CaseMode::Upper => original.to_uppercase(),
+        CaseMode::Lower => original.to_lowercase(),
+        CaseMode::Title => title_case(&original),
+    };
+    if transformed == original {
+        return false;
+    }
+    replace_range(doc, sel, history, range.clone(), &transformed, now);
+    *sel = if was_collapsed {
+        Selection::collapsed((range.start + local).min(range.start + transformed.len()))
+    } else {
+        Selection {
+            anchor: range.start,
+            head: (range.start + transformed.len()).min(doc.len_bytes()),
+        }
+    };
+    true
+}
+
+/// 标题式大小写：每个词首字母大写、其余小写；词界按 UAX-29
+/// （`don't` 不会被拆成 `Don'T`）。
+fn title_case(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (start, word) in text.split_word_bound_indices() {
+        out.push_str(&text[last..start]);
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            if first.is_alphabetic() {
+                out.extend(first.to_uppercase());
+            } else {
+                out.push(first);
+            }
+            out.extend(chars.flat_map(char::to_lowercase));
+        }
+        last = start + word.len();
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+/// 行排序（稳定、按字节序）。
+pub fn sort_lines(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    apply_line_transform(doc, sel, history, now, |mut lines| {
+        lines.sort();
+        lines
+    })
+}
+
+/// 行去重（保留首次出现，删除后续重复）。
+pub fn dedupe_lines(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    apply_line_transform(doc, sel, history, now, |lines| {
+        let mut seen = HashSet::new();
+        lines
+            .into_iter()
+            .filter(|line| seen.insert(line.clone()))
+            .collect()
+    })
+}
+
+/// 反转行顺序。
+pub fn reverse_lines(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    apply_line_transform(doc, sel, history, now, |mut lines| {
+        lines.reverse();
+        lines
+    })
+}
+
+/// 删除空白行（只含空格 / Tab 的行也视为空白）。
+pub fn remove_blank_lines(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    apply_line_transform(doc, sel, history, now, |lines| {
+        lines
+            .into_iter()
+            .filter(|line| !line.trim().is_empty())
+            .collect()
+    })
+}
+
+/// 修剪行尾空白（空格 / Tab）。
+pub fn trim_trailing_whitespace(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    apply_line_transform(doc, sel, history, now, |lines| {
+        lines
+            .into_iter()
+            .map(|line| line.trim_end_matches([' ', '\t']).to_string())
+            .collect()
+    })
+}
+
+/// 前导空白长度（字节）。
+fn leading_whitespace_len(line: &str) -> usize {
+    line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+/// Tab 缩进转空格：只改**前导** Tab，每个 Tab 展开为 `tab_width` 个空格。
+pub fn tabs_to_spaces(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    tab_width: usize,
+    now: std::time::Instant,
+) -> bool {
+    let width = tab_width.max(1);
+    apply_line_transform(doc, sel, history, now, |lines| {
+        lines
+            .into_iter()
+            .map(|line| {
+                let lead_len = leading_whitespace_len(&line);
+                let (lead, rest) = line.split_at(lead_len);
+                let mut out = String::with_capacity(line.len() + width);
+                for ch in lead.chars() {
+                    if ch == '\t' {
+                        for _ in 0..width {
+                            out.push(' ');
+                        }
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                out.push_str(rest);
+                out
+            })
+            .collect()
+    })
+}
+
+/// 空格缩进转 Tab：前导空格每 `tab_width` 个合并成一个 Tab，余数保留为空格。
+pub fn spaces_to_tabs(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    tab_width: usize,
+    now: std::time::Instant,
+) -> bool {
+    let width = tab_width.max(1);
+    apply_line_transform(doc, sel, history, now, |lines| {
+        lines
+            .into_iter()
+            .map(|line| {
+                let lead_len = leading_whitespace_len(&line);
+                let (lead, rest) = line.split_at(lead_len);
+                let mut out = String::with_capacity(line.len());
+                let mut spaces = 0;
+                let flush = |out: &mut String, spaces: &mut usize| {
+                    for _ in 0..(*spaces / width) {
+                        out.push('\t');
+                    }
+                    for _ in 0..(*spaces % width) {
+                        out.push(' ');
+                    }
+                    *spaces = 0;
+                };
+                for ch in lead.chars() {
+                    if ch == ' ' {
+                        spaces += 1;
+                    } else {
+                        flush(&mut out, &mut spaces);
+                        out.push(ch);
+                    }
+                }
+                flush(&mut out, &mut spaces);
+                out.push_str(rest);
+                out
+            })
+            .collect()
+    })
 }

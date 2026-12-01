@@ -220,6 +220,15 @@ impl RenderOnce for SearchBar {
                         }),
                     }))
                     .child(pill(Pill {
+                        id: "find-selection",
+                        label: "选区内".into(),
+                        active: state.in_selection,
+                        on_click: Box::new(|this, window, cx| {
+                            this.toggle_search_in_selection(cx);
+                            refocus_query(this, window, cx);
+                        }),
+                    }))
+                    .child(pill(Pill {
                         id: "find-close",
                         label: "×".into(),
                         active: false,

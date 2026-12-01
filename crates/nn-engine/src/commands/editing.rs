@@ -56,6 +56,47 @@ pub fn move_word_right(doc: &TextDocument, sel: &mut Selection, extend: bool) {
     settled(sel, cursor::word_right(doc, sel.head), extend);
 }
 
+/// PageUp：按视口可容纳的逻辑行数上移（至少 1 行）。
+pub fn move_page_up(
+    doc: &TextDocument,
+    sel: &mut Selection,
+    lines: usize,
+    desired_col: usize,
+    extend: bool,
+) {
+    let line = doc.line_of(sel.head).saturating_sub(lines.max(1));
+    settled(sel, doc.offset_at_col(line, desired_col), extend);
+}
+
+/// PageDown：按视口可容纳的逻辑行数下移（至少 1 行，钳到末行）。
+pub fn move_page_down(
+    doc: &TextDocument,
+    sel: &mut Selection,
+    lines: usize,
+    desired_col: usize,
+    extend: bool,
+) {
+    let line = (doc.line_of(sel.head) + lines.max(1)).min(doc.line_count().saturating_sub(1));
+    settled(sel, doc.offset_at_col(line, desired_col), extend);
+}
+
+/// Ctrl+Home：文档开头。
+pub fn move_document_start(sel: &mut Selection, extend: bool) {
+    settled(sel, 0, extend);
+}
+
+/// Ctrl+End：文档末尾。
+pub fn move_document_end(doc: &TextDocument, sel: &mut Selection, extend: bool) {
+    settled(sel, doc.len_bytes(), extend);
+}
+
+/// Ctrl+L：选中整行（含行尾换行；末行不含额外换行）。
+pub fn select_line(doc: &TextDocument, sel: &mut Selection) {
+    let range = cursor::line_range(doc, sel.head);
+    sel.anchor = range.start;
+    sel.head = range.end;
+}
+
 /// 全选。
 pub fn select_all(doc: &TextDocument, sel: &mut Selection) {
     sel.anchor = 0;

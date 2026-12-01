@@ -61,6 +61,7 @@ actions!(
         ZoomOut,
         OpenMenuFile,
         OpenMenuEdit,
+        OpenMenuText,
         OpenMenuView,
         OpenMenuHelp,
         QuickOpen,
@@ -467,6 +468,7 @@ fn main() {
             let kind = match menu.to_ascii_lowercase().as_str() {
                 "file" | "文件" => Some(menu_bar::MenuKind::File),
                 "edit" | "编辑" => Some(menu_bar::MenuKind::Edit),
+                "text" | "文本" => Some(menu_bar::MenuKind::Text),
                 "view" | "视图" => Some(menu_bar::MenuKind::View),
                 "help" | "帮助" => Some(menu_bar::MenuKind::Help),
                 other => {
@@ -540,6 +542,7 @@ fn app_keybindings() -> Vec<KeyBinding> {
         // 菜单加速键（与常见桌面应用一致）
         KeyBinding::new("alt-f", OpenMenuFile, C),
         KeyBinding::new("alt-e", OpenMenuEdit, C),
+        KeyBinding::new("alt-t", OpenMenuText, C),
         KeyBinding::new("alt-v", OpenMenuView, C),
         KeyBinding::new("alt-h", OpenMenuHelp, C),
     ]
@@ -2253,6 +2256,7 @@ impl gpui::Render for Root {
             })
             .on_action(cx.listener(Self::on_open_menu_file))
             .on_action(cx.listener(Self::on_open_menu_edit))
+            .on_action(cx.listener(Self::on_open_menu_text))
             .on_action(cx.listener(Self::on_open_menu_view))
             .on_action(cx.listener(Self::on_open_menu_help))
             .child(bar)
@@ -2426,6 +2430,10 @@ impl Root {
 
     fn on_open_menu_edit(&mut self, _: &OpenMenuEdit, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_menu(menu_bar::MenuKind::Edit, cx);
+    }
+
+    fn on_open_menu_text(&mut self, _: &OpenMenuText, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_menu(menu_bar::MenuKind::Text, cx);
     }
 
     fn on_open_menu_view(&mut self, _: &OpenMenuView, _: &mut Window, cx: &mut Context<Self>) {

@@ -7,9 +7,13 @@
 //! * ↑/↓ 行级移动并记忆期望列（字符列；像素列在渲染层成型后升级）
 //! * 行首/行尾即 Home/End 语义；文档边界处原地不动
 
+use std::ops::Range;
+
 use unicode_segmentation::UnicodeSegmentation;
 
 use nn_core::TextDocument;
+
+use crate::selection::Selection;
 
 /// 把行内偏移钳到 `[0, text.len()]` 并对齐到字符边界。
 ///
@@ -142,6 +146,71 @@ pub fn line_end(doc: &TextDocument, offset: usize) -> usize {
     doc.line_end(doc.line_of(offset))
 }
 
+/// 双击选词：返回 `offset` 所在词 / 标点 / 空白片段的行内字节区间。
+///
+/// 词界遵循 UAX-29（与 [`word_left`] / [`word_right`] 同一套规则），
+/// 因此 CJK 逐字、拉丁词整体、空白与标点各自成段；点在行尾时取最后一个片段。
+pub fn word_range(doc: &TextDocument, offset: usize) -> Option<Range<usize>> {
+    let line = doc.line_of(offset.min(doc.len_bytes()));
+    let line_start = doc.line_start(line);
+    let line_end = doc.line_end(line);
+    let text = doc.text_slice(line_start..line_end);
+    if text.is_empty() {
+        return None;
+    }
+    // 点在行尾（local == len）时探测最后一个字符；探测点落在多字节字符中间
+    // 也不影响下面的区间判断（只做边界比较）。
+    let local = offset.min(line_end).saturating_sub(line_start);
+    let probe = local.min(text.len().saturating_sub(1));
+    text.split_word_bound_indices()
+        .find(|(start, segment)| probe >= *start && probe < start + segment.len())
+        .map(|(start, segment)| line_start + start..line_start + start + segment.len())
+}
+
+/// 三击 / 选行：整行区间（含行尾换行；文档末行不含额外换行）。
+pub fn line_range(doc: &TextDocument, offset: usize) -> Range<usize> {
+    let line = doc.line_of(offset.min(doc.len_bytes()));
+    let start = doc.line_start(line);
+    let end = if line + 1 < doc.line_count() {
+        doc.line_start(line + 1)
+    } else {
+        doc.line_end(line)
+    };
+    start..end
+}
+
+/// Alt/Ctrl + 拖拽的列选择（矩形选择）：返回 `anchor` 与 `current` 两行之间
+/// 每一行的选区，列范围取两者的字符列区间（含两端之间）。
+///
+/// 列按**字符数**计（与全局坐标约定一致；Tab 的视觉宽度在渲染层处理）。
+/// 行 / 列越界自动钳制；短行退化为行尾的空选区（光标），因此矩形跨过
+/// 不同长度的行也不会 panic。
+pub fn column_selections(
+    doc: &TextDocument,
+    anchor_line: usize,
+    anchor_col: usize,
+    line: usize,
+    col: usize,
+) -> Vec<Selection> {
+    let line_count = doc.line_count();
+    if line_count == 0 {
+        return Vec::new();
+    }
+    let anchor_line = anchor_line.min(line_count - 1);
+    let line = line.min(line_count - 1);
+    let start_line = anchor_line.min(line);
+    let end_line = anchor_line.max(line);
+    let start_col = anchor_col.min(col);
+    let end_col = anchor_col.max(col);
+    (start_line..=end_line)
+        .map(|line| {
+            let anchor = doc.offset_at_col(line, start_col);
+            let head = doc.offset_at_col(line, end_col);
+            Selection { anchor, head }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,5 +267,55 @@ mod tests {
         assert_eq!(down(&d, 4, 0), 5);
         // 乙行 col 1 上 ↑ → 上一行（空行）列钳制到行尾 4
         assert_eq!(up(&d, 6, 1), 4);
+    }
+
+    #[test]
+    fn word_range_selects_words_and_punctuation() {
+        let d = TextDocument::new("hello 世界, foo");
+        // 世界 = 6..12，逐字分界；逗号 = 12..13
+        assert_eq!(word_range(&d, 2), Some(0..5));
+        assert_eq!(word_range(&d, 7), Some(6..9));
+        assert_eq!(word_range(&d, 10), Some(9..12));
+        assert_eq!(word_range(&d, 12), Some(12..13));
+        // 行尾点选 → 取最后一个词
+        assert_eq!(word_range(&d, d.len_bytes()), Some(14..17));
+        // 空白片段
+        assert_eq!(word_range(&d, 5), Some(5..6));
+        // 空行没有可选的片段
+        let empty = TextDocument::new("\n");
+        assert_eq!(word_range(&empty, 0), None);
+    }
+
+    #[test]
+    fn line_range_includes_trailing_newline() {
+        let d = TextDocument::new("aa\nbb\ncc");
+        assert_eq!(line_range(&d, 1), 0..3);
+        assert_eq!(line_range(&d, 4), 3..6);
+        // 末行不含额外换行
+        assert_eq!(line_range(&d, 7), 6..8);
+        // 带尾随换行时，最后一行的区间到文档末尾
+        let trailing = TextDocument::new("aa\n");
+        assert_eq!(line_range(&trailing, 0), 0..3);
+    }
+
+    #[test]
+    fn column_selections_cover_lines_and_clamp_short_lines() {
+        let d = TextDocument::new("abcd\nefgh\nij");
+        // 从第 0 行第 1 列拖到第 2 行第 3 列
+        let sels = column_selections(&d, 0, 1, 2, 3);
+        assert_eq!(sels.len(), 3);
+        assert_eq!(sels[0].range(), 1..3);
+        assert_eq!(sels[1].range(), 6..8);
+        assert_eq!(sels[2].range(), 11..12);
+
+        // 反向拖拽列区间仍然规范化为 start <= end
+        let sels = column_selections(&d, 2, 5, 0, 3);
+        assert_eq!(sels[0].range(), 3..4);
+        assert_eq!(sels[2].range(), 12..12);
+
+        // 同一行拖拽退化为普通选区
+        let sels = column_selections(&d, 0, 0, 0, 4);
+        assert_eq!(sels.len(), 1);
+        assert_eq!(sels[0].range(), 0..4);
     }
 }

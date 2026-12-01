@@ -12,12 +12,15 @@ mod formatting;
 
 pub use editing::{
     SmartPairs, auto_indent, backspace, delete_forward, delete_range, enter, indent_with,
-    insert_smart_text, insert_text, move_down, move_end, move_home, move_left, move_right, move_up,
-    move_word_left, move_word_right, outdent_with, paste, replace_range, select_all,
-    selection_text, settled, smart_backspace, toggle_line_comment,
+    insert_smart_text, insert_text, move_document_end, move_document_start, move_down, move_end,
+    move_home, move_left, move_page_down, move_page_up, move_right, move_up, move_word_left,
+    move_word_right, outdent_with, paste, replace_range, select_all, select_line, selection_text,
+    settled, smart_backspace, toggle_line_comment,
 };
 pub use formatting::{
-    duplicate_lines, move_lines_down, move_lines_up, wrap_or_insert_pair, wrap_selection,
+    CaseMode, dedupe_lines, duplicate_lines, move_lines_down, move_lines_up, remove_blank_lines,
+    reverse_lines, sort_lines, spaces_to_tabs, tabs_to_spaces, transform_case,
+    trim_trailing_whitespace, wrap_or_insert_pair, wrap_selection,
 };
 
 #[cfg(test)]
@@ -367,5 +370,141 @@ mod tests {
         };
         toggle_line_comment(&mut doc, &mut sel, &mut hist, "//", t(1));
         assert_eq!(doc.text(), "\n\n");
+    }
+
+    #[test]
+    fn transform_case_on_selection_and_current_line() {
+        let mut hist = History::new();
+        let mut doc = TextDocument::new("hello world\nsecond line");
+        let mut sel = Selection {
+            anchor: 0,
+            head: 11,
+        };
+        assert!(transform_case(
+            &mut doc,
+            &mut sel,
+            &mut hist,
+            CaseMode::Upper,
+            t(0)
+        ));
+        assert_eq!(doc.text(), "HELLO WORLD\nsecond line");
+        assert_eq!(sel.range(), 0..11);
+
+        hist.undo(&mut doc);
+        assert_eq!(doc.text(), "hello world\nsecond line");
+
+        // 无选区 → 当前行；title 不把 don't 拆成 Don'T
+        let mut doc = TextDocument::new("don't panic");
+        let mut sel = Selection::collapsed(3);
+        assert!(transform_case(
+            &mut doc,
+            &mut sel,
+            &mut hist,
+            CaseMode::Title,
+            t(1000)
+        ));
+        assert_eq!(doc.text(), "Don't Panic");
+
+        let mut doc = TextDocument::new("MiXeD");
+        let mut sel = Selection::collapsed(0);
+        assert!(transform_case(
+            &mut doc,
+            &mut sel,
+            &mut hist,
+            CaseMode::Lower,
+            t(2000)
+        ));
+        assert_eq!(doc.text(), "mixed");
+    }
+
+    #[test]
+    fn line_transforms_are_single_transactions() {
+        let mut hist = History::new();
+        let mut doc = TextDocument::new("b\na\nb\n\n  c  \n");
+        let mut sel = Selection {
+            anchor: 0,
+            head: doc.len_bytes(),
+        };
+        assert!(sort_lines(&mut doc, &mut sel, &mut hist, t(0)));
+        assert_eq!(doc.text(), "\n  c  \na\nb\nb\n");
+
+        assert!(dedupe_lines(&mut doc, &mut sel, &mut hist, t(1000)));
+        assert_eq!(doc.text(), "\n  c  \na\nb\n");
+
+        assert!(remove_blank_lines(&mut doc, &mut sel, &mut hist, t(2000)));
+        assert_eq!(doc.text(), "  c  \na\nb\n");
+
+        assert!(trim_trailing_whitespace(
+            &mut doc,
+            &mut sel,
+            &mut hist,
+            t(3000)
+        ));
+        assert_eq!(doc.text(), "  c\na\nb\n");
+
+        assert!(reverse_lines(&mut doc, &mut sel, &mut hist, t(4000)));
+        assert_eq!(doc.text(), "b\na\n  c\n");
+
+        // 一次 Ctrl+Z 只撤回最后一个事务
+        hist.undo(&mut doc);
+        assert_eq!(doc.text(), "  c\na\nb\n");
+    }
+
+    #[test]
+    fn trim_trailing_whitespace_without_selection_uses_current_line() {
+        let mut hist = History::new();
+        let mut doc = TextDocument::new("a  \nb\t\t\nc");
+        let mut sel = Selection::collapsed(1);
+        assert!(trim_trailing_whitespace(
+            &mut doc,
+            &mut sel,
+            &mut hist,
+            t(0)
+        ));
+        assert_eq!(doc.text(), "a\nb\t\t\nc");
+        // 光标留在原行内，不把整行选区强加给用户
+        assert_eq!(doc.line_of(sel.head), 0);
+    }
+
+    #[test]
+    fn tab_and_space_indent_conversion_roundtrip() {
+        let mut hist = History::new();
+        let mut doc = TextDocument::new("\t\tif x {\n\t    y();\n}");
+        let mut sel = Selection {
+            anchor: 0,
+            head: doc.len_bytes(),
+        };
+        assert!(tabs_to_spaces(&mut doc, &mut sel, &mut hist, 4, t(0)));
+        assert_eq!(doc.text(), "        if x {\n        y();\n}");
+
+        assert!(spaces_to_tabs(&mut doc, &mut sel, &mut hist, 4, t(1000)));
+        assert_eq!(doc.text(), "\t\tif x {\n\t\ty();\n}");
+    }
+
+    #[test]
+    fn page_and_document_movement() {
+        let doc = TextDocument::new("0\n1\n2\n3\n4\n5");
+        let mut sel = Selection::collapsed(4); // 行 2 列 1
+        move_page_down(&doc, &mut sel, 2, 1, false);
+        assert_eq!(doc.line_of(sel.head), 4);
+        move_page_up(&doc, &mut sel, 1, 1, false);
+        assert_eq!(doc.line_of(sel.head), 3);
+
+        move_document_start(&mut sel, false);
+        assert_eq!(sel.head, 0);
+        move_document_end(&doc, &mut sel, false);
+        assert_eq!(sel.head, doc.len_bytes());
+    }
+
+    #[test]
+    fn select_line_includes_newline() {
+        let doc = TextDocument::new("aa\nbb\ncc");
+        let mut sel = Selection::collapsed(4);
+        select_line(&doc, &mut sel);
+        assert_eq!(sel.range(), 3..6);
+        // 末行不吞下一行（也没有下一行）
+        let mut sel = Selection::collapsed(7);
+        select_line(&doc, &mut sel);
+        assert_eq!(sel.range(), 6..8);
     }
 }

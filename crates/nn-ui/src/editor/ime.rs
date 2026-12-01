@@ -164,16 +164,21 @@ impl EntityInputHandler for CodeEditor {
         let had_mark = self.marked_range.is_some();
         let commit_range = self.marked_range.clone().unwrap_or(range);
         // 只在"无组词、无选区、单字符"时走智能配对（自动补括号等）；
-        // 其余（组词提交、粘贴、整段上屏）走普通替换
-        let smart = !had_mark
-            && new_text.chars().count() == 1
-            && self.sel.is_empty()
-            && commit_range.is_empty();
+        // 其余（组词提交、粘贴、整段上屏、多光标有选区）走普通替换。
+        // 单光标沿用协议给的范围（兼容 IME）；多光标必须用**每个光标自己的
+        // 选区**，否则 Ctrl+D 多选时所有光标都会替换主光标那一段。
+        let smart = !had_mark && new_text.chars().count() == 1 && self.sel.is_empty();
+        let multi_cursor = !self.extra_cursors.is_empty();
         self.edit_all(cx, |doc, sel, history| {
             if smart {
                 commands::insert_smart_text(doc, sel, history, &pairs, new_text, now);
             } else {
-                commands::replace_range(doc, sel, history, commit_range.clone(), new_text, now);
+                let range = if had_mark || !multi_cursor {
+                    commit_range.clone()
+                } else {
+                    sel.range()
+                };
+                commands::replace_range(doc, sel, history, range, new_text, now);
             }
         });
         self.marked_range = None;

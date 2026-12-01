@@ -31,6 +31,10 @@ pub struct SearchState {
     pub matches: Vec<Range<usize>>,
     /// 查询是非法正则（只在 use_regex 下可能）。
     pub invalid: bool,
+    /// 是否只在实际选区范围内查找 / 替换（打开面板时的选区快照）。
+    pub in_selection: bool,
+    /// 打开查找面板时的选区快照；之后选中匹配不会改变作用域。
+    pub selection_scope: Option<Range<usize>>,
 }
 
 impl SearchState {
@@ -40,7 +44,7 @@ impl SearchState {
             whole_word: self.whole_word,
             use_regex: self.use_regex,
             preserve_case: false,
-            scope: None,
+            scope: self.selection_scope.clone().filter(|_| self.in_selection),
         }
     }
 }
@@ -65,11 +69,18 @@ impl CodeEditor {
         }
     }
 
-    /// 打开查找面板：非空选区作为初始查询。
+    /// 打开查找面板：非空选区作为初始查询与“选区内查找”的作用域快照。
     pub fn open_search(&mut self, cx: &mut Context<Self>) {
-        let selected = nn_engine::commands::selection_text(&self.doc, &self.sel);
-        if !selected.is_empty() && !selected.contains('\n') {
-            self.search.query = selected;
+        if !self.search.open {
+            let selected_range = (!self.sel.is_empty()).then(|| self.sel.range());
+            self.search.selection_scope = selected_range.clone();
+            self.search.in_selection = false;
+            if let Some(range) = selected_range {
+                let selected = self.doc.text_slice(range);
+                if !selected.is_empty() && !selected.contains('\n') {
+                    self.search.query = selected;
+                }
+            }
         }
         self.search.open = true;
         self.recompute_matches(cx);
@@ -81,6 +92,21 @@ impl CodeEditor {
         self.search.matches.clear();
         self.search.current = 0;
         cx.notify();
+    }
+
+    /// 切换“仅在选区内查找”。作用域取打开面板时的选区快照，
+    /// 后续选中匹配不会把作用域缩成一个匹配。
+    pub fn toggle_search_in_selection(&mut self, cx: &mut Context<Self>) {
+        if self.search.in_selection {
+            self.search.in_selection = false;
+        } else if self.search.selection_scope.is_some() {
+            self.search.in_selection = true;
+        } else {
+            self.status_message = Some("先在编辑器中选中一段文本，再打开查找即可限定选区".into());
+            cx.notify();
+            return;
+        }
+        self.recompute_matches(cx);
     }
 
     // ---- 选项切换 ----

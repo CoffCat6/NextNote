@@ -16,7 +16,7 @@ cargo run --release -p nn-app -- <文件路径>   # 打开文件
 cargo run --release -p nn-app -- a.md b.rs    # 多文件 → 多个标签
 cargo run --release -p nn-app                 # 内置演示文本
 
-NN_SELFTEST=/tmp/report.txt cargo run --release -p nn-app   # 44 项真实窗口自测
+NN_SELFTEST=/tmp/report.txt cargo run --release -p nn-app   # 45 项真实窗口自测
 NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打开查找面板
 ```
 
@@ -32,16 +32,17 @@ NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打�
 | 侧栏 | 文件树按目录懒加载、展开收起、点击打开、当前文件高亮；标签栏 `≡` / `Ctrl+B` 开关，header 可定位当前文件 / 全部收起 / 刷新 / 切换文件夹；右侧分隔条拖拽调宽并持久化，`Ctrl+Shift+E` 聚焦后用方向键导航 |
 | 文件操作 | 文件树右键：打开 / 展开折叠、新建文件 / 文件夹、重命名、删除（删除前确认）、复制路径 / 相对路径、在文件管理器中显示；已打开标签随重命名同步路径，有未保存修改时拒绝删除；已展开目录由 watcher 监听，文件系统变化自动刷新 |
 | 设置 | `Ctrl+,` 模态面板：主题模式与亮/暗主题、字体 / 字号 / 行高、Tab、行号、自动换行、自动保存档位、会话恢复；即时生效并落盘 |
-| 菜单 / 快捷键 | 自绘菜单栏（文件 / 编辑 / 视图 / 帮助），菜单项与快捷键共用动作派发链路 |
+| 菜单 / 快捷键 | 自绘菜单栏（文件 / 编辑 / 文本 / 视图 / 帮助），菜单项与快捷键共用动作派发链路；文件菜单含最近文件动态列表（最多 8 条）与「清空最近记录」 |
 | 标签 | 多标签（每标签独立编辑器 / 撤销栈 / 滚动位置）、点击或 Ctrl+Tab 切换、拖拽排序、Ctrl+W 关闭、Ctrl+N 新建、Ctrl+O 打开、Ctrl+Shift+S 另存为；会话恢复全部标签与光标 |
-| 编辑 | 光标 / 选区（字素级，含 CJK 与 emoji）、撞销重做（事务化，800ms 成组）、智能配对括号、自动缩进、缩进 / 反缩进、行上下移 / 复制行、词移动、`Ctrl+/` 行注释切换、`Ctrl+G` 跳转行、LF / CRLF / CR 切换 |
-| 多光标 | `Ctrl+Alt+↑/↓` 在上下方同列加光标，输入 / 删除 / 回车 / 移动同步作用到全部光标；多光标编辑合并为单个撤销事务，Esc 收起 |
+| 编辑 | 光标 / 选区（字素级，含 CJK 与 emoji）、撞销重做（事务化，800ms 成组）、智能配对括号、自动缩进、缩进 / 反缩进、行上下移 / 复制行、词移动、`Ctrl+/` 行注释切换、`Ctrl+G` 跳转行、LF / CRLF / CR 切换；双击选词 / 三击选行、拖拽出视口自动滚动、PageUp/PageDown、`Ctrl+Home/End`、`Ctrl+L` 选行 |
+| 文本变换 | 「文本」菜单：大小写（含标题式）、行排序 / 去重 / 反转、删除空行、修剪行尾空白、Tab ↔ 空格缩进转换；单事务可撤销 |
+| 多光标 | `Ctrl+Alt+↑/↓` 在上下方同列加光标，`Ctrl+D` 选中下一个相同词；`Alt`/`Ctrl` 单击加光标、`Alt`/`Ctrl` 拖拽列选择；输入 / 删除 / 回车 / 移动同步作用到全部光标；多光标编辑合并为单个撤销事务，Esc 收起 |
 | 右键菜单 | 编辑区域右键：撤销 / 重做、剪切 / 复制 / 粘贴 / 全选、切换行注释、查找、跳转行、折叠 / 展开；右键点选区内保留选区，否则移动光标 |
 | 视觉辅助 | 缩进参考线（按 Tab 宽度分组）；光标紧邻括号时高亮配对双方（嵌套计数、限量扫描） |
 | 工具箱 | 菜单栏右侧「工具箱」按钮 / `Ctrl+Shift+T`：多行输入（内嵌紧凑编辑器）、可滚动结果区、`Ctrl+Enter` 运行、一键插入编辑器 / 复制 / 取编辑器内容 / 清空。`nn-tools` 纯逻辑 crate（一期 + 二期）：JSON 格式化/压缩/校验/JSON↔TOML、正则测试（匹配导航）、Unix 时间戳↔ISO8601、Base64 专用编解码、URL 编解码、MD5/SHA-1/SHA-256/CRC32（文本与文件流式、后台进度）、UUID v4/v7、行级 diff；颜色 HEX/RGB/HSL、JWT 解码（不验签）、Cron 未来运行时间、YAML 校验/格式化/转 JSON |
 | 中文输入 | 完整 `EntityInputHandler` 实现：组词下划线、候选框跟随光标、Wayland / X11 双路径 |
 | 高亮 | syntect 增量状态缓存（逐行缓存 `ParseState + HighlightState`，编辑后从编辑行截断）；41 种语言注册表（扩展名 / shebang / 魔法头判定） |
-| 查找替换 | 大小写 / 全词 / 正则（含 `$1` 反向引用）/ 保留大小写；匹配高亮、循环导航、单次 / 全部替换（可撤销） |
+| 查找替换 | 大小写 / 全词 / 正则（含 `$1` 反向引用）/ 保留大小写、仅在选区内查找；匹配高亮、循环导航、单次 / 全部替换（可撤销） |
 | 编码 | BOM → UTF-8 严格校验 → chardetng 嗅探（GBK / Big5 / Shift-JIS）→ Latin-1 兜底；读写按原编码还原；菜单「编码…」可按指定编码重新加载 / 设置保存编码，恢复快照记录编码与换行 |
 | 持久化 | 原子写盘（临时文件 → fsync → rename，Windows 退避重试）、按标签防抖自动保存与崩溃恢复快照、启动「恢复 / 丢弃」对话框、最近文件、关窗会话 |
 | 外观 | 13 套主题（7 暗 6 亮）按 id 解析、跟随系统亮暗、字体 / 字号 / 行高 / 行号开关 |
@@ -56,11 +57,14 @@ NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打�
 | 快速打开 / 侧栏开关 | `Ctrl+P` / `Ctrl+B` |
 | 聚焦侧栏 | `Ctrl+Shift+E` |
 | 设置 | `Ctrl+,` |
-| 菜单 | `Alt+F` / `Alt+E` / `Alt+V` / `Alt+H` |
+| 菜单 | `Alt+F` / `Alt+E` / `Alt+T` / `Alt+V` / `Alt+H` |
 | 查找 / 折叠 / 展开 | `Ctrl+F` / `Ctrl+Shift+[` / `Ctrl+Shift+]` |
 | 全局搜索 / 多光标 / 工具箱 | `Ctrl+Shift+F` / `Ctrl+Alt+↑↓` / `Ctrl+Shift+T` |
 | 撤销 / 重做 / 全选 | `Ctrl+Z` / `Ctrl+Y` / `Ctrl+A` |
 | 注释 / 跳转行 | `Ctrl+/` / `Ctrl+G` |
+| 选词 / 选行 / 下一个相同词 | 双击 / 三击或 `Ctrl+L` / `Ctrl+D` |
+| 加光标 / 列选择 | `Alt`（或 `Ctrl`）单击 / `Alt`（或 `Ctrl`）拖拽 |
+| 翻页 / 文档首尾 | `PageUp` `PageDown` / `Ctrl+Home` `Ctrl+End` |
 | 放大 / 缩小字号 | `Ctrl+=` / `Ctrl+-` |
 
 ## 架构
@@ -80,7 +84,7 @@ GPUI 的使用被隔离在 `nn-ui` / `nn-app`。
 ## 测试
 
 ```bash
-cargo test --workspace                          # 280 个单元测试
+cargo test --workspace                          # 301 个单元测试
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```

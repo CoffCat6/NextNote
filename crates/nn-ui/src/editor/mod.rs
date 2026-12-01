@@ -38,7 +38,7 @@ use gpui::{
 };
 use nn_core::{EncodingId, Language, LineEnding, TextDocument};
 use nn_engine::commands::SmartPairs;
-use nn_engine::{History, Selection, commands};
+use nn_engine::{History, SearchOptions, Selection, commands, cursor};
 
 use crate::scrollbar::{ScrollState, ScrollbarState};
 use crate::theme::Theme;
@@ -93,6 +93,26 @@ actions!(
         UnfoldAll,
         AddCursorUp,
         AddCursorDown,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
+        DocumentStart,
+        DocumentEnd,
+        SelectDocumentStart,
+        SelectDocumentEnd,
+        SelectLine,
+        SelectNextOccurrence,
+        TransformUpper,
+        TransformLower,
+        TransformTitle,
+        SortLines,
+        DedupeLines,
+        ReverseLines,
+        RemoveBlankLines,
+        TrimTrailingWhitespace,
+        TabsToSpaces,
+        SpacesToTabs,
     ]
 );
 
@@ -282,6 +302,10 @@ pub struct CodeEditor {
     /// 滚动条拖拽状态（跨帧）。
     pub(crate) scrollbar: ScrollbarState,
     pub(crate) is_dragging: Cell<bool>,
+    /// Alt/Ctrl + 拖拽列选择的锚点：(逻辑行, 字符列)；None = 普通拖拽。
+    pub(crate) column_anchor: Option<(usize, usize)>,
+    /// 列选择是否真的拖动过（区分 Alt+单击加光标）。
+    pub(crate) column_dragged: bool,
     pub(crate) dirty: bool,
     pub(crate) status_message: Option<String>,
     pub(crate) hl: highlight::LineHighlighter,
@@ -333,6 +357,8 @@ impl CodeEditor {
             pending_scroll_line: None,
             scrollbar: ScrollbarState::new(),
             is_dragging: Cell::new(false),
+            column_anchor: None,
+            column_dragged: false,
             dirty: false,
             status_message: None,
             layout: std::cell::RefCell::new(None),
@@ -463,6 +489,9 @@ impl CodeEditor {
         self.desired_col.set(0);
         self.history = History::new();
         self.marked_range = None;
+        self.extra_cursors.clear();
+        self.column_anchor = None;
+        self.column_dragged = false;
         self.dirty = false;
         self.hl.reset();
         self.wrap = WrapLayout::default();
@@ -504,6 +533,9 @@ impl CodeEditor {
         self.desired_col.set(0);
         self.history = History::new();
         self.marked_range = None;
+        self.extra_cursors.clear();
+        self.column_anchor = None;
+        self.column_dragged = false;
         self.dirty = true;
         self.hl.reset();
         self.scroll.set_offset(0.0);
@@ -681,6 +713,9 @@ impl CodeEditor {
             anchor: start,
             head: end,
         };
+        self.extra_cursors.clear();
+        self.column_anchor = None;
+        self.column_dragged = false;
         self.sync_desired_col();
         self.ensure_cursor_visible();
         cx.notify();
@@ -917,12 +952,47 @@ impl CodeEditor {
         if self.fold_marker_clicked(event.position, cx) {
             return;
         }
-        // 普通点击退出多光标模式
-        if !self.extra_cursors.is_empty() && !event.modifiers.alt {
-            self.clear_extra_cursors();
-        }
-        self.is_dragging.set(true);
         let offset = self.offset_at(event.position);
+        // 双击选词 / 三击选行：多击不进入拖拽，避免随后的 mouse move 把选区改回单点。
+        if event.click_count >= 2 {
+            self.is_dragging.set(false);
+            self.column_anchor = None;
+            self.column_dragged = false;
+            self.clear_extra_cursors();
+            let range = if event.click_count == 2 {
+                cursor::word_range(&self.doc, offset)
+            } else {
+                Some(cursor::line_range(&self.doc, offset))
+            };
+            if let Some(range) = range {
+                self.sel = Selection {
+                    anchor: range.start,
+                    head: range.end,
+                };
+                self.sync_desired_col();
+                self.unfold_cursor_if_hidden();
+                self.ensure_cursor_visible();
+                cx.notify();
+                return;
+            }
+            // 双击落在空行（没有词片段）：退回下面的普通单击定位。
+        }
+        // Alt / Ctrl（macOS 为 Cmd）单击 = 加光标，拖拽 = 列选择。
+        // 按下时先只记录锚点；mouse up 时若没拖动过再按“加光标”处理。
+        if event.modifiers.alt || event.modifiers.secondary() {
+            let line = self.doc.line_of(offset);
+            let col = self.doc.col_of(offset);
+            self.column_anchor = Some((line, col));
+            self.column_dragged = false;
+            self.is_dragging.set(true);
+            cx.notify();
+            return;
+        }
+        self.column_anchor = None;
+        self.column_dragged = false;
+        // 普通点击退出多光标 / 列选择模式
+        self.clear_extra_cursors();
+        self.is_dragging.set(true);
         if event.modifiers.shift {
             self.sel.head = offset;
             self.sync_desired_col();
@@ -935,15 +1005,99 @@ impl CodeEditor {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_dragging.get() {
+        if self.column_anchor.is_some() {
+            self.autoscroll_for_drag(event.position);
+            self.update_column_selection(event.position);
+            cx.notify();
+        } else if self.is_dragging.get() {
+            self.autoscroll_for_drag(event.position);
             self.sel.head = self.offset_at(event.position);
             cx.notify();
         }
-        _ = event;
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    /// 按锚点与当前鼠标位置重算矩形列选区。
+    ///
+    /// 主选区取鼠标所在行（滚动跟随 / 状态栏行列显示都看它），其余行放进
+    /// 附加光标；鼠标没有真正离开锚点时保持原选区不动（留给 Alt+单击加光标）。
+    fn update_column_selection(&mut self, position: Point<Pixels>) {
+        let Some((anchor_line, anchor_col)) = self.column_anchor else {
+            return;
+        };
+        let offset = self.offset_at(position);
+        let line = self.doc.line_of(offset);
+        let col = self.doc.col_of(offset);
+        if !self.column_dragged && (line, col) == (anchor_line, anchor_col) {
+            return;
+        }
+        self.column_dragged = true;
+        let mut selections =
+            cursor::column_selections(&self.doc, anchor_line, anchor_col, line, col);
+        if selections.is_empty() {
+            return;
+        }
+        let start_line = anchor_line.min(line);
+        let primary = line
+            .saturating_sub(start_line)
+            .min(selections.len().saturating_sub(1));
+        self.sel = selections.remove(primary);
+        self.extra_cursors = selections;
+        self.dedupe_cursors();
+        self.sync_desired_col();
+    }
+
+    /// 拖拽选择到达视口上下边缘时按距离滚动（每次 mouse move 前进 1–6 行）。
+    ///
+    /// GPUI 的 mouse move 只在鼠标移动时到达，因此这里不做定时器；用户继续
+    /// 拖动时会持续滚动，松手即停。
+    fn autoscroll_for_drag(&mut self, position: Point<Pixels>) {
+        let Some(bounds) = self.element_bounds.get() else {
+            return;
+        };
+        let view_h = f32::from(bounds.size.height);
+        if view_h <= 0.0 {
+            return;
+        }
+        let y = f32::from(position.y - bounds.origin.y);
+        // 贴近上下边缘一行内即开始滚动（不必把鼠标拖出窗口）。
+        let edge = self.line_height;
+        let step = if y < edge {
+            -self.line_height * ((edge - y) / self.line_height).ceil().clamp(1.0, 6.0)
+        } else if y > view_h - edge {
+            self.line_height
+                * (((y - (view_h - edge)) / self.line_height)
+                    .ceil()
+                    .clamp(1.0, 6.0))
+        } else {
+            return;
+        };
+        let max_scroll = (self.content_height() - view_h).max(0.0);
+        let scroll = (self.scroll.offset() + step).clamp(0.0, max_scroll);
+        self.scroll.set_offset(scroll);
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.is_dragging.set(false);
+        let Some((line, col)) = self.column_anchor.take() else {
+            return;
+        };
+        let dragged = std::mem::replace(&mut self.column_dragged, false);
+        if dragged {
+            return;
+        }
+        // Alt/Ctrl + 单击（没有拖动）：在点击处加一个附加光标。
+        let offset = self.doc.offset_at_col(line, col);
+        if !self
+            .all_cursors()
+            .iter()
+            .any(|cursor| cursor.is_empty() && cursor.head == offset)
+        {
+            self.extra_cursors.push(Selection::collapsed(offset));
+        }
+        self.dedupe_cursors();
+        self.sync_desired_col();
+        self.ensure_cursor_visible();
+        cx.notify();
     }
 
     fn on_scroll_wheel(
@@ -1167,6 +1321,26 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_toggle_comment))
             .on_action(cx.listener(Self::on_add_cursor_up))
             .on_action(cx.listener(Self::on_add_cursor_down))
+            .on_action(cx.listener(Self::on_page_up))
+            .on_action(cx.listener(Self::on_page_down))
+            .on_action(cx.listener(Self::on_select_page_up))
+            .on_action(cx.listener(Self::on_select_page_down))
+            .on_action(cx.listener(Self::on_document_start))
+            .on_action(cx.listener(Self::on_document_end))
+            .on_action(cx.listener(Self::on_select_document_start))
+            .on_action(cx.listener(Self::on_select_document_end))
+            .on_action(cx.listener(Self::on_select_line))
+            .on_action(cx.listener(Self::on_select_next_occurrence))
+            .on_action(cx.listener(Self::on_transform_upper))
+            .on_action(cx.listener(Self::on_transform_lower))
+            .on_action(cx.listener(Self::on_transform_title))
+            .on_action(cx.listener(Self::on_sort_lines))
+            .on_action(cx.listener(Self::on_dedupe_lines))
+            .on_action(cx.listener(Self::on_reverse_lines))
+            .on_action(cx.listener(Self::on_remove_blank_lines))
+            .on_action(cx.listener(Self::on_trim_trailing_whitespace))
+            .on_action(cx.listener(Self::on_tabs_to_spaces))
+            .on_action(cx.listener(Self::on_spaces_to_tabs))
             .on_action(cx.listener(Self::on_find))
             .on_action(cx.listener(Self::on_find_next))
             .on_action(cx.listener(Self::on_find_prev))
@@ -1271,6 +1445,22 @@ impl CodeEditor {
         self.invalidate_from_edit_log();
         cx.emit(EditorEvent::Changed);
         self.after_move(cx);
+    }
+
+    /// `edit` 的布尔变体：命令无实际变化时不标脏、不发事件。
+    fn edit_bool(
+        &mut self,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut TextDocument, &mut Selection, &mut History) -> bool,
+    ) -> bool {
+        let changed = run(&mut self.doc, &mut self.sel, &mut self.history);
+        if changed {
+            self.dirty = true;
+            self.invalidate_from_edit_log();
+            cx.emit(EditorEvent::Changed);
+            self.after_move(cx);
+        }
+        changed
     }
 
     /// 多光标编辑：把命令按光标**逆序**（偏移降序）应用到每个光标，
@@ -1392,6 +1582,8 @@ impl CodeEditor {
         if !self.extra_cursors.is_empty() {
             // 多光标优先于查找面板：Esc 先收起附加光标
             self.clear_extra_cursors();
+            self.column_anchor = None;
+            self.column_dragged = false;
             cx.notify();
             return;
         }
@@ -1407,6 +1599,243 @@ impl CodeEditor {
 
     fn on_add_cursor_down(&mut self, _: &AddCursorDown, _: &mut Window, cx: &mut Context<Self>) {
         self.add_cursor_vertically(true, cx);
+    }
+
+    // ---- 翻页 / 文档边界 / 选行 / 选中下一个相同词 ----
+
+    /// 视口可容纳的逻辑行数（至少 1；PageUp/PageDown 用）。
+    fn page_lines(&self) -> usize {
+        let view_h = self
+            .element_bounds
+            .get()
+            .map(|bounds| f32::from(bounds.size.height))
+            .unwrap_or(self.line_height * 20.0);
+        ((view_h / self.line_height).floor() as usize)
+            .saturating_sub(1)
+            .max(1)
+    }
+
+    fn move_pages(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        let lines = self.page_lines();
+        let col = self.desired_col.get();
+        let mut cursors = self.all_cursors();
+        for cursor in &mut cursors {
+            if down {
+                commands::move_page_down(&self.doc, cursor, lines, col, extend);
+            } else {
+                commands::move_page_up(&self.doc, cursor, lines, col, extend);
+            }
+        }
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
+        self.dedupe_cursors();
+        self.after_vertical_move(cx);
+    }
+
+    fn move_to_document_edge(&mut self, end: bool, extend: bool, cx: &mut Context<Self>) {
+        let mut cursors = self.all_cursors();
+        for cursor in &mut cursors {
+            if end {
+                commands::move_document_end(&self.doc, cursor, extend);
+            } else {
+                commands::move_document_start(cursor, extend);
+            }
+        }
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
+        self.dedupe_cursors();
+        self.after_move(cx);
+    }
+
+    fn on_page_up(&mut self, _: &PageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_pages(false, false, cx);
+    }
+
+    fn on_page_down(&mut self, _: &PageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_pages(true, false, cx);
+    }
+
+    fn on_select_page_up(&mut self, _: &SelectPageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_pages(false, true, cx);
+    }
+
+    fn on_select_page_down(&mut self, _: &SelectPageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_pages(true, true, cx);
+    }
+
+    fn on_document_start(&mut self, _: &DocumentStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to_document_edge(false, false, cx);
+    }
+
+    fn on_document_end(&mut self, _: &DocumentEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to_document_edge(true, false, cx);
+    }
+
+    fn on_select_document_start(
+        &mut self,
+        _: &SelectDocumentStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_to_document_edge(false, true, cx);
+    }
+
+    fn on_select_document_end(
+        &mut self,
+        _: &SelectDocumentEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.move_to_document_edge(true, true, cx);
+    }
+
+    fn on_select_line(&mut self, _: &SelectLine, _: &mut Window, cx: &mut Context<Self>) {
+        let mut cursors = self.all_cursors();
+        for cursor in &mut cursors {
+            commands::select_line(&self.doc, cursor);
+        }
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
+        self.dedupe_cursors();
+        self.sync_desired_col();
+        self.after_move(cx);
+    }
+
+    /// Ctrl+D：无选区时选中光标所在词，再按一次把下一个相同文本加入多光标。
+    fn on_select_next_occurrence(
+        &mut self,
+        _: &SelectNextOccurrence,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sel.is_empty() {
+            self.clear_extra_cursors();
+            let Some(range) = cursor::word_range(&self.doc, self.sel.head) else {
+                return;
+            };
+            self.sel = Selection {
+                anchor: range.start,
+                head: range.end,
+            };
+            self.sync_desired_col();
+            self.unfold_cursor_if_hidden();
+            self.ensure_cursor_visible();
+            cx.notify();
+            return;
+        }
+        let text = self.doc.text_slice(self.sel.range());
+        if text.is_empty() {
+            return;
+        }
+        let cursors = self.all_cursors();
+        let max_end = cursors.iter().map(|cursor| cursor.end()).max().unwrap_or(0);
+        let existing: std::collections::HashSet<(usize, usize)> = cursors
+            .iter()
+            .map(|cursor| (cursor.start(), cursor.end()))
+            .collect();
+        let opts = SearchOptions {
+            case_sensitive: true,
+            ..Default::default()
+        };
+        let next = nn_engine::search::find_all_with_search(&self.doc, &text, opts)
+            .into_iter()
+            .find(|range| range.start >= max_end && !existing.contains(&(range.start, range.end)));
+        let Some(next) = next else {
+            return;
+        };
+        self.extra_cursors.push(self.sel);
+        self.sel = Selection {
+            anchor: next.start,
+            head: next.end,
+        };
+        self.dedupe_cursors();
+        self.unfold_cursor_if_hidden();
+        self.ensure_cursor_visible();
+        cx.notify();
+    }
+
+    // ---- 文本变换 ----
+
+    fn on_transform_upper(&mut self, _: &TransformUpper, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::transform_case(doc, sel, history, commands::CaseMode::Upper, now)
+        });
+    }
+
+    fn on_transform_lower(&mut self, _: &TransformLower, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::transform_case(doc, sel, history, commands::CaseMode::Lower, now)
+        });
+    }
+
+    fn on_transform_title(&mut self, _: &TransformTitle, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::transform_case(doc, sel, history, commands::CaseMode::Title, now)
+        });
+    }
+
+    fn on_sort_lines(&mut self, _: &SortLines, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::sort_lines(doc, sel, history, now)
+        });
+    }
+
+    fn on_dedupe_lines(&mut self, _: &DedupeLines, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::dedupe_lines(doc, sel, history, now)
+        });
+    }
+
+    fn on_reverse_lines(&mut self, _: &ReverseLines, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::reverse_lines(doc, sel, history, now)
+        });
+    }
+
+    fn on_remove_blank_lines(
+        &mut self,
+        _: &RemoveBlankLines,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::remove_blank_lines(doc, sel, history, now)
+        });
+    }
+
+    fn on_trim_trailing_whitespace(
+        &mut self,
+        _: &TrimTrailingWhitespace,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::trim_trailing_whitespace(doc, sel, history, now)
+        });
+    }
+
+    fn on_tabs_to_spaces(&mut self, _: &TabsToSpaces, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        let width = self.prefs.tab_width;
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::tabs_to_spaces(doc, sel, history, width, now)
+        });
+    }
+
+    fn on_spaces_to_tabs(&mut self, _: &SpacesToTabs, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        let width = self.prefs.tab_width;
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::spaces_to_tabs(doc, sel, history, width, now)
+        });
     }
 
     fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
@@ -1678,6 +2107,18 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("right", Right, C),
         KeyBinding::new("up", Up, C),
         KeyBinding::new("down", Down, C),
+        KeyBinding::new("pageup", PageUp, C),
+        KeyBinding::new("pagedown", PageDown, C),
+        KeyBinding::new("shift-pageup", SelectPageUp, C),
+        KeyBinding::new("shift-pagedown", SelectPageDown, C),
+        // 文档边界（Home/End 已用于行首尾）
+        KeyBinding::new("secondary-home", DocumentStart, C),
+        KeyBinding::new("secondary-end", DocumentEnd, C),
+        KeyBinding::new("secondary-shift-home", SelectDocumentStart, C),
+        KeyBinding::new("secondary-shift-end", SelectDocumentEnd, C),
+        KeyBinding::new("secondary-l", SelectLine, C),
+        // 选中下一个相同词（首次按下选中光标处词）
+        KeyBinding::new("secondary-d", SelectNextOccurrence, C),
         KeyBinding::new("shift-left", SelectLeft, C),
         KeyBinding::new("shift-right", SelectRight, C),
         KeyBinding::new("shift-up", SelectUp, C),
