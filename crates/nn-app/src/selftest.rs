@@ -753,10 +753,21 @@ fn run_probes(
             root.toolbox_run(cx);
         });
         let yaml_output = root.read(cx).toolbox_output();
+        // Base64 专用工具：编码 / 解码
+        let (b64_encoded, b64_decoded) = root.update(cx, |root, cx| {
+            root.toolbox_select_kind(crate::toolbox::ToolKind::Base64, cx);
+            root.toolbox_set_inputs("hello", "", cx);
+            root.toolbox_run_base64(false, cx);
+            let encoded = root.toolbox_output();
+            root.toolbox_set_inputs(encoded.as_deref().unwrap_or(""), "", cx);
+            root.toolbox_run_base64(true, cx);
+            let decoded = root.toolbox_output();
+            (encoded, decoded)
+        });
         root.update(cx, |root, cx| crate::toolbox::close(root, window, cx));
         let toolbox_closed = !root.read(cx).toolbox_is_open();
         probe(
-            "Ctrl+Shift+T 工具箱（JSON / UUID / 颜色 / Cron / YAML）",
+            "Ctrl+Shift+T 工具箱（JSON / UUID / 颜色 / Cron / YAML / Base64）",
             toolbox_opened
                 && json_result
                     .as_deref()
@@ -771,9 +782,11 @@ fn run_probes(
                 && yaml_output
                     .as_deref()
                     .is_some_and(|text| text.contains("格式正确"))
+                && b64_encoded.as_deref() == Some("aGVsbG8=")
+                && b64_decoded.as_deref() == Some("hello")
                 && toolbox_closed,
             format!(
-                "opened={toolbox_opened} json={json_result:?} uuid_count={uuid_count} color={color_output:?} cron={cron_output:?} yaml={yaml_output:?} closed={toolbox_closed}"
+                "opened={toolbox_opened} json={json_result:?} uuid_count={uuid_count} color={color_output:?} cron={cron_output:?} yaml={yaml_output:?} b64e={b64_encoded:?} b64d={b64_decoded:?} closed={toolbox_closed}"
             ),
         );
         editor.update(cx, |editor, cx| {

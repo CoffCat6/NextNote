@@ -30,6 +30,7 @@ pub(super) enum ToolKind {
     Hash,
     Uuid,
     Diff,
+    Base64,
     Color,
     Jwt,
     Cron,
@@ -37,7 +38,7 @@ pub(super) enum ToolKind {
 }
 
 impl ToolKind {
-    const ALL: [ToolKind; 11] = [
+    const ALL: [ToolKind; 12] = [
         Self::Json,
         Self::Regex,
         Self::Timestamp,
@@ -45,6 +46,7 @@ impl ToolKind {
         Self::Hash,
         Self::Uuid,
         Self::Diff,
+        Self::Base64,
         Self::Color,
         Self::Jwt,
         Self::Cron,
@@ -56,10 +58,11 @@ impl ToolKind {
             Self::Json => "JSON",
             Self::Regex => "正则",
             Self::Timestamp => "时间戳",
-            Self::Codec => "编解码",
+            Self::Codec => "URL",
             Self::Hash => "哈希",
             Self::Uuid => "UUID",
             Self::Diff => "Diff",
+            Self::Base64 => "Base64",
             Self::Color => "颜色",
             Self::Jwt => "JWT",
             Self::Cron => "Cron",
@@ -304,6 +307,30 @@ impl Root {
         if let Some(state) = self.toolbox.as_mut() {
             state.output.clear();
             state.is_error = false;
+        }
+        cx.notify();
+    }
+
+    /// Base64 专用：主输入即待处理文本，编码 / 解码由按钮决定。
+    pub(super) fn toolbox_run_base64(&mut self, decode: bool, cx: &mut gpui::Context<Self>) {
+        let Some(state) = self.toolbox.as_ref() else {
+            return;
+        };
+        let main = state.input.read(cx).text();
+        let (output, is_error) = if decode {
+            match tools::base64_decode(&main) {
+                Ok(text) => (text, false),
+                Err(err) => (err, true),
+            }
+        } else {
+            (tools::base64_encode(&main), false)
+        };
+        if let Some(state) = self.toolbox.as_mut() {
+            state.output = output;
+            state.is_error = is_error;
+            state.regex_matches.clear();
+            state.regex_cursor = 0;
+            state.progress = None;
         }
         cx.notify();
     }
@@ -577,11 +604,9 @@ fn run_tool(kind: ToolKind, main: String, second: String) -> (String, bool) {
         }
         ToolKind::Codec => {
             let result = match second.trim() {
-                "b64e" | "" => Ok(tools::base64_encode(main)),
-                "b64d" => tools::base64_decode(main),
-                "urle" => Ok(tools::url_encode(main)),
+                "urle" | "" => Ok(tools::url_encode(main)),
                 "urld" => tools::url_decode(main),
-                other => Err(format!("未知子命令 {other:?}（b64e / b64d / urle / urld）")),
+                other => Err(format!("未知子命令 {other:?}（urle / urld）")),
             };
             unwrap_result(result)
         }
@@ -624,6 +649,10 @@ fn run_tool(kind: ToolKind, main: String, second: String) -> (String, bool) {
             }
             (out, false)
         }
+        ToolKind::Base64 => match second.trim() {
+            "decode" | "d" | "b64d" => unwrap_result(tools::base64_decode(main)),
+            _ => (tools::base64_encode(main), false),
+        },
         ToolKind::Color => match tools::convert_color(main) {
             Ok(report) => (
                 format!(
@@ -709,7 +738,7 @@ fn yaml_error(text: &str, message: &str, line: Option<usize>, column: Option<usi
     }
 }
 
-fn regex_button(
+fn action_button(
     theme: nn_ui::Theme,
     id: &'static str,
     label: &'static str,
@@ -841,7 +870,8 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         ToolKind::Json => ("子命令：pretty / compact / validate / toml", "JSON 文本"),
         ToolKind::Regex => ("正则模式", "被测文本"),
         ToolKind::Timestamp => ("留空（自动判断方向）", "Unix 时间戳或 ISO8601"),
-        ToolKind::Codec => ("子命令：b64e / b64d / urle / urld", "输入文本"),
+        ToolKind::Codec => ("子命令：urle / urld（留空即编码）", "原始文本或已编码 URL"),
+        ToolKind::Base64 => ("用下方按钮编码 / 解码", "文本（编码）或 Base64（解码）"),
         ToolKind::Hash => (
             "算法：md5 / sha1 / sha256 / crc32 / all；填 file 对主输入路径计算",
             "被哈希文本或文件路径",
@@ -909,7 +939,29 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
             .child(editor_box(input.clone()))
     };
 
-    let param_area = (kind != ToolKind::Diff).then(|| {
+    let base64_actions = (kind == ToolKind::Base64).then(|| {
+        gpui::div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .child(action_button(
+                theme,
+                "toolbox-b64-encode",
+                "Base64 编码",
+                cx,
+                |root, _window, cx| root.toolbox_run_base64(false, cx),
+            ))
+            .child(action_button(
+                theme,
+                "toolbox-b64-decode",
+                "Base64 解码",
+                cx,
+                |root, _window, cx| root.toolbox_run_base64(true, cx),
+            ))
+    });
+
+    let param_area = (kind != ToolKind::Diff && kind != ToolKind::Base64).then(|| {
         gpui::div()
             .flex()
             .flex_col()
@@ -1094,21 +1146,21 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
                     .text_color(rgb(theme.muted))
                     .child(format!("匹配 {}/{}", regex_cursor + 1, regex_count)),
             )
-            .child(regex_button(
+            .child(action_button(
                 theme,
                 "toolbox-regex-first",
                 "首个",
                 cx,
                 |root, window, cx| root.toolbox_regex_first(window, cx),
             ))
-            .child(regex_button(
+            .child(action_button(
                 theme,
                 "toolbox-regex-prev",
                 "上一个",
                 cx,
                 |root, window, cx| root.toolbox_regex_prev(window, cx),
             ))
-            .child(regex_button(
+            .child(action_button(
                 theme,
                 "toolbox-regex-next",
                 "下一个",
@@ -1215,6 +1267,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         .flex_col()
         .gap_2()
         .child(editor_area)
+        .children(base64_actions)
         .children(param_area)
         .child(buttons)
         .children(regex_nav)
