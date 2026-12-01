@@ -300,6 +300,8 @@ pub struct CodeEditor {
     /// 多光标的附加光标（空 = 单光标）。主光标仍是 `sel`。
     /// Esc / 鼠标点击 / 撤销后清空；编辑命令按逆序应用到全部光标。
     pub(crate) extra_cursors: Vec<Selection>,
+    /// 紧凑模式（工具箱内嵌输入）：隐藏行号槽与底部状态栏，只保留文本区。
+    pub(crate) compact: bool,
 }
 
 impl EventEmitter<EditorEvent> for CodeEditor {}
@@ -342,6 +344,7 @@ impl CodeEditor {
             search: search::SearchState::default(),
             search_inputs: None,
             extra_cursors: Vec::new(),
+            compact: false,
         }
     }
 
@@ -409,6 +412,14 @@ impl CodeEditor {
     pub fn set_show_line_numbers(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.show_line_numbers != show {
             self.show_line_numbers = show;
+            cx.notify();
+        }
+    }
+
+    /// 紧凑模式：隐藏行号槽与状态栏（工具箱等内嵌编辑器用）。
+    pub fn set_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        if self.compact != compact {
+            self.compact = compact;
             cx.notify();
         }
     }
@@ -1024,6 +1035,9 @@ impl CodeEditor {
 
     /// 点击 gutter 的折叠标记时切换；返回是否消费了这次点击。
     fn fold_marker_clicked(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        if self.compact {
+            return false;
+        }
         let Some(bounds) = self.element_bounds.get() else {
             return false;
         };
@@ -1171,29 +1185,31 @@ impl Render for CodeEditor {
                     )),
             )
             .children(search_bar)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_2()
-                    .h(px(22.))
-                    .text_size(px(11.))
-                    .text_color(rgb(theme.muted))
-                    .bg(rgb(theme.surface))
-                    .child(file_label)
-                    .child(self.meta.language.name.to_string())
-                    .child(self.meta.encoding.label().to_string())
-                    .child(self.eol_label().to_string())
-                    .child(format!("行 {line}, 列 {col}"))
-                    .child(format!("{line_count} 行 · {bytes} B"))
-                    .child(div().flex_1())
-                    .children(
-                        status
-                            .or_else(|| self.dirty.then(|| "已修改".to_string()))
-                            .map(|message| div().text_color(rgb(theme.blue)).child(message)),
-                    ),
-            )
+            .when(!self.compact, |editor| {
+                editor.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_2()
+                        .h(px(22.))
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.muted))
+                        .bg(rgb(theme.surface))
+                        .child(file_label)
+                        .child(self.meta.language.name.to_string())
+                        .child(self.meta.encoding.label().to_string())
+                        .child(self.eol_label().to_string())
+                        .child(format!("行 {line}, 列 {col}"))
+                        .child(format!("{line_count} 行 · {bytes} B"))
+                        .child(div().flex_1())
+                        .children(
+                            status
+                                .or_else(|| self.dirty.then(|| "已修改".to_string()))
+                                .map(|message| div().text_color(rgb(theme.blue)).child(message)),
+                        ),
+                )
+            })
     }
 }
 

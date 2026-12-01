@@ -83,7 +83,8 @@ actions!(
         GlobalSearch,
         GlobalSearchAccept,
         GlobalSearchCancel,
-        ToggleToolbox
+        ToggleToolbox,
+        ToolboxRun
     ]
 );
 
@@ -518,6 +519,7 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-g", GoToLine, C),
         KeyBinding::new("secondary-shift-f", GlobalSearch, C),
         KeyBinding::new("secondary-shift-t", ToggleToolbox, C),
+        KeyBinding::new("secondary-enter", ToolboxRun, C),
         KeyBinding::new("secondary-b", ToggleSidebar, C),
         KeyBinding::new("secondary-shift-e", FocusSidebar, C),
         // 侧栏获得焦点后的树导航（只在该上下文生效，不影响编辑器）
@@ -2222,6 +2224,7 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_global_search_accept))
             .on_action(cx.listener(Self::on_global_search_cancel))
             .on_action(cx.listener(Self::on_toggle_toolbox))
+            .on_action(cx.listener(Self::on_toolbox_run))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_focus_sidebar))
             .on_action(cx.listener(Self::on_sidebar_up))
@@ -2525,6 +2528,12 @@ impl Root {
             return;
         }
         toolbox::open(self, window, cx);
+    }
+
+    fn on_toolbox_run(&mut self, _: &ToolboxRun, _: &mut Window, cx: &mut Context<Self>) {
+        if self.toolbox.is_some() {
+            self.toolbox_run(cx);
+        }
     }
 }
 

@@ -5,11 +5,13 @@
 //! 键位 `Ctrl+Shift+T` 打开 / 关闭。
 
 use gpui::{
-    CursorStyle, Entity, Focusable, MouseButton, MouseDownEvent, Subscription, Task, prelude::*,
-    px, rgb, rgba,
+    ClipboardItem, CursorStyle, Entity, Focusable, MouseButton, MouseDownEvent, ScrollHandle,
+    Subscription, Task, prelude::*, px, rgb, rgba,
 };
+use nn_core::{EncodingId, LineEnding, TextDocument, detect_language};
 use nn_tools as tools;
 use nn_ui::text_input::{TextInput, TextInputChanged};
+use nn_ui::{CodeEditor, DocumentMeta, EditorEvent, EditorPrefs};
 
 use crate::Root;
 
@@ -63,13 +65,16 @@ impl ToolKind {
 
 pub(super) struct ToolboxState {
     kind: ToolKind,
-    /// 输入框（各工具共用：主输入或正则模式 / diff 旧文本）。
-    input: Entity<TextInput>,
-    /// 第二输入（正则的模式 / diff 的新文本）。
-    pub(super) input2: Entity<TextInput>,
+    /// 主输入：多行编辑器（JSON / YAML / diff 旧文本等）。
+    pub(super) input: Entity<CodeEditor>,
+    /// 第二多行输入（仅 Diff 的「新文本」使用；其他工具不渲染）。
+    pub(super) input2: Entity<CodeEditor>,
+    /// 短参数输入（子命令 / 正则模式 / 算法 / 数量）。
+    pub(super) param: Entity<TextInput>,
     /// 输出（结果文本或错误信息）。
     pub(super) output: String,
     is_error: bool,
+    output_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
     /// 后台任务（大文件哈希等），Drop 即取消。
     _task: Option<Task<()>>,
@@ -84,6 +89,10 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
         return;
     }
     let theme = root.theme;
+    let mut prefs = root.prefs.clone();
+    prefs.font_size = 12.0;
+    prefs.line_height = 18.0;
+    prefs.word_wrap = false;
     let selection = root
         .active_editor()
         .map(|editor| {
@@ -95,64 +104,78 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
             }
         })
         .unwrap_or_default();
-    let (input, input2, subscriptions) = make_inputs(theme, selection, String::new(), cx);
+    let input = make_editor(&theme, &prefs, &selection, "input.json", cx);
+    let input2 = make_editor(&theme, &prefs, "", "input.txt", cx);
+    let param = {
+        cx.new(|cx| {
+            let mut field = TextInput::new("参数 / 子命令", cx);
+            field.set_theme(theme, cx);
+            field
+        })
+    };
+    let subscriptions = vec![
+        cx.subscribe(&input, |root: &mut Root, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Changed) {
+                clear_output(root, cx);
+            }
+        }),
+        cx.subscribe(&input2, |root: &mut Root, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Changed) {
+                clear_output(root, cx);
+            }
+        }),
+        cx.subscribe(&param, |root: &mut Root, _, _: &TextInputChanged, cx| {
+            clear_output(root, cx);
+        }),
+    ];
     root.open_menu = None;
     root.toolbox = Some(ToolboxState {
         kind: ToolKind::Json,
-        input,
+        input: input.clone(),
         input2,
+        param,
         output: String::new(),
         is_error: false,
+        output_scroll: ScrollHandle::new(),
         _subscriptions: subscriptions,
         _task: None,
     });
-    let focus = root
-        .toolbox
-        .as_ref()
-        .unwrap()
-        .input
-        .read(cx)
-        .focus_handle(cx);
+    let focus = input.read(cx).focus_handle(cx);
     window.focus(&focus);
     cx.notify();
 }
 
-fn make_inputs(
-    theme: nn_ui::Theme,
-    main: String,
-    second: String,
+fn make_editor(
+    theme: &nn_ui::Theme,
+    prefs: &EditorPrefs,
+    text: &str,
+    path: &str,
     cx: &mut gpui::Context<Root>,
-) -> (Entity<TextInput>, Entity<TextInput>, Vec<Subscription>) {
-    let main2 = main.clone();
-    let input = cx.new(move |cx| {
-        let mut field = TextInput::new("输入…", cx);
-        field.set_theme(theme, cx);
-        if !main2.is_empty() {
-            field.set_content(main2, cx);
-        }
-        field
-    });
-    let second2 = second.clone();
-    let input2 = cx.new(move |cx| {
-        let mut field = TextInput::new("第二输入…", cx);
-        field.set_theme(theme, cx);
-        if !second2.is_empty() {
-            field.set_content(second2, cx);
-        }
-        field
-    });
-    // 输入变化即清空旧结果（结果由「运行」或即时工具产出）
-    let subscriptions =
-        vec![
-            cx.subscribe(&input, |root: &mut Root, _, _: &TextInputChanged, cx| {
-                if let Some(state) = root.toolbox.as_mut() {
-                    state.output.clear();
-                    state.is_error = false;
-                    cx.notify();
-                }
-            }),
-        ];
-    (input, input2, subscriptions)
+) -> Entity<CodeEditor> {
+    let doc = TextDocument::new(text);
+    let meta = DocumentMeta {
+        path: None,
+        encoding: EncodingId::Utf8,
+        eol: LineEnding::Lf,
+        language: detect_language(path, ""),
+    };
+    let theme = *theme;
+    let prefs = prefs.clone();
+    cx.new(move |cx| {
+        let mut editor = CodeEditor::new(doc, meta, theme, cx);
+        editor.set_compact(true, cx);
+        editor.set_show_line_numbers(false, cx);
+        editor.set_prefs(prefs, cx);
+        editor
+    })
+}
+
+fn clear_output(root: &mut Root, cx: &mut gpui::Context<Root>) {
+    if let Some(state) = root.toolbox.as_mut() {
+        state.output.clear();
+        state.is_error = false;
+        cx.notify();
+    }
 }
 
 pub(super) fn close(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
@@ -171,6 +194,16 @@ impl Root {
         state.kind = kind;
         state.output.clear();
         state.is_error = false;
+        // 主输入按工具切换语法高亮（JSON / YAML / 纯文本）
+        let path = match kind {
+            ToolKind::Json => "input.json",
+            ToolKind::Yaml => "input.yaml",
+            _ => "input.txt",
+        };
+        let input = state.input.clone();
+        input.update(cx, |editor, cx| {
+            editor.set_path(std::path::PathBuf::from(path), cx)
+        });
         cx.notify();
     }
 
@@ -186,10 +219,58 @@ impl Root {
         };
         let input = state.input.clone();
         let input2 = state.input2.clone();
+        let param = state.param.clone();
         let main = main.to_string();
         let second = second.to_string();
-        input.update(cx, move |input, cx| input.set_content(main, cx));
-        input2.update(cx, move |input, cx| input.set_content(second, cx));
+        let second_for_param = second.clone();
+        input.update(cx, move |editor, cx| editor.replace_all_text(&main, cx));
+        input2.update(cx, move |editor, cx| editor.replace_all_text(&second, cx));
+        param.update(cx, move |input, cx| input.set_content(second_for_param, cx));
+        if let Some(state) = self.toolbox.as_mut() {
+            state.output.clear();
+            state.is_error = false;
+        }
+        cx.notify();
+    }
+
+    /// 从当前活动编辑器重新取输入（选区优先，否则全文）。
+    pub(super) fn toolbox_load_from_editor(&mut self, cx: &mut gpui::Context<Self>) {
+        let selection = self
+            .active_editor()
+            .map(|editor| {
+                let e = editor.read(cx);
+                if e.has_selection() {
+                    e.selection_text()
+                } else {
+                    e.text()
+                }
+            })
+            .unwrap_or_default();
+        let Some(state) = self.toolbox.as_ref() else {
+            return;
+        };
+        let input = state.input.clone();
+        input.update(cx, move |editor, cx| {
+            editor.replace_all_text(&selection, cx)
+        });
+        if let Some(state) = self.toolbox.as_mut() {
+            state.output.clear();
+            state.is_error = false;
+        }
+        cx.notify();
+    }
+
+    /// 清空主输入 / 第二输入 / 参数与结果。
+    pub(super) fn toolbox_clear_inputs(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(state) = self.toolbox.as_ref() else {
+            return;
+        };
+        let input = state.input.clone();
+        let input2 = state.input2.clone();
+        let param = state.param.clone();
+        input.update(cx, |editor, cx| editor.replace_all_text("", cx));
+        input2.update(cx, |editor, cx| editor.replace_all_text("", cx));
+        param.update(cx, |input, cx| input.set_content("", cx));
         if let Some(state) = self.toolbox.as_mut() {
             state.output.clear();
             state.is_error = false;
@@ -202,8 +283,12 @@ impl Root {
             return;
         };
         let kind = state.kind;
-        let main = state.input.read(cx).content();
-        let second = state.input2.read(cx).content();
+        let main = state.input.read(cx).text();
+        let second = if kind == ToolKind::Diff {
+            state.input2.read(cx).text()
+        } else {
+            state.param.read(cx).content()
+        };
 
         // 文件哈希：后台线程流式计算，避免大文件卡住 UI
         if kind == ToolKind::Hash && second.trim() == "file" {
@@ -486,12 +571,24 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
     let kind = state.kind;
     let output = state.output.clone();
     let is_error = state.is_error;
+    let output_scroll = state.output_scroll.clone();
+    let mono = root.prefs.font_family.clone();
+    let input = state.input.clone();
+    let input2 = state.input2.clone();
+    let param = state.param.clone();
 
-    // 左侧标签栏
+    let label = |text: &'static str| {
+        gpui::div()
+            .text_size(px(10.))
+            .text_color(rgb(theme.muted))
+            .child(text)
+    };
+
+    // 左侧工具标签
     let mut tabs = gpui::div()
         .flex()
         .flex_col()
-        .w(px(84.))
+        .w(px(92.))
         .flex_shrink_0()
         .gap(px(2.));
     for (index, candidate) in ToolKind::ALL.iter().enumerate() {
@@ -511,6 +608,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
                     theme.surface
                 }))
                 .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(rgb(theme.body_bg)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |root, _: &MouseDownEvent, _, cx| {
@@ -521,18 +619,17 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         );
     }
 
-    // 第二输入的提示文案（随工具变化）
     let (second_hint, main_hint) = match kind {
         ToolKind::Json => ("子命令：pretty / compact / validate / toml", "JSON 文本"),
         ToolKind::Regex => ("正则模式", "被测文本"),
         ToolKind::Timestamp => ("留空（自动判断方向）", "Unix 时间戳或 ISO8601"),
         ToolKind::Codec => ("子命令：b64e / b64d / urle / urld", "输入文本"),
         ToolKind::Hash => (
-            "算法：md5 / sha1 / sha256 / crc32 / all；填 file 对 main 路径计算",
+            "算法：md5 / sha1 / sha256 / crc32 / all；填 file 对主输入路径计算",
             "被哈希文本或文件路径",
         ),
         ToolKind::Uuid => ("数量（默认 1）", "版本：v4（默认）/ v7"),
-        ToolKind::Diff => ("新文本", "旧文本"),
+        ToolKind::Diff => ("", "旧文本"),
         ToolKind::Color => (
             "留空（输出 HEX / RGB / HSL）",
             "颜色：#336699 / rgb(...) / hsl(...)",
@@ -545,107 +642,292 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         ),
     };
 
-    let output_row = gpui::div()
-        .flex_1()
-        .min_h(px(0.))
-        .py_1()
-        .when(!output.is_empty(), |row| {
-            row.child(
+    let editor_box = |entity: Entity<CodeEditor>| {
+        gpui::div()
+            .flex_1()
+            .min_h(px(0.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(theme.overlay))
+            .overflow_hidden()
+            .child(entity)
+    };
+
+    // 编辑区：Diff 并排显示旧 / 新文本，其余工具单块多行输入
+    let editor_area = if kind == ToolKind::Diff {
+        gpui::div()
+            .flex()
+            .gap_2()
+            .h(px(220.))
+            .flex_shrink_0()
+            .child(
                 gpui::div()
-                    .w_full()
-                    .max_h(px(360.))
-                    .overflow_hidden()
-                    .p_2()
-                    .rounded(px(4.))
-                    .bg(rgb(if is_error {
-                        theme.surface
-                    } else {
-                        theme.code_bg
-                    }))
-                    .border_1()
-                    .border_color(rgb(if is_error { theme.red } else { theme.overlay }))
-                    .text_size(px(11.))
-                    .text_color(rgb(if is_error { theme.red } else { theme.fg }))
-                    .child(output.clone()),
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(label("旧文本"))
+                    .child(editor_box(input.clone())),
             )
+            .child(
+                gpui::div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(label("新文本"))
+                    .child(editor_box(input2.clone())),
+            )
+    } else {
+        gpui::div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .h(px(220.))
+            .flex_shrink_0()
+            .child(label(main_hint))
+            .child(editor_box(input.clone()))
+    };
+
+    let param_area = (kind != ToolKind::Diff).then(|| {
+        gpui::div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_shrink_0()
+            .child(label(second_hint))
+            .child(param.clone())
+    });
+
+    let buttons = gpui::div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            gpui::div()
+                .id("toolbox-run")
+                .px_3()
+                .py_1()
+                .rounded(px(4.))
+                .bg(rgb(theme.blue))
+                .text_size(px(12.))
+                .text_color(rgb(theme.bg))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.opacity(0.9))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                        root.toolbox_run(cx);
+                    }),
+                )
+                .child("运行"),
+        )
+        .child(
+            gpui::div()
+                .id("toolbox-insert")
+                .px_3()
+                .py_1()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(theme.overlay))
+                .text_size(px(12.))
+                .text_color(rgb(if output.is_empty() || is_error {
+                    theme.muted
+                } else {
+                    theme.fg
+                }))
+                .cursor(CursorStyle::PointingHand)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                        insert_output(root, window, cx);
+                    }),
+                )
+                .child("插入编辑器"),
+        )
+        .child(
+            gpui::div()
+                .id("toolbox-copy")
+                .px_3()
+                .py_1()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(theme.overlay))
+                .text_size(px(12.))
+                .text_color(rgb(if output.is_empty() {
+                    theme.muted
+                } else {
+                    theme.fg
+                }))
+                .cursor(CursorStyle::PointingHand)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                        if let Some(state) = root.toolbox.as_ref()
+                            && !state.output.is_empty()
+                        {
+                            cx.write_to_clipboard(ClipboardItem::new_string(state.output.clone()));
+                        }
+                    }),
+                )
+                .child("复制结果"),
+        )
+        .child(
+            gpui::div()
+                .id("toolbox-load")
+                .px_3()
+                .py_1()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(theme.overlay))
+                .text_size(px(12.))
+                .text_color(rgb(theme.fg))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(rgb(theme.body_bg)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                        root.toolbox_load_from_editor(cx);
+                    }),
+                )
+                .child("取编辑器"),
+        )
+        .child(
+            gpui::div()
+                .id("toolbox-clear")
+                .px_3()
+                .py_1()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(theme.overlay))
+                .text_size(px(12.))
+                .text_color(rgb(theme.muted))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(rgb(theme.body_bg)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                        root.toolbox_clear_inputs(cx);
+                    }),
+                )
+                .child("清空"),
+        )
+        .child(gpui::div().flex_1())
+        .child(
+            gpui::div()
+                .text_size(px(10.))
+                .text_color(rgb(theme.muted))
+                .child("Ctrl+Enter 运行 · Ctrl+Shift+T 关闭"),
+        );
+
+    let output_lines = output.lines().count();
+    let output_header = gpui::div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(label("结果"))
+        .child(
+            gpui::div()
+                .text_size(px(10.))
+                .text_color(rgb(theme.muted))
+                .child(format!("{output_lines} 行")),
+        )
+        .child(gpui::div().flex_1())
+        .child(
+            gpui::div()
+                .text_size(px(10.))
+                .text_color(rgb(theme.muted))
+                .child(match kind {
+                    ToolKind::Diff => "行级差异",
+                    _ => "纯文本结果",
+                }),
+        );
+
+    let output_empty = output.is_empty();
+    let output_body = gpui::div()
+        .id("toolbox-output")
+        .flex_1()
+        .min_h(px(80.))
+        .overflow_y_scroll()
+        .track_scroll(&output_scroll)
+        .p_2()
+        .rounded(px(4.))
+        .bg(rgb(if is_error {
+            theme.surface
+        } else {
+            theme.code_bg
+        }))
+        .border_1()
+        .border_color(rgb(if is_error { theme.red } else { theme.overlay }))
+        .text_size(px(12.))
+        .font_family(mono)
+        .text_color(rgb(if is_error { theme.red } else { theme.fg }))
+        .child(if output_empty {
+            gpui::div()
+                .text_color(rgb(theme.muted))
+                .child("运行后结果显示在这里")
+        } else {
+            gpui::div().child(output.clone())
         });
+
+    let header = gpui::div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(34.))
+        .px_1()
+        .border_b_1()
+        .border_color(rgb(theme.overlay))
+        .child(
+            gpui::div()
+                .text_size(px(14.))
+                .text_color(rgb(theme.fg))
+                .child("工具箱"),
+        )
+        .child(
+            gpui::div()
+                .text_size(px(11.))
+                .text_color(rgb(theme.muted))
+                .child(kind.label()),
+        )
+        .child(gpui::div().flex_1())
+        .child(
+            gpui::div()
+                .id("toolbox-close")
+                .px_2()
+                .rounded(px(3.))
+                .text_size(px(16.))
+                .text_color(rgb(theme.muted))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                        close(root, window, cx);
+                    }),
+                )
+                .child("×"),
+        );
 
     let body = gpui::div()
         .flex_1()
         .min_w(px(0.))
+        .min_h(px(0.))
         .flex()
         .flex_col()
         .gap_2()
-        .child(
-            gpui::div().flex().flex_col().gap_1().child(
-                gpui::div()
-                    .text_size(px(10.))
-                    .text_color(rgb(theme.muted))
-                    .child(main_hint),
-            ),
-        )
-        .child(state.input.clone())
-        .child(
-            gpui::div().flex().flex_col().gap_1().child(
-                gpui::div()
-                    .text_size(px(10.))
-                    .text_color(rgb(theme.muted))
-                    .child(second_hint),
-            ),
-        )
-        .child(state.input2.clone())
-        .child(
-            gpui::div()
-                .flex()
-                .gap_2()
-                .child(
-                    gpui::div()
-                        .id("toolbox-run")
-                        .px_3()
-                        .py_1()
-                        .rounded(px(4.))
-                        .bg(rgb(theme.blue))
-                        .text_size(px(12.))
-                        .text_color(rgb(theme.bg))
-                        .cursor(CursorStyle::PointingHand)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|root, _: &MouseDownEvent, _, cx| {
-                                root.toolbox_run(cx);
-                            }),
-                        )
-                        .child("运行"),
-                )
-                .child(
-                    gpui::div()
-                        .id("toolbox-insert")
-                        .px_3()
-                        .py_1()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(rgb(theme.overlay))
-                        .text_size(px(12.))
-                        .text_color(rgb(if output.is_empty() || is_error {
-                            theme.muted
-                        } else {
-                            theme.fg
-                        }))
-                        .cursor(CursorStyle::PointingHand)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|root, _: &MouseDownEvent, window, cx| {
-                                insert_output(root, window, cx);
-                            }),
-                        )
-                        .child("插入编辑器"),
-                ),
-        )
-        .child(output_row);
+        .child(editor_area)
+        .children(param_area)
+        .child(buttons)
+        .child(output_header)
+        .child(output_body);
 
     let card = gpui::div()
         .id("toolbox")
-        .w(px(480.))
-        .h(px(560.))
+        .w(px(820.))
+        .h(px(640.))
         .p_3()
         .rounded(px(8.))
         .bg(rgb(theme.surface))
@@ -653,13 +935,22 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         .border_color(rgb(theme.overlay))
         .shadow_lg()
         .flex()
-        .gap_3()
+        .flex_col()
+        .gap_2()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
         )
-        .child(tabs)
-        .child(body);
+        .child(header)
+        .child(
+            gpui::div()
+                .flex()
+                .flex_1()
+                .min_h(px(0.))
+                .gap_3()
+                .child(tabs)
+                .child(body),
+        );
 
     Some(
         gpui::div()
@@ -668,9 +959,8 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
             .left(px(0.))
             .size_full()
             .flex()
-            .items_start()
+            .items_center()
             .justify_center()
-            .pt(px(80.))
             .bg(rgba(theme.modal_backdrop))
             .on_mouse_down(
                 MouseButton::Left,

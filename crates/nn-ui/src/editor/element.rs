@@ -75,7 +75,16 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let (line_count, line_height, font_size, mono_font, theme, wrap_enabled, show_line_numbers) = {
+        let (
+            line_count,
+            line_height,
+            font_size,
+            mono_font,
+            theme,
+            wrap_enabled,
+            show_line_numbers,
+            compact,
+        ) = {
             let e = self.editor.read(cx);
             (
                 e.doc.line_count(),
@@ -85,6 +94,7 @@ impl Element for EditorElement {
                 e.theme,
                 e.prefs.word_wrap,
                 e.show_line_numbers,
+                e.compact,
             )
         };
 
@@ -103,7 +113,9 @@ impl Element for EditorElement {
         let zero = window
             .text_system()
             .shape_line("0".into(), font_px, &muted_run, None);
-        let gutter_w = if show_line_numbers {
+        let gutter_w = if compact {
+            px(0.)
+        } else if show_line_numbers {
             // 左侧留出折叠标记（约 14px），随后才是行号
             zero.width * (digits.max(2) as f32) + px(32.)
         } else {
@@ -213,9 +225,13 @@ impl Element for EditorElement {
                     .shape_line(number_text.into(), font_px, &number_run, None);
             let fold = {
                 let e = self.editor.read(cx);
-                e.folds
-                    .start_at(line)
-                    .map(|range| (range.end, e.folds.is_folded(line)))
+                (!e.compact)
+                    .then(|| {
+                        e.folds
+                            .start_at(line)
+                            .map(|range| (range.end, e.folds.is_folded(line)))
+                    })
+                    .flatten()
             };
             let marker = fold.map(|(_, folded)| {
                 let glyph = if folded { "v" } else { ">" };

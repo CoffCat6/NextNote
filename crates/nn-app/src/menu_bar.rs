@@ -296,6 +296,41 @@ pub(super) fn bar(root: &Root, cx: &mut gpui::Context<Root>) -> gpui::Div {
                 .child(kind.label()),
         );
     }
+    // 右侧独立工具箱入口（与左侧菜单并列，不占菜单下拉定位）
+    bar = bar.child(gpui::div().flex_1()).child(
+        gpui::div()
+            .id("menu-toolbox")
+            .h_full()
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_1()
+            .border_l_1()
+            .border_color(rgb(theme.overlay))
+            .text_size(px(12.))
+            .text_color(rgb(if root.toolbox.is_some() {
+                theme.blue
+            } else {
+                theme.muted
+            }))
+            .bg(rgb(if root.toolbox.is_some() {
+                theme.body_bg
+            } else {
+                theme.surface
+            }))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                    if root.modal_open() && root.toolbox.is_none() {
+                        return;
+                    }
+                    window.dispatch_action(Box::new(crate::ToggleToolbox), cx);
+                }),
+            )
+            .child("工具箱"),
+    );
     bar
 }
 

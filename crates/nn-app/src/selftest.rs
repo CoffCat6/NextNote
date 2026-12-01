@@ -717,12 +717,9 @@ fn run_probes(
         });
         root.update(cx, |root, cx| crate::toolbox::open(root, window, cx));
         let toolbox_opened = root.read(cx).toolbox_is_open();
-        // 输入框已带编辑器全文；第二输入指定 validate 子命令
+        // 输入框已带编辑器全文；参数输入指定 validate 子命令
         root.update(cx, |root, cx| {
-            if let Some(state) = root.toolbox.as_ref() {
-                let input2 = state.input2.clone();
-                input2.update(cx, |input, cx| input.set_content("validate", cx));
-            }
+            root.toolbox_set_inputs("{\"k\": \"v\"}", "validate", cx)
         });
         root.update(cx, |root, cx| root.toolbox_run(cx));
         let json_result = root.read(cx).toolbox_output();
@@ -730,12 +727,7 @@ fn run_probes(
         root.update(cx, |root, cx| {
             root.toolbox_select_kind(crate::toolbox::ToolKind::Uuid, cx)
         });
-        root.update(cx, |root, cx| {
-            if let Some(state) = root.toolbox.as_ref() {
-                let input2 = state.input2.clone();
-                input2.update(cx, |input, cx| input.set_content("3", cx));
-            }
-        });
+        root.update(cx, |root, cx| root.toolbox_set_inputs("v4", "3", cx));
         root.update(cx, |root, cx| root.toolbox_run(cx));
         let uuid_output = root.read(cx).toolbox_output();
         let uuid_count = uuid_output
