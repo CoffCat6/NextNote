@@ -645,7 +645,15 @@ async fn soft_wrap_line_geometry_helpers(cx: &mut TestAppContext) {
             .unwrap();
         let len = wrapped.len();
         (
-            super::LineLayout::new(0, 0, len, point(px(0.), px(0.)), wrapped),
+            super::LineLayout::new(
+                0,
+                0,
+                len,
+                text.to_string(),
+                point(px(0.), px(0.)),
+                wrapped,
+                0.0,
+            ),
             len,
         )
     });
@@ -1243,5 +1251,134 @@ async fn alt_drag_creates_column_cursors(cx: &mut TestAppContext) {
     assert_eq!(
         editor.read_with(&cx, |e, _| e.text()),
         "Xabcd\nXefgh\nXijkl"
+    );
+}
+
+/// 悬挂缩进：续行（第 2 视觉行起）的 x 起点整体右移 `continuation_indent`，
+/// 命中测试相应扣除缩进（点击缩进区仍归行首）。
+#[gpui::test]
+async fn hanging_indent_shifts_continuation_rows(cx: &mut TestAppContext) {
+    let text = "hello world hello world";
+    let indent = 32.0f32;
+    let (mut cx, _editor) = open(cx, "").await;
+    let layout = cx.update(|window, _| {
+        let run = gpui::TextRun {
+            len: text.len(),
+            font: gpui::font("DejaVu Sans Mono"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let wrapped = window
+            .text_system()
+            .shape_text(
+                text.to_string().into(),
+                px(14.),
+                &[run],
+                Some(px(60.)),
+                None,
+            )
+            .unwrap()
+            .first()
+            .cloned()
+            .unwrap();
+        let len = wrapped.len();
+        super::LineLayout::new(
+            0,
+            0,
+            len,
+            text.to_string(),
+            point(px(0.), px(0.)),
+            wrapped,
+            indent,
+        )
+    });
+    assert!(layout.row_count() >= 2, "应折成多行");
+    // 第一行不缩进；续行行首 x == 缩进
+    assert_eq!(layout.x_for_offset(0, 0, 14.), px(0.));
+    for row in 1..layout.row_count() {
+        let start = layout.rows[row].start;
+        assert_eq!(
+            layout.x_for_offset(start, row, 14.),
+            px(indent),
+            "续行行首应右移缩进"
+        );
+        assert!(
+            f32::from(layout.row_width(row, 14.)) > indent,
+            "续行右边界在缩进之后"
+        );
+        // 点击续行缩进区（x < indent）映射回该行行首
+        assert_eq!(
+            layout.index_for_point(px(indent), row, 14.),
+            start,
+            "点击续行左侧缩进应归该行行首"
+        );
+    }
+}
+
+/// 连字 / 字体回退偏好在 `editor_font()` 上生效。
+#[gpui::test]
+async fn editor_font_applies_ligature_and_fallback_prefs(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "abc").await;
+
+    // 默认：连字开启（不写 calt=0）、无显式回退
+    let default_font = editor.read_with(&cx, |e, _| e.editor_font());
+    assert_eq!(default_font.features.is_calt_enabled(), None);
+    assert!(default_font.fallbacks.is_none());
+
+    // 关闭连字 + 设置回退链
+    editor.update(&mut cx, |e, _| {
+        e.prefs.font_ligatures = false;
+        e.prefs.font_fallbacks = vec!["Noto Sans Mono CJK SC".into(), "DejaVu Sans Mono".into()];
+    });
+    let font = editor.read_with(&cx, |e, _| e.editor_font());
+    assert_eq!(
+        font.features.is_calt_enabled(),
+        Some(false),
+        "关闭连字应写入 calt=0"
+    );
+    let fallbacks = font
+        .fallbacks
+        .as_ref()
+        .map(|f| f.fallback_list().to_vec())
+        .unwrap_or_default();
+    assert_eq!(fallbacks, vec!["Noto Sans Mono CJK SC", "DejaVu Sans Mono"]);
+}
+
+/// 悬挂缩进开启时，渲染层的实际折行行数必须与行高表一致（否则滚动 / 命中错位）。
+#[gpui::test]
+async fn hanging_indent_measurement_matches_rendered_rows(cx: &mut TestAppContext) {
+    let text = format!("    {}", "0123456789".repeat(30));
+    let (mut cx, editor) = open(cx, &text).await;
+    editor.update(&mut cx, |e, cx| {
+        e.set_prefs(
+            super::EditorPrefs {
+                word_wrap: true,
+                wrap_hanging_indent: true,
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let (total_rows, table_rows, rendered) = editor.read_with(&cx, |e, _| {
+        let table_rows = e.wrap.rows_in_line(0) as usize;
+        let rendered = e
+            .layout
+            .borrow()
+            .as_ref()
+            .and_then(|v| v.iter().find(|l| l.line == 0))
+            .map(|l| (l.rows.len(), l.continuation_indent));
+        (e.wrap.total_rows(e.doc.line_count()), table_rows, rendered)
+    });
+    assert!(total_rows > 1, "长缩进行应折成多行：{total_rows}");
+    let (rendered_rows, indent) = rendered.expect("第 0 行应已渲染");
+    assert!(indent > 0.0, "应计算出悬挂缩进");
+    assert_eq!(
+        rendered_rows, table_rows,
+        "绘制行数必须与行高表一致（悬挂缩进测量 / 绘制共用同一收窄宽度）"
     );
 }

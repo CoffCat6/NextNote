@@ -22,6 +22,8 @@ pub(crate) struct PreparedLine {
     pub(crate) number: ShapedLine,
     /// gutter 折叠标记（v 已折叠 / > 可折叠）。
     pub(crate) marker: Option<ShapedLine>,
+    /// 每个样式片段的结束字节（行内偏移）→ 颜色，用于悬挂缩进的自绘文本。
+    pub(crate) color_runs: Vec<(usize, u32)>,
 }
 
 pub(crate) struct PrepaintState {
@@ -79,28 +81,32 @@ impl Element for EditorElement {
             line_count,
             line_height,
             font_size,
-            mono_font,
+            font,
             theme,
             wrap_enabled,
             show_line_numbers,
             compact,
+            tab_width,
+            hanging_indent,
         ) = {
             let e = self.editor.read(cx);
             (
                 e.doc.line_count(),
                 e.line_height,
                 e.font_size,
-                e.mono_font.clone(),
+                e.editor_font(),
                 e.theme,
                 e.prefs.word_wrap,
                 e.show_line_numbers,
                 e.compact,
+                e.prefs.tab_width,
+                e.prefs.wrap_hanging_indent,
             )
         };
 
         // gutter 宽度：按行号位数用等宽 "0" 的实测宽度
         let digits = format!("{}", line_count.max(1)).len();
-        let mono = gpui::font(mono_font);
+        let mono = font.clone();
         let muted_run = [TextRun {
             len: 1,
             font: mono.clone(),
@@ -113,6 +119,7 @@ impl Element for EditorElement {
         let zero = window
             .text_system()
             .shape_line("0".into(), font_px, &muted_run, None);
+        let char_width = f32::from(zero.width).max(1.0);
         let gutter_w = if compact {
             px(0.)
         } else if show_line_numbers {
@@ -135,7 +142,7 @@ impl Element for EditorElement {
             let mut scroll = 0.0;
             let mut wrap_width = text_width;
             self.editor.update(cx, |editor, _| {
-                editor.ensure_wrap_layout(wrap_enabled, text_width, &text_system);
+                editor.ensure_wrap_layout(wrap_enabled, text_width, char_width, &text_system);
                 wrap_width = if wrap_enabled {
                     editor.wrap.width().max(1.0)
                 } else {
@@ -175,7 +182,7 @@ impl Element for EditorElement {
                 continue;
             }
             // 高亮 + 文本（一次 update 内完成，避免重复借用）
-            let (content, runs, start, end) = self.editor.update(cx, |editor, _| {
+            let (content, runs, color_runs, start, end) = self.editor.update(cx, |editor, _| {
                 let start = editor.doc.line_start(line);
                 let end = editor.doc.line_end(line);
                 let content = editor.doc.text_slice(start..end);
@@ -185,12 +192,36 @@ impl Element for EditorElement {
                         .text_slice(editor.doc.line_start(l)..editor.doc.line_end(l))
                 });
                 let runs = spans_to_runs(&spans, &mono, theme.fg);
-                (content, runs, start, end)
+                let mut color_runs = Vec::with_capacity(spans.len());
+                let mut acc = 0usize;
+                for (span, len) in &spans {
+                    if *len == 0 {
+                        continue;
+                    }
+                    acc += *len;
+                    color_runs.push((acc, span.color));
+                }
+                (content, runs, color_runs, start, end)
             });
 
-            let shaped_wrap_width = wrap_enabled.then_some(px(wrap_width));
+            // 悬挂缩进：续行右移占宽，和测量用同一 helper 收窄折行宽度，
+            // 保证绘制行数与行高表（滚动 / 命中测试）一致。
+            let line_indent = super::wrap::continuation_indent(
+                hanging_indent,
+                &content,
+                tab_width,
+                char_width,
+                wrap_width,
+            );
+            let shaped_wrap_width = wrap_enabled.then_some(px((wrap_width - line_indent).max(1.0)));
             let wrapped = text_system
-                .shape_text(content.into(), font_px, &runs, shaped_wrap_width, None)
+                .shape_text(
+                    content.clone().into(),
+                    font_px,
+                    &runs,
+                    shaped_wrap_width,
+                    None,
+                )
                 .ok()
                 .and_then(|wrapped| wrapped.first().cloned());
             let Some(wrapped) = wrapped else {
@@ -213,8 +244,10 @@ impl Element for EditorElement {
                 line,
                 start,
                 end,
+                content,
                 point(text_x, top),
                 wrapped,
+                line_indent,
             ));
             let number_text = format!("{:>width$}", line + 1, width = digits.max(2));
             let mut number_run = muted_run.clone();
@@ -246,6 +279,7 @@ impl Element for EditorElement {
                 layout: layout.clone(),
                 number,
                 marker,
+                color_runs,
             });
             layouts.push(layout);
         }
@@ -253,6 +287,7 @@ impl Element for EditorElement {
         self.editor.update(cx, |editor, _| {
             editor.element_bounds.set(Some(bounds));
             editor.gutter_width.set(f32::from(gutter_w));
+            editor.char_width.set(char_width);
             *editor.layout.borrow_mut() = Some(Rc::new(layouts));
         });
 
@@ -287,6 +322,11 @@ impl Element for EditorElement {
             marked,
             tab_width,
             extra_cursors,
+            show_whitespace,
+            show_trailing_whitespace,
+            show_ruler,
+            ruler_column,
+            char_width,
         ) = {
             let e = self.editor.read(cx);
             let head = e.sel.head.min(e.doc.len_bytes());
@@ -300,6 +340,11 @@ impl Element for EditorElement {
                 e.marked_range.clone(),
                 e.prefs.tab_width,
                 e.extra_cursors.clone(),
+                e.prefs.show_whitespace,
+                e.prefs.show_trailing_whitespace,
+                e.prefs.show_ruler,
+                e.prefs.ruler_column,
+                e.char_width.get(),
             )
         };
         // 括号匹配：光标紧邻括号时高亮配对双方（选区存在时不显示）
@@ -308,6 +353,21 @@ impl Element for EditorElement {
             .flatten();
 
         window.paint_quad(fill(bounds, rgb(theme.body_bg)));
+
+        // 长行标尺：在指定字符列画一条贯穿视口的竖参考线。
+        if show_ruler && ruler_column > 0 {
+            let text_x = bounds.origin.x + px(self.editor.read(cx).gutter_width.get());
+            let ruler_x = text_x + px(ruler_column as f32 * char_width);
+            if ruler_x < bounds.origin.x + bounds.size.width {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(ruler_x, bounds.origin.y),
+                        gpui::size(px(1.), bounds.size.height),
+                    ),
+                    rgb(theme.overlay),
+                ));
+            }
+        }
 
         for line in &prepaint.lines {
             let layout = &line.layout;
@@ -499,18 +559,38 @@ impl Element for EditorElement {
                 }
             }
 
-            // 行文本（WrappedLine 一次画完该逻辑行的所有视觉行）
-            layout
-                .wrapped
-                .paint(
-                    layout.origin,
-                    line_height_px,
-                    TextAlign::Left,
-                    None,
+            // 空白字符点 / Tab 箭头（在文字之下绘制，正好落在空格位）
+            if show_whitespace {
+                paint_whitespace_marks(window, layout, text_x, top, line_height, theme.muted);
+            }
+            // 行尾空白标记：行末空白覆盖一层很淡的底色（红色低透明度，不刺眼）
+            if show_trailing_whitespace {
+                paint_trailing_whitespace(
                     window,
-                    cx,
-                )
-                .ok();
+                    layout,
+                    text_x,
+                    top,
+                    line_height,
+                    (theme.red << 8) | 0x26,
+                );
+            }
+
+            // 行文本：悬挂缩进的多视觉行用自绘（续行右移），其余走 WrappedLine::paint
+            if layout.rows.len() > 1 && layout.continuation_indent > 0.0 {
+                paint_indented_text(window, layout, &line.color_runs, line_height);
+            } else {
+                layout
+                    .wrapped
+                    .paint(
+                        layout.origin,
+                        line_height_px,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .ok();
+            }
 
             // 光标（主光标 + 附加光标）
             if focused {
@@ -584,6 +664,161 @@ fn paint_marked(
             ),
             rgb(color),
         ));
+    }
+}
+
+/// 视觉行右边界 x：`offset` 到达该行末尾时用 `row_width`（避免落到下一行行首）。
+fn edge_x(
+    layout: &LineLayout,
+    offset: usize,
+    row_end: usize,
+    row: usize,
+    line_height: f32,
+) -> Pixels {
+    if offset >= row_end {
+        layout.row_width(row, line_height)
+    } else {
+        layout.x_for_offset(offset, row, line_height)
+    }
+}
+
+/// 绘制空白字符：空格画小方点，Tab 画一条横线（长度即其视觉宽度）。
+fn paint_whitespace_marks(
+    window: &mut Window,
+    layout: &LineLayout,
+    text_x: Pixels,
+    top: Pixels,
+    line_height: f32,
+    color: u32,
+) {
+    for (row, range) in layout.rows.iter().enumerate() {
+        if range.start >= range.end {
+            continue;
+        }
+        let row_top = top + px(row as f32 * line_height);
+        let slice = &layout.text[range.clone()];
+        let mut byte = range.start;
+        for ch in slice.chars() {
+            let w = ch.len_utf8();
+            match ch {
+                ' ' => {
+                    let x0 = layout.x_for_offset(byte, row, line_height);
+                    let x1 = edge_x(layout, byte + w, range.end, row, line_height);
+                    let center = x0 + (x1 - x0) * 0.5;
+                    let dot = px(2.);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(
+                                text_x + center - dot * 0.5,
+                                row_top + px(line_height * 0.5) - dot * 0.5,
+                            ),
+                            gpui::size(dot, dot),
+                        ),
+                        rgb(color),
+                    ));
+                }
+                '\t' => {
+                    let x0 = layout.x_for_offset(byte, row, line_height);
+                    let x1 = edge_x(layout, byte + w, range.end, row, line_height);
+                    let y = row_top + px(line_height * 0.5);
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(text_x + x0 + px(1.), y),
+                            gpui::size((x1 - x0 - px(2.)).max(px(1.)), px(1.)),
+                        ),
+                        rgb(color),
+                    ));
+                }
+                _ => {}
+            }
+            byte += w;
+        }
+    }
+}
+
+/// 行尾空白标记：行末连续空格 / Tab 覆盖一层很淡的背景色（不做醒目红线）。
+fn paint_trailing_whitespace(
+    window: &mut Window,
+    layout: &LineLayout,
+    text_x: Pixels,
+    top: Pixels,
+    line_height: f32,
+    color: u32,
+) {
+    let text = &layout.text;
+    let start_ws = text.trim_end_matches([' ', '\t']).len();
+    if start_ws >= text.len() {
+        return;
+    }
+    for (row, range) in layout.rows.iter().enumerate() {
+        let a = start_ws.max(range.start);
+        let b = text.len().min(range.end);
+        if b <= a {
+            continue;
+        }
+        let x0 = layout.x_for_offset(a, row, line_height);
+        let x1 = edge_x(layout, b, range.end, row, line_height);
+        let y = top + px(row as f32 * line_height) + px(2.);
+        let h = px((line_height - 4.).max(1.));
+        window.paint_quad(fill(
+            Bounds::new(point(text_x + x0, y), gpui::size((x1 - x0).max(px(1.)), h)),
+            rgba(color),
+        ));
+    }
+}
+
+/// 悬挂缩进行的自绘文本：逐字形绘制，续行按 `continuation_indent` 右移。
+///
+/// 与 `WrappedLine::paint` 的区别仅在于换行后 x 起点额外加上续行缩进；
+/// 颜色取自高亮片段（`color_runs`），字形 / 字体由 shape 结果直接复用。
+fn paint_indented_text(
+    window: &mut Window,
+    layout: &LineLayout,
+    color_runs: &[(usize, u32)],
+    line_height: f32,
+) {
+    let wrapped = &layout.wrapped;
+    let font_size = wrapped.font_size();
+    let ascent = f32::from(wrapped.ascent());
+    let descent = f32::from(wrapped.descent());
+    let padding_top = (line_height - ascent - descent) / 2.0;
+    let boundaries = wrapped.wrap_boundaries();
+    let text_x = layout.origin.x;
+    let top = layout.origin.y;
+    let mut row = 0usize;
+    let mut row_start_x = px(0.);
+    let resolve = |index: usize| -> Hsla {
+        for (end, color) in color_runs {
+            if index < *end {
+                return rgb(*color).into();
+            }
+        }
+        rgb(0xffffff).into()
+    };
+    for (run_ix, run) in wrapped.runs().iter().enumerate() {
+        for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+            if boundaries
+                .get(row)
+                .is_some_and(|b| b.run_ix == run_ix && b.glyph_ix == glyph_ix)
+            {
+                row += 1;
+                row_start_x = glyph.position.x;
+            }
+            let indent = if row > 0 {
+                px(layout.continuation_indent)
+            } else {
+                px(0.)
+            };
+            let x = text_x + indent + (glyph.position.x - row_start_x);
+            let y = top + px(row as f32 * line_height) + px(padding_top + ascent);
+            let origin = point(x, y);
+            let color = resolve(glyph.index);
+            if glyph.is_emoji {
+                let _ = window.paint_emoji(origin, run.font_id, glyph.id, font_size);
+            } else {
+                let _ = window.paint_glyph(origin, run.font_id, glyph.id, font_size, color);
+            }
+        }
     }
 }
 

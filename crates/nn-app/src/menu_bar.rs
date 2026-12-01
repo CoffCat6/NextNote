@@ -109,6 +109,10 @@ pub(super) enum MenuCommand {
     SetEolCr,
     Settings,
     ToggleLineNumbers,
+    ToggleWhitespace,
+    ToggleTrailingWhitespace,
+    ToggleRuler,
+    ToggleHangingIndent,
     ThemeSystem,
     ThemeLight,
     ThemeDark,
@@ -126,6 +130,10 @@ pub(super) enum MenuCommand {
 enum Check {
     None,
     LineNumbers,
+    Whitespace,
+    TrailingWhitespace,
+    Ruler,
+    HangingIndent,
     Sidebar,
     Theme(&'static str),
     Eol(&'static str),
@@ -231,6 +239,25 @@ const VIEW_MENU: &[MenuEntry] = &[
         MenuCommand::ToggleLineNumbers,
         Check::LineNumbers,
         true,
+    ),
+    check_item(
+        "显示空白字符",
+        MenuCommand::ToggleWhitespace,
+        Check::Whitespace,
+        false,
+    ),
+    check_item(
+        "行尾空白标记",
+        MenuCommand::ToggleTrailingWhitespace,
+        Check::TrailingWhitespace,
+        false,
+    ),
+    check_item("长行标尺", MenuCommand::ToggleRuler, Check::Ruler, false),
+    check_item(
+        "悬挂缩进",
+        MenuCommand::ToggleHangingIndent,
+        Check::HangingIndent,
+        false,
     ),
     check_item("侧边栏", MenuCommand::ToggleSidebar, Check::Sidebar, false),
     item(
@@ -423,6 +450,10 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
         let checked = match entry.check {
             Check::None => false,
             Check::LineNumbers => settings.show_line_numbers,
+            Check::Whitespace => settings.show_whitespace,
+            Check::TrailingWhitespace => settings.show_trailing_whitespace,
+            Check::Ruler => settings.show_ruler,
+            Check::HangingIndent => settings.wrap_hanging_indent,
             Check::Sidebar => root.sidebar_open,
             Check::Theme(mode) => settings.theme_mode == mode,
             Check::Eol(id) => root
@@ -643,6 +674,22 @@ pub(super) fn execute(
         MenuCommand::SetEolCr => root.set_active_eol(LineEnding::Cr, cx),
         MenuCommand::Settings => root.open_settings(window, cx),
         MenuCommand::ToggleLineNumbers => root.toggle_line_numbers(cx),
+        MenuCommand::ToggleWhitespace => {
+            root.settings.show_whitespace = !root.settings.show_whitespace;
+            root.apply_settings(cx);
+        }
+        MenuCommand::ToggleTrailingWhitespace => {
+            root.settings.show_trailing_whitespace = !root.settings.show_trailing_whitespace;
+            root.apply_settings(cx);
+        }
+        MenuCommand::ToggleRuler => {
+            root.settings.show_ruler = !root.settings.show_ruler;
+            root.apply_settings(cx);
+        }
+        MenuCommand::ToggleHangingIndent => {
+            root.settings.wrap_hanging_indent = !root.settings.wrap_hanging_indent;
+            root.apply_settings(cx);
+        }
         MenuCommand::ThemeSystem => root.set_theme_mode("system", cx),
         MenuCommand::ThemeLight => root.set_theme_mode("light", cx),
         MenuCommand::ThemeDark => root.set_theme_mode("dark", cx),
@@ -756,5 +803,19 @@ mod tests {
             .position(|command| *command == MenuCommand::Encoding)
             .unwrap();
         assert!(quick < recent && recent < encoding);
+    }
+
+    #[test]
+    fn view_menu_has_visual_toggles() {
+        let commands: Vec<MenuCommand> = VIEW_MENU.iter().map(|entry| entry.command).collect();
+        for command in [
+            MenuCommand::ToggleLineNumbers,
+            MenuCommand::ToggleWhitespace,
+            MenuCommand::ToggleTrailingWhitespace,
+            MenuCommand::ToggleRuler,
+            MenuCommand::ToggleHangingIndent,
+        ] {
+            assert!(commands.contains(&command), "视图菜单缺少 {command:?}");
+        }
     }
 }

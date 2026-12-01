@@ -65,6 +65,20 @@ pub struct Settings {
     pub show_line_numbers: bool,
     /// 自动换行。
     pub word_wrap: bool,
+    /// 软换行悬挂缩进：折行的续行按该行前导缩进右移对齐。
+    pub wrap_hanging_indent: bool,
+    /// 显示空白字符（空格点、Tab 箭头）。
+    pub show_whitespace: bool,
+    /// 行尾空白标记（行末多余的空格 / Tab 下加红线）。
+    pub show_trailing_whitespace: bool,
+    /// 长行标尺：在指定列画一条竖参考线。
+    pub show_ruler: bool,
+    /// 长行标尺所在列（1–500）。
+    pub ruler_column: usize,
+    /// 字体连字（`calt` OpenType 特性）开关。
+    pub font_ligatures: bool,
+    /// 字体回退链（主字体缺字时依次尝试；空 = 不启用显式回退）。
+    pub font_fallbacks: Vec<String>,
     /// 自动保存防抖毫秒（0 = 关闭）。
     pub autosave_delay_ms: u64,
     /// 启动时是否恢复上次会话。
@@ -87,6 +101,13 @@ impl Default for Settings {
             insert_spaces: true,
             show_line_numbers: true,
             word_wrap: false,
+            wrap_hanging_indent: true,
+            show_whitespace: false,
+            show_trailing_whitespace: false,
+            show_ruler: false,
+            ruler_column: 80,
+            font_ligatures: true,
+            font_fallbacks: Vec::new(),
             autosave_delay_ms: 800,
             restore_session: true,
             version: SETTINGS_VERSION,
@@ -129,6 +150,8 @@ impl Settings {
         }
         self.line_height = self.line_height.clamp(self.font_size + 2.0, 64.0);
         self.tab_width = self.tab_width.clamp(1, 8);
+        self.ruler_column = self.ruler_column.clamp(1, 500);
+        self.font_fallbacks.retain(|font| !font.trim().is_empty());
         self.autosave_delay_ms = self.autosave_delay_ms.min(60_000);
         if !matches!(self.theme_mode.as_str(), "system" | "light" | "dark") {
             self.theme_mode = "system".into();
@@ -217,6 +240,13 @@ mod tests {
         assert!(s.insert_spaces);
         assert!(s.show_line_numbers);
         assert!(!s.word_wrap);
+        assert!(s.wrap_hanging_indent);
+        assert!(!s.show_whitespace);
+        assert!(!s.show_trailing_whitespace);
+        assert!(!s.show_ruler);
+        assert_eq!(s.ruler_column, 80);
+        assert!(s.font_ligatures);
+        assert!(s.font_fallbacks.is_empty());
         assert_eq!(s.autosave_delay_ms, 800);
         assert!(s.restore_session);
         assert_eq!(s.version, SETTINGS_VERSION);
@@ -287,6 +317,13 @@ mod tests {
             insert_spaces: false,
             show_line_numbers: false,
             word_wrap: true,
+            wrap_hanging_indent: false,
+            show_whitespace: true,
+            show_trailing_whitespace: true,
+            show_ruler: true,
+            ruler_column: 120,
+            font_ligatures: false,
+            font_fallbacks: vec!["Noto Sans Mono CJK SC".into(), "DejaVu Sans Mono".into()],
             autosave_delay_ms: 0,
             restore_session: false,
             ..Default::default()

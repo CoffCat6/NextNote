@@ -10,6 +10,42 @@
 /// 每个逻辑行的视觉行数上限（防止超长行把 u32 撑爆；实际很少超过 1000）。
 const MAX_ROWS_PER_LINE: u32 = 100_000;
 
+/// 一行前导空白的可视列数：空格 +1，Tab 跳到下一个 `tab_width` 整数倍，遇非空白停止。
+pub(crate) fn leading_indent_cols(text: &str, tab_width: usize) -> usize {
+    let tab = tab_width.max(1);
+    let mut col = 0;
+    for ch in text.chars() {
+        match ch {
+            ' ' => col += 1,
+            '\t' => col += tab - (col % tab),
+            _ => break,
+        }
+    }
+    col
+}
+
+/// 悬挂缩进的续行右移像素。
+///
+/// 关闭、或该行没有前导空白时返回 0。上限为可用宽度的 40%，避免极端缩进把折行
+/// 宽度挤没；`char_width` 为单个等宽字符的实测宽度。
+pub(crate) fn continuation_indent(
+    enabled: bool,
+    text: &str,
+    tab_width: usize,
+    char_width: f32,
+    wrap_width: f32,
+) -> f32 {
+    if !enabled {
+        return 0.0;
+    }
+    let cols = leading_indent_cols(text, tab_width);
+    if cols == 0 {
+        return 0.0;
+    }
+    let indent = cols as f32 * char_width;
+    indent.min((wrap_width * 0.4).max(0.0))
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct WrapLayout {
     enabled: bool,
@@ -375,5 +411,28 @@ mod tests {
         // 越界 / 未启用时修正是安全的空操作
         wrap.fix_row_count(99, 5);
         assert_eq!(wrap.total_rows(4), 9);
+    }
+
+    #[test]
+    fn leading_indent_counts_spaces_and_tabs() {
+        assert_eq!(leading_indent_cols("", 4), 0);
+        assert_eq!(leading_indent_cols("    foo", 4), 4);
+        assert_eq!(leading_indent_cols("\tfoo", 4), 4);
+        assert_eq!(leading_indent_cols("  \tfoo", 4), 4, "Tab 补齐到下一档");
+        assert_eq!(leading_indent_cols("\t\tfoo", 4), 8);
+        assert_eq!(leading_indent_cols("foo", 4), 0);
+        assert_eq!(leading_indent_cols("  foo  ", 4), 2, "只算前导空白");
+    }
+
+    #[test]
+    fn continuation_indent_respects_toggle_and_cap() {
+        // 关闭 / 无缩进 → 0
+        assert_eq!(continuation_indent(false, "    x", 4, 8.0, 800.0), 0.0);
+        assert_eq!(continuation_indent(true, "x", 4, 8.0, 800.0), 0.0);
+        // 4 列 × 8px = 32px
+        assert_eq!(continuation_indent(true, "    x", 4, 8.0, 800.0), 32.0);
+        // 极端缩进被 40% 宽度上限钳制
+        let capped = continuation_indent(true, "\t\t\t\t\t\tx", 8, 10.0, 120.0);
+        assert_eq!(capped, 48.0, "120 * 0.4 = 48");
     }
 }

@@ -31,10 +31,10 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta,
-    ScrollWheelEvent, TextRun, Window, WindowTextSystem, WrappedLine, actions, div, prelude::*, px,
-    rgb,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, FontFallbacks,
+    FontFeatures, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, ScrollDelta, ScrollWheelEvent, TextRun, Window, WindowTextSystem, WrappedLine,
+    actions, div, prelude::*, px, rgb,
 };
 use nn_core::{EncodingId, Language, LineEnding, TextDocument};
 use nn_engine::commands::SmartPairs;
@@ -137,6 +137,20 @@ pub struct EditorPrefs {
     pub insert_spaces: bool,
     /// 自动换行（软换行）。
     pub word_wrap: bool,
+    /// 软换行悬挂缩进（续行按前导缩进右移）。
+    pub wrap_hanging_indent: bool,
+    /// 显示空白字符（空格点、Tab 箭头）。
+    pub show_whitespace: bool,
+    /// 行尾空白标记。
+    pub show_trailing_whitespace: bool,
+    /// 长行标尺开关。
+    pub show_ruler: bool,
+    /// 长行标尺列。
+    pub ruler_column: usize,
+    /// 字体连字开关（关闭 `calt`）。
+    pub font_ligatures: bool,
+    /// 字体回退链（主字体缺字时依次尝试）。
+    pub font_fallbacks: Vec<String>,
 }
 
 impl Default for EditorPrefs {
@@ -148,6 +162,13 @@ impl Default for EditorPrefs {
             tab_width: 4,
             insert_spaces: true,
             word_wrap: false,
+            wrap_hanging_indent: true,
+            show_whitespace: false,
+            show_trailing_whitespace: false,
+            show_ruler: false,
+            ruler_column: 80,
+            font_ligatures: true,
+            font_fallbacks: Vec::new(),
         }
     }
 }
@@ -158,12 +179,16 @@ pub(crate) struct LineLayout {
     /// 逻辑行在文档中的字节范围。
     pub start: usize,
     pub end: usize,
+    /// 行内容（用于空白字符渲染等，避免渲染阶段再切片借文档）。
+    pub text: String,
     /// 行内容（第一视觉行）左上角的窗口绝对坐标（已含 gutter 与滚动位移）。
     pub origin: Point<Pixels>,
     /// 带换行信息的整形结果；软换行关闭时只有一个视觉行。
     pub wrapped: WrappedLine,
     /// 各视觉行在行内文本中的字节范围；长度即视觉行数。
     pub rows: Vec<Range<usize>>,
+    /// 悬挂缩进的续行右移像素（第 2 行起生效；0 = 不缩进）。
+    pub continuation_indent: f32,
 }
 
 impl LineLayout {
@@ -171,22 +196,35 @@ impl LineLayout {
         line: usize,
         start: usize,
         end: usize,
+        text: String,
         origin: Point<Pixels>,
         wrapped: WrappedLine,
+        continuation_indent: f32,
     ) -> Self {
         let rows = row_ranges(&wrapped);
         Self {
             line,
             start,
             end,
+            text,
             origin,
             wrapped,
             rows,
+            continuation_indent,
         }
     }
 
     pub(crate) fn row_count(&self) -> usize {
         self.rows.len().max(1)
+    }
+
+    /// 该视觉行相对文本区左缘的 x 偏移（含悬挂缩进）。
+    fn indent_for_row(&self, row: usize, _line_height: f32) -> Pixels {
+        if row > 0 {
+            px(self.continuation_indent)
+        } else {
+            px(0.)
+        }
     }
 
     /// 行内字节偏移 → 视觉行号（行首偏移归下一行）。
@@ -197,17 +235,20 @@ impl LineLayout {
 
     /// 行内字节偏移在该视觉行上的 x（行首偏移特判为 0，而不是上一行末尾）。
     pub(crate) fn x_for_offset(&self, offset: usize, row: usize, line_height: f32) -> Pixels {
+        let indent = self.indent_for_row(row, line_height);
         if row > 0 && self.rows.get(row).is_some_and(|r| r.start == offset) {
-            return px(0.);
+            return indent;
         }
         self.wrapped
             .position_for_index(offset, px(line_height))
             .map(|position| position.x)
             .unwrap_or(px(0.))
+            + indent
     }
 
     /// 该视觉行的右边界 x（用于选区 / IME 跨行时的终点）。
     pub(crate) fn row_width(&self, row: usize, line_height: f32) -> Pixels {
+        let indent = self.indent_for_row(row, line_height);
         let end = self
             .rows
             .get(row)
@@ -217,10 +258,13 @@ impl LineLayout {
             .position_for_index(end, px(line_height))
             .map(|position| position.x)
             .unwrap_or(px(0.))
+            + indent
     }
 
     /// 行内坐标（x, 该视觉行内的 y）→ 行内字节偏移。
     pub(crate) fn index_for_point(&self, x: Pixels, row: usize, line_height: f32) -> usize {
+        let indent = self.indent_for_row(row, line_height);
+        let x = (x - indent).max(px(0.));
         let y = px(row as f32 * line_height);
         self.wrapped
             .closest_index_for_position(Point { x, y }, px(line_height))
@@ -313,6 +357,8 @@ pub struct CodeEditor {
     pub(crate) layout: std::cell::RefCell<Option<std::rc::Rc<Vec<std::rc::Rc<LineLayout>>>>>,
     pub(crate) element_bounds: Cell<Option<gpui::Bounds<Pixels>>>,
     pub(crate) gutter_width: Cell<f32>,
+    /// 单个等宽字符宽度（渲染层实测回写；长行标尺 / 悬挂缩进按此换算列 → 像素）。
+    pub(crate) char_width: Cell<f32>,
     pub(crate) pairs: SmartPairs,
     pub(crate) prefs: EditorPrefs,
     /// 是否绘制行号列。
@@ -364,6 +410,7 @@ impl CodeEditor {
             layout: std::cell::RefCell::new(None),
             element_bounds: Cell::new(None),
             gutter_width: Cell::new(44.0),
+            char_width: Cell::new(8.0),
             pairs,
             prefs: EditorPrefs::default(),
             show_line_numbers: true,
@@ -433,6 +480,18 @@ impl CodeEditor {
 
     pub fn prefs(&self) -> &EditorPrefs {
         &self.prefs
+    }
+
+    /// 构造成渲染 / 测量用的等宽 [`gpui::Font`]，按偏好应用连字与字体回退链。
+    pub(crate) fn editor_font(&self) -> gpui::Font {
+        let mut font = gpui::font(self.mono_font.clone());
+        if !self.prefs.font_ligatures {
+            font.features = FontFeatures::disable_ligatures();
+        }
+        if !self.prefs.font_fallbacks.is_empty() {
+            font.fallbacks = Some(FontFallbacks::from_fonts(self.prefs.font_fallbacks.clone()));
+        }
+        font
     }
 
     pub fn set_show_line_numbers(&mut self, show: bool, cx: &mut Context<Self>) {
@@ -797,6 +856,7 @@ impl CodeEditor {
         &mut self,
         enabled: bool,
         width: f32,
+        char_width: f32,
         text_system: &WindowTextSystem,
     ) {
         let width = width.round();
@@ -831,7 +891,7 @@ impl CodeEditor {
             || (mismatch && !self.wrap.has_pending_edit());
         // 绘制 / 测量共用同一套字形设置（常规字形测量；等宽字体下与高亮
         // 粗斜体的换行点一致，偏差由渲染层 fix_row_count 修正）。
-        let font = gpui::font(self.mono_font.clone());
+        let font = self.editor_font();
         let font_px = px(self.font_size);
         let mut run = TextRun {
             len: 0,
@@ -842,8 +902,15 @@ impl CodeEditor {
             strikethrough: None,
         };
         if need_full {
-            let rows =
-                self.measure_wrap_lines(0, line_count, text_system, width, font_px, &mut run);
+            let rows = self.measure_wrap_lines(
+                0,
+                line_count,
+                text_system,
+                width,
+                char_width,
+                font_px,
+                &mut run,
+            );
             self.wrap.rebuild(true, width, rows, &hidden);
             return;
         }
@@ -853,12 +920,20 @@ impl CodeEditor {
                 span.last.saturating_add(1),
                 text_system,
                 width,
+                char_width,
                 font_px,
                 &mut run,
             );
             if !self.wrap.apply_edit(span, measured, line_count) {
-                let rows =
-                    self.measure_wrap_lines(0, line_count, text_system, width, font_px, &mut run);
+                let rows = self.measure_wrap_lines(
+                    0,
+                    line_count,
+                    text_system,
+                    width,
+                    char_width,
+                    font_px,
+                    &mut run,
+                );
                 self.wrap.rebuild(true, width, rows, &hidden);
             } else {
                 self.wrap.set_hidden(&hidden);
@@ -869,12 +944,14 @@ impl CodeEditor {
     }
 
     /// 测量行区间 `[first, last)` 的视觉行数（`last` 不含）。
+    #[allow(clippy::too_many_arguments)]
     fn measure_wrap_lines(
         &self,
         first: usize,
         last: usize,
         text_system: &WindowTextSystem,
         width: f32,
+        char_width: f32,
         font_px: Pixels,
         run: &mut TextRun,
     ) -> Vec<u32> {
@@ -888,13 +965,22 @@ impl CodeEditor {
                 rows.push(1);
                 continue;
             }
+            // 悬挂缩进：续行右移会占用宽度，测量时按缩进收窄折行宽度，
+            // 保证每个视觉行都不超出文本区（与渲染层用同一 helper）。
+            let indent = wrap::continuation_indent(
+                self.prefs.wrap_hanging_indent,
+                &text,
+                self.prefs.tab_width,
+                char_width,
+                width,
+            );
             run.len = text.len();
             let count = text_system
                 .shape_text(
                     text.into(),
                     font_px,
                     std::slice::from_ref(run),
-                    Some(px(width.max(1.0))),
+                    Some(px((width - indent).max(1.0))),
                     None,
                 )
                 .ok()

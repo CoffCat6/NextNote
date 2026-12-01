@@ -171,8 +171,12 @@ struct Root {
     sidebar_focus: FocusHandle,
     /// 设置面板是否打开。
     settings_open: bool,
+    /// 设置面板当前分类（左侧导航选中项）。
+    settings_category: settings_ui::SettingsCategory,
     /// 当前展开的菜单（文件 / 编辑 / 视图 / 帮助）。
     open_menu: Option<menu_bar::MenuKind>,
+    /// 标签栏横向滚动（标签过多时滑动 / 滚轮平移，激活标签自动滚入视野）。
+    tab_scroll: gpui::ScrollHandle,
     /// 快速打开面板（`Ctrl+P`）。
     quick_open: Option<quick_open::QuickOpenState>,
     /// 跳转到行面板（`Ctrl+G`）。
@@ -323,7 +327,9 @@ fn main() {
                         modal_focus: cx.focus_handle(),
                         sidebar_focus: cx.focus_handle(),
                         settings_open: false,
+                        settings_category: settings_ui::SettingsCategory::default(),
                         open_menu: None,
+                        tab_scroll: gpui::ScrollHandle::new(),
                         quick_open: None,
                         goto_line: None,
                         editor_menu: None,
@@ -705,6 +711,13 @@ fn editor_prefs(settings: &Settings) -> EditorPrefs {
         tab_width: settings.tab_width,
         insert_spaces: settings.insert_spaces,
         word_wrap: settings.word_wrap,
+        wrap_hanging_indent: settings.wrap_hanging_indent,
+        show_whitespace: settings.show_whitespace,
+        show_trailing_whitespace: settings.show_trailing_whitespace,
+        show_ruler: settings.show_ruler,
+        ruler_column: settings.ruler_column,
+        font_ligatures: settings.font_ligatures,
+        font_fallbacks: settings.font_fallbacks.clone(),
     }
 }
 
@@ -789,6 +802,7 @@ impl Root {
         let tab = self.make_tab(blank_file(), cx);
         let id = tab.id;
         self.tabs.push(None, tab);
+        self.tab_scroll.scroll_to_item(self.tabs.active_index());
         id
     }
 
@@ -802,6 +816,7 @@ impl Root {
             Ok(loaded) => {
                 let tab = self.make_tab(loaded, cx);
                 self.tabs.push(Some(path.clone()), tab);
+                self.tab_scroll.scroll_to_item(self.tabs.active_index());
                 self.sidebar.reveal(&path);
                 if !self.selftest {
                     let _ = storage::push_recent(&path);
@@ -821,6 +836,7 @@ impl Root {
 
     fn activate_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.activate(index) {
+            self.tab_scroll.scroll_to_item(index);
             self.focus_active(window, cx);
             self.sync_window_title(window, cx);
             cx.notify();
@@ -829,6 +845,7 @@ impl Root {
 
     fn activate_relative(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.activate_relative(delta) {
+            self.tab_scroll.scroll_to_item(self.tabs.active_index());
             self.focus_active(window, cx);
             self.sync_window_title(window, cx);
             cx.notify();
@@ -1911,12 +1928,23 @@ impl Root {
                 .child("≡"),
         );
 
+        // 标签过多时横向滚动：滚轮 / 触控板平移，激活标签自动滚入视野。
+        let mut scroll = gpui::div()
+            .id("tab-scroll")
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll);
+
         for (index, entry) in self.tabs.iter().enumerate() {
             let is_active = index == active;
             let dirty = entry.item.editor.read(cx).is_dirty();
             let title = tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty);
             let tab_id = entry.item.id;
-            strip = strip.child(
+            scroll = scroll.child(
                 gpui::div()
                     .id(("tab", index))
                     .flex()
@@ -1985,6 +2013,8 @@ impl Root {
             );
         }
 
+        strip = strip.child(scroll);
+
         strip.child(
             gpui::div()
                 .id("tab-new")
@@ -1992,6 +2022,7 @@ impl Root {
                 .h_full()
                 .flex()
                 .items_center()
+                .flex_shrink_0()
                 .text_size(px(14.))
                 .text_color(rgb(theme.muted))
                 .cursor(CursorStyle::PointingHand)

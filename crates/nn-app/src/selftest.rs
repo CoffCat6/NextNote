@@ -96,6 +96,58 @@ pub(super) fn run(
             .timer(std::time::Duration::from_millis(50))
             .await;
 
+        // ---- 阶段 1c：设置面板分类切换 + 可滚动内容渲染（真实窗口不 panic）----
+        let mut settings_opened = false;
+        any.update(cx, |view, window, cx| {
+            let root = view.downcast::<Root>().expect("根视图类型为 Root");
+            root.update(cx, |root, cx| {
+                root.settings_category = crate::settings_ui::SettingsCategory::Visual;
+                root.open_settings(window, cx);
+            });
+        })
+        .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(60))
+            .await;
+        any.update(cx, |view, _window, cx| {
+            let root = view.downcast::<Root>().expect("根视图类型为 Root");
+            settings_opened = root.read(cx).settings_is_open();
+            root.update(cx, |root, cx| {
+                root.settings_category = crate::settings_ui::SettingsCategory::Saving;
+                cx.notify();
+            });
+        })
+        .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(60))
+            .await;
+        any.update(cx, |view, _window, cx| {
+            let root = view.downcast::<Root>().expect("根视图类型为 Root");
+            root.update(cx, |root, cx| {
+                root.settings_category = crate::settings_ui::SettingsCategory::Editor;
+                cx.notify();
+            });
+        })
+        .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(60))
+            .await;
+        any.update(cx, |view, window, cx| {
+            let root = view.downcast::<Root>().expect("根视图类型为 Root");
+            let still_open = root.read(cx).settings_is_open();
+            let category = root.read(cx).settings_category;
+            root.update(cx, |root, cx| root.close_settings(window, cx));
+            let closed = !root.read(cx).settings_is_open();
+            probes.push(Probe {
+                name: "设置面板分类导航 / 滚动渲染",
+                pass: settings_opened && still_open && closed,
+                detail: format!(
+                    "opened={settings_opened} still_open={still_open} closed={closed} category={category:?}"
+                ),
+            });
+        })
+        .unwrap();
+
         // ---- 阶段 2 ----
         any.update(cx, |_, window, cx| {
                 probes.push(Probe {
@@ -1115,6 +1167,43 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
             format!("opened={opened} cleared={cleared} tabs={count} active={active}"),
         );
         let _ = std::fs::remove_file(&recent_path);
+    }
+
+    // 8) 视觉辅助：开启空白字符 / 行尾空白 / 长行标尺 / 软换行悬挂缩进，
+    //    写入带缩进的长行——验证真实窗口里「自绘续行」等新渲染路径不 panic。
+    {
+        let applied = root.update(cx, |root, cx| {
+            root.settings.word_wrap = true;
+            root.settings.show_whitespace = true;
+            root.settings.show_trailing_whitespace = true;
+            root.settings.show_ruler = true;
+            root.settings.wrap_hanging_indent = true;
+            root.apply_settings(cx);
+            root.settings.word_wrap
+                && root.settings.show_whitespace
+                && root.settings.show_trailing_whitespace
+                && root.settings.show_ruler
+                && root.settings.wrap_hanging_indent
+        });
+        if let Some(editor) = root.read(cx).active_editor() {
+            editor.update(cx, |e, cx| {
+                let long = "这是一行足够长的中文文本用来在普通窗口宽度下自动折行验证悬挂缩进续行自绘是否正确".repeat(8);
+                let text = format!("    fn main() {{\n        let msg = \"{long}\";   \n    }}\n");
+                e.replace_all_text(&text, cx);
+            });
+        }
+        probe(
+            "视觉辅助：空白字符 / 行尾空白 / 长行标尺 / 悬挂缩进",
+            applied,
+            format!(
+                "wrap={} ws={} trailing={} ruler={} hanging={}",
+                root.read(cx).settings.word_wrap,
+                root.read(cx).settings.show_whitespace,
+                root.read(cx).settings.show_trailing_whitespace,
+                root.read(cx).settings.show_ruler,
+                root.read(cx).settings.wrap_hanging_indent,
+            ),
+        );
     }
 
     probes
