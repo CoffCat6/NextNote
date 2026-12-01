@@ -16,7 +16,7 @@ cargo run --release -p nn-app -- <文件路径>   # 打开文件
 cargo run --release -p nn-app -- a.md b.rs    # 多文件 → 多个标签
 cargo run --release -p nn-app                 # 内置演示文本
 
-NN_SELFTEST=/tmp/report.txt cargo run --release -p nn-app   # 42 项真实窗口自测
+NN_SELFTEST=/tmp/report.txt cargo run --release -p nn-app   # 43 项真实窗口自测
 NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打开查找面板
 ```
 
@@ -38,6 +38,7 @@ NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打�
 | 多光标 | `Ctrl+Alt+↑/↓` 在上下方同列加光标，输入 / 删除 / 回车 / 移动同步作用到全部光标；多光标编辑合并为单个撤销事务，Esc 收起 |
 | 右键菜单 | 编辑区域右键：撤销 / 重做、剪切 / 复制 / 粘贴 / 全选、切换行注释、查找、跳转行、折叠 / 展开；右键点选区内保留选区，否则移动光标 |
 | 视觉辅助 | 缩进参考线（按 Tab 宽度分组）；光标紧邻括号时高亮配对双方（嵌套计数、限量扫描） |
+| 工具箱 | `nn-tools` 纯逻辑 crate：JSON 格式化 / 压缩 / 校验（行列定位）/ JSON↔TOML、正则测试（捕获组 + 行列）、Unix 时间戳 ↔ ISO8601、Base64 / URL 编解码、MD5 / SHA-1 / SHA-256 / CRC32、UUID v4 / v7 批量、行级 diff |
 | 中文输入 | 完整 `EntityInputHandler` 实现：组词下划线、候选框跟随光标、Wayland / X11 双路径 |
 | 高亮 | syntect 增量状态缓存（逐行缓存 `ParseState + HighlightState`，编辑后从编辑行截断）；41 种语言注册表（扩展名 / shebang / 魔法头判定） |
 | 查找替换 | 大小写 / 全词 / 正则（含 `$1` 反向引用）/ 保留大小写；匹配高亮、循环导航、单次 / 全部替换（可撤销） |
@@ -57,7 +58,7 @@ NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打�
 | 设置 | `Ctrl+,` |
 | 菜单 | `Alt+F` / `Alt+E` / `Alt+V` / `Alt+H` |
 | 查找 / 折叠 / 展开 | `Ctrl+F` / `Ctrl+Shift+[` / `Ctrl+Shift+]` |
-| 全局搜索 / 多光标 | `Ctrl+Shift+F` / `Ctrl+Alt+↑↓` |
+| 全局搜索 / 多光标 / 工具箱 | `Ctrl+Shift+F` / `Ctrl+Alt+↑↓` / `Ctrl+Shift+T` |
 | 撤销 / 重做 / 全选 | `Ctrl+Z` / `Ctrl+Y` / `Ctrl+A` |
 | 注释 / 跳转行 | `Ctrl+/` / `Ctrl+G` |
 | 放大 / 缩小字号 | `Ctrl+=` / `Ctrl+-` |
@@ -79,7 +80,7 @@ GPUI 的使用被隔离在 `nn-ui` / `nn-app`。
 ## 测试
 
 ```bash
-cargo test --workspace                          # 231 个单元测试
+cargo test --workspace                          # 260 个单元测试
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```

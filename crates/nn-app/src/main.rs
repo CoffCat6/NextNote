@@ -25,6 +25,7 @@ mod selftest;
 mod settings_ui;
 mod sidebar;
 mod single_instance;
+mod toolbox;
 mod watcher;
 
 use std::path::{Path, PathBuf};
@@ -81,7 +82,8 @@ actions!(
         EditorMenuCancel,
         GlobalSearch,
         GlobalSearchAccept,
-        GlobalSearchCancel
+        GlobalSearchCancel,
+        ToggleToolbox
     ]
 );
 
@@ -177,6 +179,8 @@ struct Root {
     editor_menu: Option<editor_menu::EditorMenuState>,
     /// 全局搜索面板（`Ctrl+Shift+F`）。
     global_search: Option<global_search::GlobalSearchState>,
+    /// 工具箱面板（`Ctrl+Shift+T`）。
+    toolbox: Option<toolbox::ToolboxState>,
     /// 编码选择面板。
     encoding_picker: Option<encoding_picker::EncodingPickerState>,
     /// 文件树侧栏（数据与展开状态）。
@@ -322,6 +326,7 @@ fn main() {
                         goto_line: None,
                         editor_menu: None,
                         global_search: None,
+                        toolbox: None,
                         encoding_picker: None,
                         sidebar: sidebar::SidebarState::new(workspace_root.clone(), sidebar_width),
                         sidebar_open,
@@ -512,6 +517,7 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-p", QuickOpen, C),
         KeyBinding::new("secondary-g", GoToLine, C),
         KeyBinding::new("secondary-shift-f", GlobalSearch, C),
+        KeyBinding::new("secondary-shift-t", ToggleToolbox, C),
         KeyBinding::new("secondary-b", ToggleSidebar, C),
         KeyBinding::new("secondary-shift-e", FocusSidebar, C),
         // 侧栏获得焦点后的树导航（只在该上下文生效，不影响编辑器）
@@ -2177,6 +2183,7 @@ impl gpui::Render for Root {
         let goto_line = goto_line::render(self, cx);
         let editor_menu = editor_menu::render(self, cx);
         let global_search = global_search::render(self, cx);
+        let toolbox = toolbox::render(self, cx);
         let encoding_picker = encoding_picker::render(self, cx);
         let sidebar_menu = sidebar::render_menu(self, cx);
         let sidebar_prompt = sidebar::render_prompt(self, cx);
@@ -2214,6 +2221,7 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_global_search))
             .on_action(cx.listener(Self::on_global_search_accept))
             .on_action(cx.listener(Self::on_global_search_cancel))
+            .on_action(cx.listener(Self::on_toggle_toolbox))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_focus_sidebar))
             .on_action(cx.listener(Self::on_sidebar_up))
@@ -2287,6 +2295,7 @@ impl gpui::Render for Root {
             .children(goto_line)
             .children(editor_menu)
             .children(global_search)
+            .children(toolbox)
             .children(encoding_picker)
             .children(sidebar_menu)
             .children(sidebar_prompt)
@@ -2306,6 +2315,7 @@ impl Root {
             || self.goto_line.is_some()
             || self.editor_menu.is_some()
             || self.global_search.is_some()
+            || self.toolbox.is_some()
             || self.encoding_picker.is_some()
             || self.sidebar_prompt.is_some()
     }
@@ -2504,6 +2514,18 @@ impl Root {
     ) {
         global_search::close(self, window, cx);
     }
+
+    fn on_toggle_toolbox(
+        &mut self,
+        _: &ToggleToolbox,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal_open() && self.toolbox.is_none() {
+            return;
+        }
+        toolbox::open(self, window, cx);
+    }
 }
 
 impl Root {
@@ -2538,6 +2560,16 @@ impl Root {
             .as_ref()
             .map(|state| state.filtered.len())
             .unwrap_or(0)
+    }
+
+    /// 供自测使用：工具箱是否打开。
+    fn toolbox_is_open(&self) -> bool {
+        self.toolbox.is_some()
+    }
+
+    /// 供自测使用：工具箱输出文本。
+    fn toolbox_output(&self) -> Option<String> {
+        self.toolbox.as_ref().map(|state| state.output.clone())
     }
 }
 

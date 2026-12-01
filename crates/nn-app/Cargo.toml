@@ -20,6 +20,7 @@ gpui = { workspace = true }
 nn-core = { workspace = true }
 nn-engine = { workspace = true }
 nn-platform = { workspace = true }
+nn-tools = { workspace = true }
 nn-ui = { workspace = true }
 notify = "8"
 fd-lock = "4"

@@ -75,6 +75,7 @@ pub(super) enum MenuCommand {
     ToggleComment,
     GoToLine,
     GlobalSearch,
+    ToggleToolbox,
     Find,
     FindNext,
     FindPrev,
@@ -181,6 +182,7 @@ const EDIT_MENU: &[MenuEntry] = &[
     item("跳转到行…", Some("Ctrl+G"), MenuCommand::GoToLine),
     item_after_sep("查找", Some("Ctrl+F"), MenuCommand::Find),
     item("全局搜索…", Some("Ctrl+Shift+F"), MenuCommand::GlobalSearch),
+    item("工具箱…", Some("Ctrl+Shift+T"), MenuCommand::ToggleToolbox),
     item("查找下一个", Some("F3"), MenuCommand::FindNext),
     item("查找上一个", Some("Shift+F3"), MenuCommand::FindPrev),
     item("替换当前匹配", None, MenuCommand::Replace),
@@ -422,6 +424,7 @@ pub(super) fn execute(
         }
         MenuCommand::GoToLine => window.dispatch_action(Box::new(crate::GoToLine), cx),
         MenuCommand::GlobalSearch => window.dispatch_action(Box::new(crate::GlobalSearch), cx),
+        MenuCommand::ToggleToolbox => window.dispatch_action(Box::new(crate::ToggleToolbox), cx),
         MenuCommand::Find => window.dispatch_action(Box::new(nn_ui::editor::Find), cx),
         MenuCommand::FindNext => window.dispatch_action(Box::new(nn_ui::editor::FindNext), cx),
         MenuCommand::FindPrev => window.dispatch_action(Box::new(nn_ui::editor::FindPrev), cx),

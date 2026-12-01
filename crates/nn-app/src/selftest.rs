@@ -456,7 +456,7 @@ fn key(window: &mut Window, name: &str, cx: &mut App) -> bool {
 fn run_probes(
     window: &mut Window,
     editor: &Entity<CodeEditor>,
-    _root: &Entity<Root>,
+    root: &Entity<Root>,
     cx: &mut App,
 ) -> Vec<Probe> {
     let mut probes = Vec::new();
@@ -707,6 +707,58 @@ fn run_probes(
             commented == "// let a = 1;\n// let b = 2;" && restored == "let a = 1;\nlet b = 2;",
             format!("commented={commented:?} restored={restored:?}"),
         );
+    }
+
+    // 17a) 工具箱：JSON 校验 + UUID 生成（输入 / 运行 / 收起）
+    {
+        editor.update(cx, |editor, cx| {
+            editor.replace_all_text("{\"k\": \"v\"}", cx);
+            editor.set_cursor_for_test(0, cx);
+        });
+        root.update(cx, |root, cx| crate::toolbox::open(root, window, cx));
+        let toolbox_opened = root.read(cx).toolbox_is_open();
+        // 输入框已带编辑器全文；第二输入指定 validate 子命令
+        root.update(cx, |root, cx| {
+            if let Some(state) = root.toolbox.as_ref() {
+                let input2 = state.input2.clone();
+                input2.update(cx, |input, cx| input.set_content("validate", cx));
+            }
+        });
+        root.update(cx, |root, cx| root.toolbox_run(cx));
+        let json_result = root.read(cx).toolbox_output();
+        // 切到 UUID：数量 3
+        root.update(cx, |root, cx| {
+            root.toolbox_select_kind(crate::toolbox::ToolKind::Uuid, cx)
+        });
+        root.update(cx, |root, cx| {
+            if let Some(state) = root.toolbox.as_ref() {
+                let input2 = state.input2.clone();
+                input2.update(cx, |input, cx| input.set_content("3", cx));
+            }
+        });
+        root.update(cx, |root, cx| root.toolbox_run(cx));
+        let uuid_output = root.read(cx).toolbox_output();
+        let uuid_count = uuid_output
+            .as_ref()
+            .map(|text| text.lines().count())
+            .unwrap_or(0);
+        root.update(cx, |root, cx| crate::toolbox::close(root, window, cx));
+        let toolbox_closed = !root.read(cx).toolbox_is_open();
+        probe(
+            "Ctrl+Shift+T 工具箱（JSON 校验 + UUID）",
+            toolbox_opened
+                && json_result
+                    .as_deref()
+                    .is_some_and(|text| text.contains("格式正确"))
+                && uuid_count == 3
+                && toolbox_closed,
+            format!(
+                "opened={toolbox_opened} json={json_result:?} uuid_count={uuid_count} closed={toolbox_closed}"
+            ),
+        );
+        editor.update(cx, |editor, cx| {
+            editor.set_cursor_for_test(0, cx);
+        });
     }
 
     // 17b) 多光标：Ctrl+Alt+↓ 加光标后输入落到所有行

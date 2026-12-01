@@ -673,6 +673,23 @@ impl CodeEditor {
         !self.sel.is_empty()
     }
 
+    /// 选中文本（无选区为空字符串；工具箱 / 面板取输入用）。
+    pub fn selection_text(&self) -> String {
+        if self.sel.is_empty() {
+            String::new()
+        } else {
+            commands::selection_text(&self.doc, &self.sel)
+        }
+    }
+
+    /// 在当前选区处插入文本（无选区即光标处），走正常编辑链路（可撤销）。
+    pub fn insert_text_at_selection(&mut self, text: &str, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_all(cx, |doc, sel, history| {
+            commands::insert_text(doc, sel, history, text, now);
+        });
+    }
+
     /// 右键菜单定位：点在选区内保留选区，否则把光标移到点击处。
     /// 坐标不在编辑区内返回 false，调用方不弹菜单。
     pub fn prepare_context_menu(
