@@ -6,6 +6,17 @@ Summary:        本地优先、GPU 加速的纯文本 / 代码编辑器
 License:        MIT OR Apache-2.0
 URL:            https://github.com/CoffCat/nextnote
 AutoReqProv:    no
+Requires:       alsa-lib >= 1.2
+Requires:       freetype >= 2.10
+Requires:       fontconfig >= 2.13
+Requires:       openssl-libs >= 3.0
+Requires:       vulkan-loader >= 1.2
+Requires:       wayland-client >= 1.20
+Requires:       libX11 >= 1.7
+Requires:       libxcb >= 1.14
+Requires:       libxcb-shape0
+Requires:       libxcb-xfixes0
+Requires:       libxkbcommon >= 1.0
 
 %description
 基于 Rust + GPUI（Zed 同款 GPU 渲染框架）的纯文本 / 代码编辑器。
@@ -53,3 +64,5 @@ install -m 644 %{_topdir}/SOURCES/icons/hicolor/256x256/apps/nextnote.png %{buil
 %{_datadir}/icons/hicolor/256x256/apps/nextnote.png
 
 %changelog
+* Wed Dec 03 2026 NextNote contributors <dev@nextnote.local> - 0.1.0-1
+- 首个可分发版本（M1 MVP + 工具箱）
