@@ -14,9 +14,14 @@ mkdir -p "$APPDIR"/usr/bin "$APPDIR"/usr/share/applications "$APPDIR"/usr/share/
 
 cargo build --release -p nn-app
 cp target/release/nextnote "$APPDIR/usr/bin/"
-# TODO(M3)：assets 目录尚未建立——assets/nextnote.desktop 与 assets/nextnote.svg
-# （图标可先由 scripts/gen-icon.py 生成）补齐后再运行本脚本。
 cp assets/nextnote.desktop "$APPDIR/usr/share/applications/"
+mkdir -p "$APPDIR"/usr/share/icons/hicolor
+for s in 16 22 24 32 48 64 128 256; do
+    mkdir -p "$APPDIR/usr/share/icons/hicolor/${s}x${s}/apps"
+    cp "assets/icons/hicolor/${s}x${s}/nextnote.png" \
+        "$APPDIR/usr/share/icons/hicolor/${s}x${s}/apps/nextnote.png"
+done
+mkdir -p "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 cp assets/nextnote.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
 
 APPIMAGETOOL=target/appimagetool-x86_64.AppImage

@@ -28,3 +28,36 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-segmentation = "1"
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+
+# deb 打包元数据（cargo deb，scripts/package-deb.sh）
+# 原生依赖与 .github/workflows/ci.yml 的 apt 清单一致（gpui 运行时库）
+[package.metadata.deb]
+section = "utils"
+priority = "optional"
+maintainer = "NextNote contributors <dev@nextnote.local>"
+changelog = "assets/changelog.md"
+assets = [
+    "assets/nextnote.desktop -> usr/share/applications/nextnote.desktop",
+    "assets/icons/hicolor/16x16/nextnote.png -> usr/share/icons/hicolor/16x16/apps/nextnote.png",
+    "assets/icons/hicolor/22x22/nextnote.png -> usr/share/icons/hicolor/22x22/apps/nextnote.png",
+    "assets/icons/hicolor/24x24/nextnote.png -> usr/share/icons/hicolor/24x24/apps/nextnote.png",
+    "assets/icons/hicolor/32x32/nextnote.png -> usr/share/icons/hicolor/32x32/apps/nextnote.png",
+    "assets/icons/hicolor/48x48/nextnote.png -> usr/share/icons/hicolor/48x48/apps/nextnote.png",
+    "assets/icons/hicolor/64x64/nextnote.png -> usr/share/icons/hicolor/64x64/apps/nextnote.png",
+    "assets/icons/hicolor/128x128/nextnote.png -> usr/share/icons/hicolor/128x128/apps/nextnote.png",
+    "assets/icons/hicolor/256x256/nextnote.png -> usr/share/icons/hicolor/256x256/apps/nextnote.png",
+    "assets/icons/hicolor/scalable/nextnote.svg -> usr/share/icons/hicolor/scalable/apps/nextnote.svg",
+    "LICENSE-MIT,LICENSE-APACHE -> usr/share/doc/nextnote/copyright",
+]
+depends = [
+    "libasound2 (>= 1.2)",
+    "libfontconfig1 (>= 2.13)",
+    "libfreetype6 (>= 2.10)",
+    "libvulkan1 (>= 1.2)",
+    "libwayland-client0 (>= 1.20)",
+    "libx11-6 (>= 1.7)",
+    "libxcb-shape0 (>= 1.14)",
+    "libxcb-xfixes0 (>= 1.14)",
+    "libxkbcommon0 (>= 1.0)",
+    "libssl3 (>= 3.0)",
+]

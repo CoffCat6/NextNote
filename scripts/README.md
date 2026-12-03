@@ -1,5 +1,10 @@
 # 打包脚本（跨平台适配 Batch 6）
 
+图标资产（`assets/`，源由 `scripts/gen-icon.py` 生成，全手绘矢量路径、三平台渲染一致）：
+
+- `nextnote.svg` 矢量源 → `nextnote.png`（512 预览）+ `icons/hicolor/{16,22,24,32,48,64,128,256}x…/nextnote.png`
+- `nextnote.ico`（Windows 六档多分辨率）+ `nextnote.desktop`（Linux 入口与 MIME 关联）
+
 对应 [docs/项目计划书.md](../docs/项目计划书.md) M3（打包与分发）。全部脚本从仓库根目录运行，产物在 `target/` 下。
 
 | 平台 | 命令 | 依赖 | 产物 |
@@ -16,8 +21,8 @@
 - **签名**：macOS 公证（Apple Developer $99/年）与 Windows 代码签名（SmartScreen）未配置；
   `package-macos.sh` 预留 `CODESIGN_ID` 环境变量入口。
 - **Windows 安装器**：当前为便携 zip；MSI（cargo-wix）/ winget manifest 待签名决策后补。
-- **真实安装冒烟**：方案 Batch 6 验收 gate 要求三渠道真实安装各一次——需在对应平台环境执行。
-- **Flathub 提交**：manifest 已就绪（`flatpak/`），提交流程需 metainfo 与截图补齐后评估。
+- **真实安装冒烟**：方案 Batch 6 验收 gate 要求三渠道真实安装各一次——需在对应平台环境执行（产物链路已就绪）。
+- **Flathub 提交**：manifest 已就绪（`flatpak/`），提交流程需 metainfo（appstream）与截图补齐后评估。
 
 ## CI
 

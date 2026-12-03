@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=NextNote
+Comment=本地优先、GPU 加速的多语言文本 / 代码编辑器
+Exec=nextnote %F
+Icon=nextnote
+Terminal=false
+Type=Application
+Categories=TextEditor;Utility;
+Keywords=text;code;editor;rust;json;regex;
+StartupWMClass=nextnote
+MimeType=text/plain;text/*;application/json;application/toml;application/yaml;application/javascript;application/xml;application/x-shellscript;application/x-python;application/x-ruby;application/x-go;application/x-rust;application/x-markdown;

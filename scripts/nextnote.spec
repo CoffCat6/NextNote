@@ -15,15 +15,41 @@ AutoReqProv:    no
 %build
 
 %install
-mkdir -p %{buildroot}%{_bindir} %{buildroot}%{_datadir}/applications %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
+mkdir -p %{buildroot}%{_bindir} %{buildroot}%{_datadir}/applications \
+    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
 install -m 755 %{_topdir}/SOURCES/nextnote %{buildroot}%{_bindir}/nextnote
-# TODO(M3)：assets 目录尚未建立——assets/nextnote.desktop 与 assets/nextnote.svg 由 package-rpm.sh 复制进 SOURCES。
 install -m 644 %{_topdir}/SOURCES/nextnote.desktop %{buildroot}%{_datadir}/applications/nextnote.desktop
-install -m 644 %{_topdir}/SOURCES/nextnote.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/nextnote.svg
+install -m 644 %{_topdir}/SOURCES/icons/hicolor/scalable/apps/nextnote.svg \
+    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/nextnote.svg
+%{nil}
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/16x16/apps
+install -m 644 %{_topdir}/SOURCES/icons/hicolor/16x16/apps/nextnote.png %{buildroot}%{_datadir}/icons/hicolor/16x16/apps/nextnote.png
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/22x22/apps
+install -m 644 %{_topdir}/SOURCES/icons/hicolor/22x22/apps/nextnote.png %{buildroot}%{_datadir}/icons/hicolor/22x22/apps/nextnote.png
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/24x24/apps
+install -m 644 %{_topdir}/SOURCES/icons/hicolor/24x24/apps/nextnote.png %{buildroot}%{_datadir}/icons/hicolor/24x24/apps/nextnote.png
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/32x32/apps
+install -m 644 %{_topdir}/SOURCES/icons/hicolor/32x32/apps/nextnote.png %{buildroot}%{_datadir}/icons/hicolor/32x32/apps/nextnote.png
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/48x48/apps
+install -m 644 %{_topdir}/SOURCES/icons/hicolor/48x48/apps/nextnote.png %{buildroot}%{_datadir}/icons/hicolor/48x48/apps/nextnote.png
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/64x64/apps
+install -m 644 %{_topdir}/SOURCES/icons/hicolor/64x64/apps/nextnote.png %{buildroot}%{_datadir}/icons/hicolor/64x64/apps/nextnote.png
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/128x128/apps
+install -m 644 %{_topdir}/SOURCES/icons/hicolor/128x128/apps/nextnote.png %{buildroot}%{_datadir}/icons/hicolor/128x128/apps/nextnote.png
+mkdir -p %{buildroot}%{_datadir}/icons/hicolor/256x256/apps
+install -m 644 %{_topdir}/SOURCES/icons/hicolor/256x256/apps/nextnote.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/nextnote.png
 
 %files
 %{_bindir}/nextnote
 %{_datadir}/applications/nextnote.desktop
 %{_datadir}/icons/hicolor/scalable/apps/nextnote.svg
+%{_datadir}/icons/hicolor/16x16/apps/nextnote.png
+%{_datadir}/icons/hicolor/22x22/apps/nextnote.png
+%{_datadir}/icons/hicolor/24x24/apps/nextnote.png
+%{_datadir}/icons/hicolor/32x32/apps/nextnote.png
+%{_datadir}/icons/hicolor/48x48/apps/nextnote.png
+%{_datadir}/icons/hicolor/64x64/apps/nextnote.png
+%{_datadir}/icons/hicolor/128x128/apps/nextnote.png
+%{_datadir}/icons/hicolor/256x256/apps/nextnote.png
 
 %changelog

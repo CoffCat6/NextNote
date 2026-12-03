@@ -11,9 +11,11 @@ cargo build --release -p nn-app
 $OutDir = "target\windows"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Copy-Item target\release\nextnote.exe "$OutDir\nextnote.exe"
+# Windows 图标：五档多分辨率 ICO，随便携包携带
+Copy-Item assets\nextnote.ico "$OutDir\nextnote.ico"
 
-# 运行所需的最小资源（.desktop 与图标为 Linux 专用，Windows 便携包不含）
-Compress-Archive -Path "$OutDir\nextnote.exe" `
+# 便携包：exe + 图标（.desktop 与 hicolor 图标为 Linux 专用，不含）
+Compress-Archive -Path "$OutDir\nextnote.exe", "$OutDir\nextnote.ico" `
     -DestinationPath "target\nextnote-$Version-windows-x64.zip" -Force
 
 Write-Host "产物：target\nextnote-$Version-windows-x64.zip"

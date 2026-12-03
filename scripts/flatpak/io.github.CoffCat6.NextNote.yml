@@ -37,7 +37,7 @@ modules:
       env:
         CARGO_HOME: /run/build/nextnote/cargo
     build-commands:
-      # TODO(M3)：assets 目录尚未建立——assets/nextnote.desktop 与 assets/nextnote.svg 补齐后可构建
+      # assets 已就位：desktop 改名安装，hicolor 图标各尺寸一并携带
       - source /usr/lib/sdk/rust-stable/activate.sh
       - cargo build --release -p nn-app --offline
       - install -Dm755 target/release/nextnote /app/bin/nextnote
@@ -45,6 +45,22 @@ modules:
           /app/share/applications/io.github.CoffCat6.NextNote.desktop
       - install -Dm644 assets/nextnote.svg
           /app/share/icons/hicolor/scalable/apps/io.github.CoffCat6.NextNote.svg
+      - install -Dm644 assets/icons/hicolor/16x16/nextnote.png
+          /app/share/icons/hicolor/16x16/apps/io.github.CoffCat6.NextNote.png
+      - install -Dm644 assets/icons/hicolor/22x22/nextnote.png
+          /app/share/icons/hicolor/22x22/apps/io.github.CoffCat6.NextNote.png
+      - install -Dm644 assets/icons/hicolor/24x24/nextnote.png
+          /app/share/icons/hicolor/24x24/apps/io.github.CoffCat6.NextNote.png
+      - install -Dm644 assets/icons/hicolor/32x32/nextnote.png
+          /app/share/icons/hicolor/32x32/apps/io.github.CoffCat6.NextNote.png
+      - install -Dm644 assets/icons/hicolor/48x48/nextnote.png
+          /app/share/icons/hicolor/48x48/apps/io.github.CoffCat6.NextNote.png
+      - install -Dm644 assets/icons/hicolor/64x64/nextnote.png
+          /app/share/icons/hicolor/64x64/apps/io.github.CoffCat6.NextNote.png
+      - install -Dm644 assets/icons/hicolor/128x128/nextnote.png
+          /app/share/icons/hicolor/128x128/apps/io.github.CoffCat6.NextNote.png
+      - install -Dm644 assets/icons/hicolor/256x256/nextnote.png
+          /app/share/icons/hicolor/256x256/apps/io.github.CoffCat6.NextNote.png
     sources:
       - type: dir
         path: ../..

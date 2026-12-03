@@ -26,8 +26,14 @@ else
 fi
 
 sed "s/@VERSION@/$VERSION/g" scripts/Info.plist.in > "target/${APP}/Contents/Info.plist"
-# TODO(M3)：assets 目录尚未建立——assets/nextnote.svg（可先由 scripts/gen-icon.py 生成）补齐后再运行本脚本。
-cp assets/nextnote.svg "target/${APP}/Contents/Resources/nextnote.svg"
+# macOS 图标：magick 支持则生成 .icns，否则回退携带 svg + png
+if magick assets/nextnote.png "target/${APP}/Contents/Resources/nextnote.icns" 2>/dev/null; then
+    echo "已生成 nextnote.icns"
+else
+    cp assets/nextnote.svg "target/${APP}/Contents/Resources/nextnote.svg"
+    cp assets/nextnote.png "target/${APP}/Contents/Resources/nextnote.png"
+    echo "magick 不支持 icns，回退携带 svg + png"
+fi
 
 if [[ -n "${CODESIGN_ID:-}" ]]; then
     codesign --deep --force --options runtime \
@@ -36,3 +42,7 @@ if [[ -n "${CODESIGN_ID:-}" ]]; then
 fi
 
 echo "产物：target/${APP}"
+
+# tar.gz 归档（CI 上传与分发用；本地运行仍直接使用 .app）
+tar -czf "target/NextNote-${VERSION}.app.tar.gz" -C target "${APP}"
+echo "产物：target/NextNote-${VERSION}.app.tar.gz"

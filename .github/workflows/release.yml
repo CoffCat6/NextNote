@@ -1,0 +1,95 @@
+name: Release
+
+# 推送 v* tag 触发：三平台构建打包产物并附加到 GitHub Release。
+# 渠道与 scripts/ 本地脚本一致（deb / rpm / AppImage / macOS .app / Windows 便携 zip）。
+
+on:
+  push:
+    tags:
+      - "v*"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libssl-dev \
+            fonts-noto-cjk \
+            rpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build deb
+        run: ./scripts/package-deb.sh
+
+      - name: Build rpm
+        run: ./scripts/package-rpm.sh
+
+      - name: Build AppImage
+        run: ./scripts/package-appimage.sh
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/debian/*.deb
+            target/rpm/RPMS/x86_64/*.rpm
+            target/nextnote-*-x86_64.AppImage
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build universal .app
+        run: ./scripts/package-macos.sh
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/NextNote-*.app.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build portable zip
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/nextnote-*-windows-x64.zip

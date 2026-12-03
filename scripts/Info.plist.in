@@ -20,11 +20,21 @@
     <true/>
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>
-    <!-- TODO(M3)：NextNote 是纯文本/代码编辑器，文件关联需按最终支持的后缀
-         （纯文本/代码文件，而非仅 .md）调整 CFBundleDocumentTypes 与 UTI；
-         下方的 Markdown 关联沿用移植时的占位 -->
+    <!-- NextNote 是纯文本 / 代码编辑器：关联覆盖通用文本与常用代码格式 -->
     <key>CFBundleDocumentTypes</key>
     <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Plain Text Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.plain-text</string>
+                <string>public.utf8-plain-text</string>
+                <string>public.text</string>
+            </array>
+        </dict>
         <dict>
             <key>CFBundleTypeName</key>
             <string>Markdown Document</string>
@@ -33,6 +43,24 @@
             <key>LSItemContentTypes</key>
             <array>
                 <string>net.daringfireball.markdown</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Source Code</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.source-code</string>
+                <string>public.c-plus-plus-source</string>
+                <string>public.rust-source</string>
+                <string>public.python-script</string>
+                <string>public.shell-script</string>
+                <string>public.json</string>
+                <string>public.xml</string>
+                <string>public.yaml</string>
+                <string>public.script</string>
             </array>
         </dict>
     </array>

@@ -13,9 +13,16 @@ RPMDIR="$PWD/target/rpm"
 mkdir -p "$RPMDIR"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 sed "s/@VERSION@/$VERSION/g" scripts/nextnote.spec > "$RPMDIR/SPECS/nextnote.spec"
 cp target/release/nextnote "$RPMDIR/SOURCES/"
-# TODO(M3)：assets 目录尚未建立——assets/nextnote.desktop 与 assets/nextnote.svg 补齐后再运行本脚本。
+# assets/ 已就位（图标由 scripts/gen-icon.py 生成，hicolor PNG 各尺寸一并携带）。
 cp assets/nextnote.desktop "$RPMDIR/SOURCES/"
-cp assets/nextnote.svg "$RPMDIR/SOURCES/"
+mkdir -p "$RPMDIR"/SOURCES/icons/hicolor
+for s in 16 22 24 32 48 64 128 256; do
+    mkdir -p "$RPMDIR/SOURCES/icons/hicolor/${s}x${s}/apps"
+    cp "assets/icons/hicolor/${s}x${s}/nextnote.png" \
+        "$RPMDIR/SOURCES/icons/hicolor/${s}x${s}/apps/nextnote.png"
+done
+mkdir -p "$RPMDIR/SOURCES/icons/hicolor/scalable/apps"
+cp assets/nextnote.svg "$RPMDIR/SOURCES/icons/hicolor/scalable/apps/nextnote.svg"
 
 rpmbuild -bb --define "_topdir $RPMDIR" "$RPMDIR/SPECS/nextnote.spec"
 echo "产物：$RPMDIR/RPMS/$ARCH/nextnote-$VERSION-1.$ARCH.rpm"
