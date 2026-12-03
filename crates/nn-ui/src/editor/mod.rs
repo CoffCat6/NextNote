@@ -1569,27 +1569,67 @@ impl Render for CodeEditor {
             .children(search_bar)
             .when(!self.compact, |editor| {
                 editor.child(
+                    // 三段式布局：左=文件路径（超长省略）｜中=行列居中｜右=语言/编码/行尾/缩进/大小
+                    // 左右两栏都是 flex_1（等宽），中间行列才能落在整条的几何中心。
                     div()
                         .flex()
                         .items_center()
-                        .gap_3()
                         .px_2()
                         .h(px(22.))
                         .text_size(px(11.))
                         .text_color(rgb(theme.muted))
                         .bg(rgb(theme.surface))
-                        .child(file_label)
-                        .child(self.meta.language.name.to_string())
-                        .child(self.meta.encoding.label().to_string())
-                        .child(self.eol_label().to_string())
-                        .child(format!("行 {line}, 列 {col}"))
-                        .child(self.indent_label())
-                        .child(format!("{line_count} 行 · {bytes} B"))
-                        .child(div().flex_1())
-                        .children(
-                            status
-                                .or_else(|| self.dirty.then(|| "已修改".to_string()))
-                                .map(|message| div().text_color(rgb(theme.blue)).child(message)),
+                        // 左侧：文件路径
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap_2()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .min_w(px(0.))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(file_label),
+                                )
+                                .children(
+                                    status
+                                        .or_else(|| self.dirty.then(|| "已修改".to_string()))
+                                        .map(|message| {
+                                            div()
+                                                .flex_none()
+                                                .whitespace_nowrap()
+                                                .text_color(rgb(theme.blue))
+                                                .child(message)
+                                        }),
+                                ),
+                        )
+                        // 中间：行列（左右两侧等宽，故此处居中于整条）
+                        .child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .child(format!("行 {line}, 列 {col}")),
+                        )
+                        // 右侧：语言 · 编码 · 行尾 · 缩进 · 大小
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .gap_3()
+                                .whitespace_nowrap()
+                                .child(self.meta.language.name.to_string())
+                                .child(self.meta.encoding.label().to_string())
+                                .child(self.eol_label().to_string())
+                                .child(self.indent_label())
+                                .child(format!("{line_count} 行 · {bytes} B")),
                         ),
                 )
             })
