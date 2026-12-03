@@ -45,8 +45,8 @@ impl FoldState {
         for start in &self.folded {
             if let Some(range) = self.ranges.iter().find(|range| range.start == *start) {
                 let end = range.end.min(line_count.saturating_sub(1));
-                for line in (start + 1)..=end {
-                    self.hidden[line] = true;
+                for slot in self.hidden.iter_mut().take(end + 1).skip(start + 1) {
+                    *slot = true;
                 }
             }
         }

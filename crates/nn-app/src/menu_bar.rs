@@ -112,6 +112,7 @@ pub(super) enum MenuCommand {
     ToggleWhitespace,
     ToggleTrailingWhitespace,
     ToggleRuler,
+    ToggleCurrentLine,
     ToggleHangingIndent,
     ThemeSystem,
     ThemeLight,
@@ -133,6 +134,7 @@ enum Check {
     Whitespace,
     TrailingWhitespace,
     Ruler,
+    CurrentLine,
     HangingIndent,
     Sidebar,
     Theme(&'static str),
@@ -253,6 +255,12 @@ const VIEW_MENU: &[MenuEntry] = &[
         false,
     ),
     check_item("长行标尺", MenuCommand::ToggleRuler, Check::Ruler, false),
+    check_item(
+        "当前行高亮",
+        MenuCommand::ToggleCurrentLine,
+        Check::CurrentLine,
+        false,
+    ),
     check_item(
         "悬挂缩进",
         MenuCommand::ToggleHangingIndent,
@@ -453,6 +461,7 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
             Check::Whitespace => settings.show_whitespace,
             Check::TrailingWhitespace => settings.show_trailing_whitespace,
             Check::Ruler => settings.show_ruler,
+            Check::CurrentLine => settings.show_current_line,
             Check::HangingIndent => settings.wrap_hanging_indent,
             Check::Sidebar => root.sidebar_open,
             Check::Theme(mode) => settings.theme_mode == mode,
@@ -686,6 +695,10 @@ pub(super) fn execute(
             root.settings.show_ruler = !root.settings.show_ruler;
             root.apply_settings(cx);
         }
+        MenuCommand::ToggleCurrentLine => {
+            root.settings.show_current_line = !root.settings.show_current_line;
+            root.apply_settings(cx);
+        }
         MenuCommand::ToggleHangingIndent => {
             root.settings.wrap_hanging_indent = !root.settings.wrap_hanging_indent;
             root.apply_settings(cx);
@@ -813,6 +826,7 @@ mod tests {
             MenuCommand::ToggleWhitespace,
             MenuCommand::ToggleTrailingWhitespace,
             MenuCommand::ToggleRuler,
+            MenuCommand::ToggleCurrentLine,
             MenuCommand::ToggleHangingIndent,
         ] {
             assert!(commands.contains(&command), "视图菜单缺少 {command:?}");

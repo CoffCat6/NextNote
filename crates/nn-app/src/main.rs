@@ -40,7 +40,7 @@ use nextnote::settings::Settings;
 use nextnote::storage::{self, FileStamp, RecoveryDoc, SessionState};
 use nextnote::tabs::TabSet;
 use nn_core::{
-    EncodingId, LineEnding, TextDocument, decode, detect_indentation, detect_language,
+    EncodingId, LineEnding, PLAIN, TextDocument, decode, detect_indentation, detect_language,
     detect_line_ending, is_binary, is_binary_extension, normalize_to_lf,
 };
 use nn_ui::{CodeEditor, DocumentMeta, EditorEvent, EditorPrefs, Theme};
@@ -718,6 +718,7 @@ fn editor_prefs(settings: &Settings) -> EditorPrefs {
         ruler_column: settings.ruler_column,
         font_ligatures: settings.font_ligatures,
         font_fallbacks: settings.font_fallbacks.clone(),
+        show_current_line: settings.show_current_line,
     }
 }
 
@@ -2637,6 +2638,9 @@ impl Root {
     }
 }
 
+/// 超过此字节数不再启用语法高亮（syntect 全量解析会拖慢打开与滚动）。
+const HIGHLIGHT_MAX_BYTES: usize = 4 * 1024 * 1024;
+
 /// 读取源文件，产出内存文档与元信息。
 /// 编码链路：BOM → UTF-8 严格校验 → chardetng 嗅探（nn-core::decode）。
 fn load_path(path: &Path) -> Result<LoadedFile, String> {
@@ -2667,6 +2671,17 @@ fn load_path(path: &Path) -> Result<LoadedFile, String> {
         &file_name,
         &normalized.chars().take(4096).collect::<String>(),
     );
+    // 超大文件降级为纯文本：syntect 全量解析在这个量级会明显拖慢打开与滚动，
+    // 计划书风险表约定「超大文件降级为纯文本无高亮」。阈值取 4MB（约 10 万行代码）。
+    let language = if bytes.len() > HIGHLIGHT_MAX_BYTES {
+        warning = Some(match warning {
+            Some(prev) => format!("{prev}；文件超过 4MB，已关闭语法高亮"),
+            None => "文件超过 4MB，已关闭语法高亮".to_string(),
+        });
+        PLAIN
+    } else {
+        language
+    };
     Ok(LoadedFile {
         doc: TextDocument::new(&normalized),
         meta: DocumentMeta {
@@ -2788,6 +2803,36 @@ mod tests {
         let loaded = recovered_loaded(&legacy);
         assert_eq!(loaded.meta.encoding, EncodingId::Utf8);
         assert_eq!(loaded.meta.eol, LineEnding::Lf);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 超大文件必须降级为纯文本（计划书风险表的约定），小文件保持语法高亮。
+    #[test]
+    fn oversized_file_falls_back_to_plain_text() {
+        let dir =
+            std::env::temp_dir().join(format!("nextnote-oversize-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 小文件：保持 Rust 语言
+        let small = dir.join("small.rs");
+        std::fs::write(&small, "fn main() {}\n").unwrap();
+        let loaded = load_path(&small).unwrap();
+        assert_eq!(loaded.meta.language.id, "rust");
+        assert!(loaded.warning.is_none(), "小文件不应有降级提示");
+
+        // 超过阈值：降级为纯文本并给出提示
+        let big = dir.join("big.rs");
+        let body = "// padding line\n".repeat(HIGHLIGHT_MAX_BYTES / 16 + 1024);
+        std::fs::write(&big, &body).unwrap();
+        let loaded = load_path(&big).unwrap();
+        assert_eq!(loaded.meta.language.id, "plain", "超大文件应降级为纯文本");
+        let warning = loaded.warning.expect("应提示已关闭高亮");
+        assert!(
+            warning.contains("语法高亮"),
+            "提示文案应说明高亮已关闭：{warning}"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

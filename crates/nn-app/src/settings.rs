@@ -38,6 +38,11 @@ fn default_settings_version() -> u32 {
     1
 }
 
+/// 旧配置缺少该键时的默认值（新增开关默认开启，如当前行高亮）。
+fn default_true() -> bool {
+    true
+}
+
 /// 用户设置：主题 / 字体 / 缩进 / 编辑器行为。
 ///
 /// 纯数据：只负责"存得住、读得回、文件损坏时留得住备份"；读取后由
@@ -75,6 +80,9 @@ pub struct Settings {
     pub show_ruler: bool,
     /// 长行标尺所在列（1–500）。
     pub ruler_column: usize,
+    /// 当前行高亮（光标所在逻辑行整行淡染）。默认开；旧配置缺该键时回退为 true。
+    #[serde(default = "default_true")]
+    pub show_current_line: bool,
     /// 字体连字（`calt` OpenType 特性）开关。
     pub font_ligatures: bool,
     /// 字体回退链（主字体缺字时依次尝试；空 = 不启用显式回退）。
@@ -108,6 +116,7 @@ impl Default for Settings {
             show_trailing_whitespace: false,
             show_ruler: false,
             ruler_column: 80,
+            show_current_line: true,
             font_ligatures: true,
             font_fallbacks: Vec::new(),
             autosave_delay_ms: 800,

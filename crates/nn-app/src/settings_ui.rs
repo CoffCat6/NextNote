@@ -545,6 +545,27 @@ fn visual_rows(root: &crate::Root, cx: &mut gpui::Context<crate::Root>) -> Vec<g
             )),
     ));
 
+    // 当前行高亮
+    rows.push(row(
+        theme,
+        "当前行高亮",
+        toggle(
+            theme,
+            "settings-current-line",
+            "开",
+            "关",
+            settings.show_current_line,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.settings.show_current_line = true;
+                root.apply_settings(cx);
+            }),
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.settings.show_current_line = false;
+                root.apply_settings(cx);
+            }),
+        ),
+    ));
+
     rows
 }
 

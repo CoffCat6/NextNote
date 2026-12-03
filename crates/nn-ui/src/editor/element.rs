@@ -327,6 +327,7 @@ impl Element for EditorElement {
             show_ruler,
             ruler_column,
             char_width,
+            show_current_line,
         ) = {
             let e = self.editor.read(cx);
             let head = e.sel.head.min(e.doc.len_bytes());
@@ -345,6 +346,7 @@ impl Element for EditorElement {
                 e.prefs.show_ruler,
                 e.prefs.ruler_column,
                 e.char_width.get(),
+                e.prefs.show_current_line,
             )
         };
         // 括号匹配：光标紧邻括号时高亮配对双方（选区存在时不显示）
@@ -378,6 +380,20 @@ impl Element for EditorElement {
             let total_height = px(rows as f32 * line_height);
             if top + total_height < bounds.origin.y || top > bounds.origin.y + bounds.size.height {
                 continue;
+            }
+
+            // 当前行高亮：整行淡染，便于快速定位光标所在行。
+            // 选区存在时仍绘制（VS Code 行为），但只在获得焦点时显示。
+            if focused && show_current_line && self.editor.read(cx).cursor_line() == layout.line {
+                let mut band = fill(
+                    Bounds::new(
+                        point(bounds.origin.x, top),
+                        gpui::size(bounds.size.width, total_height),
+                    ),
+                    rgba(theme.line_highlight),
+                );
+                band.corner_radii = px(0.).into();
+                window.paint_quad(band);
             }
 
             // 缩进参考线：前导空格的每个缩进级别画一条弱化竖线

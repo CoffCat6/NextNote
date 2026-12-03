@@ -53,6 +53,9 @@ pub struct Theme {
     pub control_bg: u32,
     /// 模态弹窗背景遮罩（`0xRRGGBBAA`，经 `rgba()` 使用）。
     pub modal_backdrop: u32,
+    /// 当前行高亮底色（`0xRRGGBBAA`，经 `rgba()` 使用）。
+    /// 按主题强调色取低透明度，光标所在逻辑行整行淡染，便于快速定位。
+    pub line_highlight: u32,
 }
 
 impl Theme {
@@ -104,6 +107,7 @@ const TOKYO_NIGHT: Theme = Theme {
     muted_bar: 0x6b728088,
     mark_bg: 0xe0af6848,
     control_bg: 0x6b728070,
+    line_highlight: 0x7aa2f71c,
     modal_backdrop: 0x00000070,
 };
 
@@ -125,6 +129,7 @@ const DRACULA: Theme = Theme {
     muted_bar: 0x6272a488,
     mark_bg: 0xf1fa8c55,
     control_bg: 0x6272a066,
+    line_highlight: 0xbd93f91c,
     modal_backdrop: 0x00000078,
 };
 
@@ -146,6 +151,7 @@ const NORD: Theme = Theme {
     muted_bar: 0x7b88a188,
     mark_bg: 0xebcb8b4d,
     control_bg: 0x7b88a170,
+    line_highlight: 0x88c0d01c,
     modal_backdrop: 0x00000070,
 };
 
@@ -167,6 +173,7 @@ const ONE_DARK: Theme = Theme {
     muted_bar: 0x5c637088,
     mark_bg: 0xe5c07b4d,
     control_bg: 0x5c637066,
+    line_highlight: 0x61afef1c,
     modal_backdrop: 0x00000070,
 };
 
@@ -188,6 +195,7 @@ const GRUVBOX_DARK: Theme = Theme {
     muted_bar: 0x92837488,
     mark_bg: 0xfabd2f55,
     control_bg: 0x92837470,
+    line_highlight: 0x83a5981e,
     modal_backdrop: 0x00000070,
 };
 
@@ -209,6 +217,7 @@ const ROSE_PINE: Theme = Theme {
     muted_bar: 0x908caa88,
     mark_bg: 0xf6c17750,
     control_bg: 0x908caa70,
+    line_highlight: 0xc4a7e71c,
     modal_backdrop: 0x00000075,
 };
 
@@ -230,6 +239,7 @@ const CATPPUCCIN_MOCHA: Theme = Theme {
     muted_bar: 0x9399b288,
     mark_bg: 0xf9e2af55,
     control_bg: 0x9399b270,
+    line_highlight: 0x89b4fa1c,
     modal_backdrop: 0x00000075,
 };
 
@@ -256,6 +266,7 @@ const CRISP_PAPER: Theme = Theme {
     muted_bar: 0x8c959f88,
     mark_bg: 0xfef08a8c,
     control_bg: 0x8c959f66,
+    line_highlight: 0x2563eb14,
     modal_backdrop: 0x0f172a45,
 };
 
@@ -277,6 +288,7 @@ const CATPPUCCIN_LATTE: Theme = Theme {
     muted_bar: 0x8c8fa188,
     mark_bg: 0xdf8e1d59,
     control_bg: 0x8c8fa166,
+    line_highlight: 0x1e66f514,
     modal_backdrop: 0x4c4f6940,
 };
 
@@ -298,6 +310,7 @@ const SOLARIZED_LIGHT: Theme = Theme {
     muted_bar: 0x93a1a188,
     mark_bg: 0xb5890055,
     control_bg: 0x93a1a166,
+    line_highlight: 0x268bd214,
     modal_backdrop: 0x07362940,
 };
 
@@ -319,6 +332,7 @@ const ONE_LIGHT: Theme = Theme {
     muted_bar: 0xa0a1a788,
     mark_bg: 0xf5e6a88c,
     control_bg: 0xa0a1a766,
+    line_highlight: 0x4078f214,
     modal_backdrop: 0x383a4240,
 };
 
@@ -340,6 +354,7 @@ const GRUVBOX_LIGHT: Theme = Theme {
     muted_bar: 0x7c6f6488,
     mark_bg: 0xfabd2f7a,
     control_bg: 0x7c6f6466,
+    line_highlight: 0x07667818,
     modal_backdrop: 0x3c383640,
 };
 
@@ -361,6 +376,7 @@ const ROSE_PINE_DAWN: Theme = Theme {
     muted_bar: 0x625c8088,
     mark_bg: 0xea9d3455,
     control_bg: 0x625c8066,
+    line_highlight: 0x907aa914,
     modal_backdrop: 0x57527940,
 };
 

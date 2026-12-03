@@ -151,6 +151,8 @@ pub struct EditorPrefs {
     pub font_ligatures: bool,
     /// 字体回退链（主字体缺字时依次尝试）。
     pub font_fallbacks: Vec<String>,
+    /// 当前行高亮开关。
+    pub show_current_line: bool,
 }
 
 impl Default for EditorPrefs {
@@ -169,6 +171,7 @@ impl Default for EditorPrefs {
             ruler_column: 80,
             font_ligatures: true,
             font_fallbacks: Vec::new(),
+            show_current_line: true,
         }
     }
 }
@@ -862,6 +865,11 @@ impl CodeEditor {
         (self.doc.line_of(head) + 1, self.doc.col_of(head) + 1)
     }
 
+    /// 光标所在逻辑行（0 起；渲染层画当前行高亮用）。
+    pub fn cursor_line(&self) -> usize {
+        self.doc.line_of(self.sel.head.min(self.doc.len_bytes()))
+    }
+
     /// 当前是否有非空选区（右键菜单判断是否显示剪切 / 复制）。
     pub fn has_selection(&self) -> bool {
         !self.sel.is_empty()
@@ -1405,6 +1413,15 @@ impl CodeEditor {
 
     // ---- 视图 ----
 
+    /// 缩进说明：空格宽度或 Tab（打开时检测到的风格优先于全局）。
+    fn indent_label(&self) -> String {
+        if self.prefs.insert_spaces {
+            format!("空格:{}", self.prefs.tab_width)
+        } else {
+            "Tab".to_string()
+        }
+    }
+
     fn eol_label(&self) -> &'static str {
         match self.meta.eol {
             LineEnding::Lf => "LF",
@@ -1566,6 +1583,7 @@ impl Render for CodeEditor {
                         .child(self.meta.encoding.label().to_string())
                         .child(self.eol_label().to_string())
                         .child(format!("行 {line}, 列 {col}"))
+                        .child(self.indent_label())
                         .child(format!("{line_count} 行 · {bytes} B"))
                         .child(div().flex_1())
                         .children(

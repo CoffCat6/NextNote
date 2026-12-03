@@ -1422,3 +1422,29 @@ async fn hanging_indent_measurement_matches_rendered_rows(cx: &mut TestAppContex
         "绘制行数必须与行高表一致（悬挂缩进测量 / 绘制共用同一收窄宽度）"
     );
 }
+
+#[gpui::test]
+async fn cursor_line_tracks_caret_line(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "one\ntwo\nthree\n").await;
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_line()), 0);
+    cx.simulate_keystrokes("down");
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_line()), 1);
+    cx.simulate_keystrokes("down");
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_line()), 2);
+}
+
+#[gpui::test]
+async fn current_line_highlight_is_toggleable(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "a\nb\n").await;
+    assert!(editor.read_with(&cx, |e, _| e.prefs().show_current_line));
+    editor.update(&mut cx, |e, cx| {
+        let mut prefs = e.prefs().clone();
+        prefs.show_current_line = false;
+        e.set_prefs(prefs, cx);
+    });
+    assert!(!editor.read_with(&cx, |e, _| e.prefs().show_current_line));
+    // 关掉后仍能正常渲染一帧（不 panic）
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+}
