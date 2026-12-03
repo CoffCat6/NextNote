@@ -3,12 +3,11 @@
 不依赖系统字体（三平台渲染一致）。
 
 产物写入 assets/nextnote.svg（.desktop / AppImage / macOS bundle 共用）。
-预览：cargo run --example ... 或 magick assets/nextnote.svg assets/nextnote.png
+预览：magick assets/nextnote.svg preview.png
 字形库：单位网格 stroke 字形（cap 高 100），新增字符在 GLYPHS 表添加。
 
-TODO(M3)：assets 目录尚未建立，本脚本输出前需先 mkdir assets；
-TODO(M3)：图标内容（M↓ 面板与"MARKDOWN EDIT"小字）沿用源仓库旧设计，
-需按 NextNote 品牌重绘（如"NEXT NOTE"字样 + 文档/笔形元素）。
+设计：与 nextmd 同族视觉（同渐变、同圆角方板、同 N↓ 面板构图），
+字标由 NEXT/MARKDOWN EDIT 改为 NOTE/TEXT EDITOR，呼应纯文本编辑器定位。
 """
 
 # 字形库：单位网格，cap 高 = 100，y 向下，0 为 cap 顶线，100 为基线。
@@ -94,20 +93,19 @@ def main():
     parts.append(f'<rect width="{W}" height="{H}" rx="116" fill="url(#bg)"/>')
     parts.append(f'<rect width="{W}" height="260" rx="116" fill="{white}" fill-opacity="0.05"/>')
 
-    # Markdown 面板（M↓ 的经典容器）
+    # 编辑器面板（N↓ 的经典容器，与 nextmd 同族构图）
     px_, py_, pw, ph = 106, 76, 300, 168
     parts.append(
         f'<rect x="{px_}" y="{py_}" width="{pw}" height="{ph}" rx="26" fill="none" stroke="{white}" stroke-width="16"/>'
     )
-    # 面板内 M（缩放自字形库）：cap 高 92，起点面板内左上
+    # 面板内 N（缩放自字形库）：cap 高 92，起点面板内左上
     m_sx, m_sy = 0.86, 0.92
-    m_w = GLYPHS["M"][0] * m_sx
     m_x = px_ + 28
     m_y = py_ + 38
-    parts.append(render_text("M", m_x, m_y, m_sx, m_sy, 0, white, 17))
+    parts.append(render_text("N", m_x, m_y, m_sx, m_sy, 0, white, 17))
     # 下箭头
     ax = px_ + pw - 76
-    top, bot = m_y, m_y + 92
+    top, bot = m_y, m_y + GLYPHS["N"][1][0][2][1] * m_sy
     parts.append(
         f'<g stroke="{white}" stroke-width="17" stroke-linecap="round" stroke-linejoin="round" fill="none">'
         f'<path d="M{ax} {top} L{ax} {bot}"/>'
@@ -115,17 +113,17 @@ def main():
         "</g>"
     )
 
-    # NEXT 字标（大）：cap 高 64
+    # NOTE 字标（大）：cap 高 64
     s1 = 0.64
     tr1 = 14
-    w1 = text_track_width("NEXT", s1, tr1)
-    parts.append(render_text("NEXT", (W - w1) / 2, 300, s1, s1, tr1, white, 9.5))
+    w1 = text_track_width("NOTE", s1, tr1)
+    parts.append(render_text("NOTE", (W - w1) / 2, 300, s1, s1, tr1, white, 9.5))
 
-    # MARKDOWN EDIT 小标：cap 高 30，宽字距
+    # TEXT EDITOR 小标：cap 高 30，宽字距
     s2 = 0.24
     tr2 = 10
-    w2 = text_track_width("MARKDOWN EDIT", s2, tr2)
-    parts.append(render_text("MARKDOWN EDIT", (W - w2) / 2, 398, s2, s2, tr2, white, 4.4, 0.94))
+    w2 = text_track_width("TEXT EDITOR", s2, tr2)
+    parts.append(render_text("TEXT EDITOR", (W - w2) / 2, 398, s2, s2, tr2, white, 4.4, 0.94))
 
     parts.append("</svg>")
     svg = "\n".join(parts)
