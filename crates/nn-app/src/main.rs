@@ -20,6 +20,7 @@ mod encoding_picker;
 mod global_search;
 mod goto_line;
 mod menu_bar;
+mod outline;
 mod quick_open;
 mod selftest;
 mod settings_ui;
@@ -89,7 +90,8 @@ actions!(
         ToolboxRun,
         ToggleSplit,
         FocusMainPane,
-        FocusSplitPane
+        FocusSplitPane,
+        ToggleOutline
     ]
 );
 
@@ -134,6 +136,13 @@ struct PendingSaveAs {
     tab_id: u64,
     /// 另存为成功后是否关闭该标签（关闭脏的未命名标签时）。
     close_after: bool,
+}
+
+/// 侧栏分区：文件树 / 大纲。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarPane {
+    Files,
+    Outline,
 }
 
 /// 分屏：副 pane 显示哪个标签 + 谁持有焦点。
@@ -227,6 +236,12 @@ struct Root {
     sidebar: sidebar::SidebarState,
     /// 侧栏是否显示。
     sidebar_open: bool,
+    /// 侧栏当前分区：文件树 / 大纲。
+    sidebar_pane: SidebarPane,
+    /// 大纲缓存（按标签 + 文档修订号惰性重算）。
+    outline: outline::OutlineState,
+    /// 大纲列表的滚动位置。
+    outline_scroll: gpui::ScrollHandle,
     /// 文件树右键菜单。
     sidebar_menu: Option<sidebar::SidebarMenuState>,
     /// 新建 / 重命名 / 删除对话框。
@@ -375,6 +390,9 @@ fn main() {
                         encoding_picker: None,
                         sidebar: sidebar::SidebarState::new(workspace_root.clone(), sidebar_width),
                         sidebar_open,
+                        sidebar_pane: SidebarPane::Files,
+                        outline: outline::OutlineState::default(),
+                        outline_scroll: gpui::ScrollHandle::new(),
                         sidebar_menu: None,
                         sidebar_prompt: None,
                         conflicts: Vec::new(),
@@ -506,6 +524,15 @@ fn main() {
                 .unwrap();
         }
 
+        // 截图 / 自动化钩子：启动后侧栏切到大纲
+        if std::env::var_os("NN_OUTLINE").is_some() {
+            window
+                .update(cx, |root, _window, cx| {
+                    root.set_sidebar_pane(SidebarPane::Outline, cx);
+                })
+                .unwrap();
+        }
+
         // 截图 / 自动化钩子：启动后直接进入左右分屏
         if std::env::var_os("NN_SPLIT").is_some() {
             window
@@ -574,6 +601,8 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-enter", ToolboxRun, C),
         KeyBinding::new("secondary-b", ToggleSidebar, C),
         KeyBinding::new("secondary-shift-e", FocusSidebar, C),
+        // 侧栏切到大纲（再按一次切回文件树）
+        KeyBinding::new("secondary-shift-o", ToggleOutline, C),
         // 侧栏获得焦点后的树导航（只在该上下文生效，不影响编辑器）
         KeyBinding::new("up", SidebarUp, Some("Sidebar")),
         KeyBinding::new("down", SidebarDown, Some("Sidebar")),
@@ -932,6 +961,53 @@ impl Root {
             ))
             .on_drag(SplitDividerDrag, |_, _, _, cx| cx.new(|_| TabDragGhost))
             .into_any_element()
+    }
+    // ---- 大纲 ----
+
+    /// 跳到大纲条目所在行（点击大纲列表用）。
+    fn jump_to_outline_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.focused_editor() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            editor.restore_cursor(line, 0, cx);
+            editor.ensure_cursor_visible();
+        });
+        editor.read(cx).focus(window);
+        cx.notify();
+    }
+
+    /// 按活动标签重算大纲缓存（标签或文档修订号变了才真正计算）。
+    fn refresh_outline(&mut self, cx: &App) {
+        let Some(tab) = self.tabs.active_item() else {
+            self.outline = outline::OutlineState::default();
+            return;
+        };
+        let (tab_id, epoch, text, language_id, tab_width) = {
+            let editor = tab.editor.read(cx);
+            (
+                tab.id,
+                editor.edit_epoch(),
+                editor.text(),
+                editor.meta().language.id.to_string(),
+                editor.prefs().tab_width,
+            )
+        };
+        self.outline
+            .refresh(Some(tab_id), epoch, &text, &language_id, tab_width);
+    }
+
+    /// 切换侧栏分区（文件树 / 大纲），并顺带刷新大纲。
+    fn set_sidebar_pane(&mut self, pane: SidebarPane, cx: &mut Context<Self>) {
+        if self.sidebar_pane == pane {
+            return;
+        }
+        self.sidebar_pane = pane;
+        if pane == SidebarPane::Outline {
+            self.refresh_outline(cx);
+        }
+        self.sidebar_open = true;
+        cx.notify();
     }
     // ---- 分屏 ----
 
@@ -2530,7 +2606,15 @@ impl gpui::Render for Root {
         let modal = self
             .render_recovery_modal(cx)
             .or_else(|| settings_ui::render(self, cx));
-        let sidebar = self.sidebar_open.then(|| sidebar::render(self, cx));
+        // 侧栏：文件树 / 大纲 按当前分区渲染（大纲在渲染前惰性重算一次）
+        let sidebar = self.sidebar_open.then(|| {
+            if self.sidebar_pane == SidebarPane::Outline {
+                self.refresh_outline(cx);
+                outline::render(self, cx)
+            } else {
+                sidebar::render(self, cx)
+            }
+        });
         let drop_root = cx.entity().downgrade();
         gpui::div()
             .relative()
@@ -2560,6 +2644,7 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_global_search_accept))
             .on_action(cx.listener(Self::on_global_search_cancel))
             .on_action(cx.listener(Self::on_toggle_toolbox))
+            .on_action(cx.listener(Self::on_toggle_outline))
             .on_action(cx.listener(Self::on_toggle_split))
             .on_action(cx.listener(Self::on_focus_main_pane))
             .on_action(cx.listener(Self::on_focus_split_pane))
@@ -2645,6 +2730,27 @@ impl Root {
             || self.sidebar_prompt.is_some()
     }
 
+    fn on_toggle_outline(
+        &mut self,
+        _: &ToggleOutline,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal_open() {
+            return;
+        }
+        // 未打开侧栏时先打开；已在大纲则切回文件树
+        let next = if !self.sidebar_open {
+            SidebarPane::Outline
+        } else if self.sidebar_pane == SidebarPane::Outline {
+            SidebarPane::Files
+        } else {
+            SidebarPane::Outline
+        };
+        self.sidebar_open = true;
+        self.set_sidebar_pane(next, cx);
+        cx.notify();
+    }
     fn on_toggle_split(&mut self, _: &ToggleSplit, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_split(window, cx);
     }

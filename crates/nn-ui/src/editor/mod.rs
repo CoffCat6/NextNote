@@ -886,6 +886,11 @@ impl CodeEditor {
         (self.doc.line_of(head) + 1, self.doc.col_of(head) + 1)
     }
 
+    /// 文档修订号（大纲等派生缓存用来判断是否需要重算）。
+    pub fn edit_epoch(&self) -> u64 {
+        self.doc.edit_epoch()
+    }
+
     /// 光标所在逻辑行（0 起；渲染层画当前行高亮用）。
     pub fn cursor_line(&self) -> usize {
         self.doc.line_of(self.sel.head.min(self.doc.len_bytes()))

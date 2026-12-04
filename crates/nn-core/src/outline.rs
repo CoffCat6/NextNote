@@ -292,7 +292,15 @@ pub fn symbol_outline(
         let width = indent_width(raw, tab_width);
         let matched = rules
             .iter()
-            .find_map(|rule| match_rule(trimmed, rule).map(|name| (rule.kind, name)));
+            .find_map(|rule| match_rule(trimmed, rule).map(|name| (rule.kind, name)))
+            .map(|(kind, name)| {
+                // impl 块的标签加前缀，避免与同名 struct / enum 在列表里混淆
+                if kind == SymbolKind::Impl {
+                    (kind, format!("impl {name}"))
+                } else {
+                    (kind, name)
+                }
+            });
         while stack.last().is_some_and(|top| width <= *top) {
             stack.pop();
         }
@@ -381,7 +389,7 @@ mod tests {
         let found = labels(&items);
         assert_eq!(
             found,
-            vec![("alpha", 0), ("Beta", 0), ("Beta", 0), ("gamma", 1)],
+            vec![("alpha", 0), ("Beta", 0), ("impl Beta", 0), ("gamma", 1)],
             "应识别函数 / 结构体 / impl，且成员函数缩进更深"
         );
         assert_eq!(items[0].kind, SymbolKind::Function);
@@ -446,5 +454,16 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), markers.len(), "每个类别的标记应互不相同");
+    }
+
+    #[test]
+    fn impl_block_is_labelled_distinctly_from_the_type() {
+        // struct 与 impl 同名是常态：列表里必须能区分，否则视觉上像是重复条目
+        let text = "struct Config;\nimpl Config {\n    fn build() {}\n}\n";
+        let items = symbol_outline(text, "rust", 4, MAX_ITEMS);
+        assert_eq!(
+            labels(&items),
+            vec![("Config", 0), ("impl Config", 0), ("build", 1)]
+        );
     }
 }
