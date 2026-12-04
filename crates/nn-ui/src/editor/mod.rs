@@ -954,13 +954,17 @@ impl CodeEditor {
                 let visible_rows = ((height / line_height).ceil() as u64 + 1).max(1);
                 let lines = minimap::sample_lines(&chars, &[], height, width);
                 let vp = minimap::viewport_box(first_row, visible_rows, total_rows, height);
+                // 线厚随行距走：小文档行距被放大时，线也要跟着变粗，
+                // 否则会是一排细线悬在大间距里，不像文本
+                let stride = minimap::line_stride(chars.len(), height);
+                let thickness = (stride - 1.0).clamp(1.0, 6.0);
                 // 记录待绘条数（自测断言用）：非零说明 minimap 拿到了数据
                 editor
                     .minimap_painted
                     .set(lines.iter().filter(|l| l.width > 0.5).count());
-                (lines, vp)
+                (lines, vp, thickness)
             },
-            move |bounds, (lines, vp), window, _| {
+            move |bounds, (lines, vp, thickness), window, _| {
                 // 底色（先铺满，再叠线条与视口框）
                 window.paint_quad(gpui::fill(bounds, gpui::rgb(theme.code_bg)));
                 let base_x = bounds.origin.x;
@@ -972,7 +976,7 @@ impl CodeEditor {
                     window.paint_quad(gpui::fill(
                         gpui::Bounds::new(
                             gpui::point(base_x + gpui::px(2.), base_y + gpui::px(line.y)),
-                            gpui::size(gpui::px(line.width), gpui::px(1.)),
+                            gpui::size(gpui::px(line.width), gpui::px(thickness)),
                         ),
                         gpui::rgb(theme.muted),
                     ));

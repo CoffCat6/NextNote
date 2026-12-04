@@ -11,8 +11,23 @@
 
 /// Minimap 宽度（px）。
 pub const MINIMAP_WIDTH: f32 = 64.0;
-/// 每条线的厚度（px）。
+/// 每条线的厚度（px）。最小行距也是它——再小就糊成一片。
 pub const MINIMAP_LINE_HEIGHT: f32 = 2.0;
+/// 行距上限（px）。小文档放大到这个程度就够，再大就显得空旷。
+const MAX_LINE_STRIDE: f32 = 8.0;
+
+/// 计算行距：文档越短，行距越大（放大内容），但有上下限。
+///
+/// * 下限 `MINIMAP_LINE_HEIGHT`：行距小于线厚会重叠，糊成一片；
+/// * 上限 `MAX_LINE_STRIDE`：9 行文档在 678px 里若按比例铺满会是 75px/行，
+///   那不像缩略图而像正文，所以封顶。
+/// * 大文档行距恒为下限（等距采样，条数已固定）。
+pub fn line_stride(total_lines: usize, minimap_height: f32) -> f32 {
+    if total_lines == 0 || minimap_height <= 0.0 {
+        return MINIMAP_LINE_HEIGHT;
+    }
+    (minimap_height / total_lines as f32).clamp(MINIMAP_LINE_HEIGHT, MAX_LINE_STRIDE)
+}
 /// 行太长时线长封顶（避免超长行把缩略图撑满）。
 const MAX_LINE_FRACTION: f32 = 0.92;
 
@@ -72,10 +87,11 @@ pub fn sample_lines(
     let slots = slots_for_height(minimap_height);
     let mut lines = Vec::with_capacity(slots.min(total));
     if total <= slots {
-        // 小文档：一行一条，按真实比例（不拉伸、不留空行）
+        // 小文档：一行一条，行距按内容量放大（封顶 MAX_LINE_STRIDE）
+        let stride = line_stride(total, minimap_height);
         for (index, chars) in line_chars.iter().enumerate() {
             lines.push(MinimapLine {
-                y: index as f32 * MINIMAP_LINE_HEIGHT,
+                y: index as f32 * stride,
                 width: line_width(*chars, minimap_width),
                 color: line_colors.get(index).copied().flatten(),
             });
@@ -194,21 +210,51 @@ mod tests {
         let colors = vec![None; 9];
         let lines = sample_lines(&chars, &colors, height, MINIMAP_WIDTH);
         assert_eq!(lines.len(), 9, "9 行文件只画 9 条线");
-        // 只占前 18px，下方留白
-        let bottom = lines[8].y + MINIMAP_LINE_HEIGHT;
-        assert!(bottom <= 20.0, "9 行应只占约 18px，实际占到 {bottom}px");
+        // 行距被放大到上限 8px：9 行占 64px（8 条间隔），而不是原来的 18px
+        let stride = line_stride(9, height);
+        assert_eq!(stride, MAX_LINE_STRIDE, "小文档应放大到行距上限");
+        // 最后一条的 y = 8 × stride = 64，加自身厚度共 72px
+        let bottom = lines[8].y + stride;
+        assert!(
+            (bottom - 72.0).abs() < 0.01,
+            "9 行应占约 72px，实际 {bottom}px"
+        );
+        // 仍远小于整个高度（不拉伸填满）
+        assert!(bottom < height / 2.0);
+    }
+
+    #[test]
+    fn line_stride_amplifies_small_docs_and_caps() {
+        // 极短文档：放大但封顶在 MAX_LINE_STRIDE
+        assert_eq!(line_stride(1, 678.0), MAX_LINE_STRIDE);
+        assert_eq!(line_stride(9, 678.0), MAX_LINE_STRIDE);
+        // 中等文档：按比例，落在上下限之间
+        let mid = line_stride(200, 678.0);
+        assert!(
+            mid > MINIMAP_LINE_HEIGHT && mid < MAX_LINE_STRIDE,
+            "实得 {mid}"
+        );
+        // 大文档：退到下限（等距采样后条数已固定）
+        assert_eq!(line_stride(10_000, 678.0), MINIMAP_LINE_HEIGHT);
+        // 边界
+        assert_eq!(line_stride(0, 678.0), MINIMAP_LINE_HEIGHT);
+        assert_eq!(line_stride(9, 0.0), MINIMAP_LINE_HEIGHT);
     }
 
     #[test]
     fn small_document_lines_are_evenly_spaced() {
         let chars = vec![10usize; 5];
         let colors = vec![None; 5];
-        let lines = sample_lines(&chars, &colors, 400.0, MINIMAP_WIDTH);
+        let height = 400.0;
+        let lines = sample_lines(&chars, &colors, height, MINIMAP_WIDTH);
+        // 行距由 line_stride 决定（小文档放大到上限），不是固定 2px
+        let stride = line_stride(5, height);
+        assert_eq!(stride, MAX_LINE_STRIDE);
         for (index, line) in lines.iter().enumerate() {
             assert_eq!(
                 line.y,
-                index as f32 * MINIMAP_LINE_HEIGHT,
-                "第 {index} 条应按固定行距排列"
+                index as f32 * stride,
+                "第 {index} 条应按统一行距排列"
             );
         }
     }
