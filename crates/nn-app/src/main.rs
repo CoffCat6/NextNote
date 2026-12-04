@@ -2616,14 +2616,19 @@ impl gpui::Render for Root {
         let modal = self
             .render_recovery_modal(cx)
             .or_else(|| settings_ui::render(self, cx));
-        // 侧栏：文件树 / 大纲 按当前分区渲染（大纲在渲染前惰性重算一次）
+        // 侧栏 = 活动栏（竖排图标导航，固定宽度）+ 内容区（文件树 / 大纲）
         let sidebar = self.sidebar_open.then(|| {
-            if self.sidebar_pane == SidebarPane::Outline {
+            let content = if self.sidebar_pane == SidebarPane::Outline {
                 self.refresh_outline(cx);
                 outline::render(self, cx)
             } else {
                 sidebar::render(self, cx)
-            }
+            };
+            gpui::div()
+                .flex()
+                .h_full()
+                .child(sidebar::activity_bar(self, cx))
+                .child(content)
         });
         let drop_root = cx.entity().downgrade();
         gpui::div()
@@ -3030,6 +3035,23 @@ impl Root {
         self.open_menu.is_some()
     }
 
+    /// 供自测使用：当前活动标签 id。
+    fn active_tab_id(&self) -> Option<u64> {
+        self.tabs.active_item().map(|tab| tab.id)
+    }
+
+    /// 供自测使用：当前侧栏分区（0 = 文件，1 = 大纲）。
+    fn sidebar_pane_index(&self) -> usize {
+        match self.sidebar_pane {
+            SidebarPane::Files => 0,
+            SidebarPane::Outline => 1,
+        }
+    }
+
+    /// 供自测使用：当前大纲条目数。
+    fn outline_item_count(&self) -> usize {
+        self.outline.items().len()
+    }
     /// 供自测使用：是否处于分屏。
     fn split_is_open(&self) -> bool {
         self.split.is_some()

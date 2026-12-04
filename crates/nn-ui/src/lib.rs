@@ -10,6 +10,7 @@ pub mod highlight_bridge;
 pub mod scrollbar;
 pub mod text_input;
 pub mod theme;
+pub mod tooltip;
 
 pub use editor::{CodeEditor, DocumentMeta, EditorCommand, EditorEvent, EditorPrefs};
 pub use highlight_bridge::{
@@ -29,3 +30,4 @@ pub use theme::{
     theme_by_id, theme_by_id_or_default, theme_for, theme_for_ids, theme_for_mode,
     theme_for_settings,
 };
+pub use tooltip::simple_tooltip;

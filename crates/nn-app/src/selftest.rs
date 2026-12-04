@@ -1079,6 +1079,37 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
             ),
         );
     }
+    // 4b3) Ctrl+Shift+O 大纲：切到大纲分区 → 有条目 → 再按切回文件
+    {
+        // 先确保侧栏打开、处于文件分区
+        if !root.read(cx).sidebar_is_open() {
+            key(window, "secondary-b", cx);
+        }
+        let pane_before = root.read(cx).sidebar_pane_index();
+        let tab_id_before = root.read(cx).active_tab_id();
+
+        key(window, "secondary-shift-o", cx);
+        // 大纲在渲染时惰性重算，先画一帧
+        let _ = window.draw(cx);
+        let pane_outline = root.read(cx).sidebar_pane_index();
+        let outline_items = root.read(cx).outline_item_count();
+
+        key(window, "secondary-shift-o", cx);
+        let pane_back = root.read(cx).sidebar_pane_index();
+        let tab_unchanged = root.read(cx).active_tab_id() == tab_id_before;
+
+        probe(
+            "Ctrl+Shift+O 大纲（切换分区 / 提取条目 / 切回）",
+            pane_before == 0
+                && pane_outline == 1
+                && outline_items > 0
+                && pane_back == 0
+                && tab_unchanged,
+            format!(
+                "before={pane_before} outline={pane_outline} items={outline_items} back={pane_back} tab_same={tab_unchanged}"
+            ),
+        );
+    }
     // 4c) Ctrl+Shift+E 聚焦侧栏，Esc 把焦点还给编辑器
     key(window, "secondary-shift-e", cx);
     let sidebar_focused = root.read(cx).sidebar_is_focused(window);

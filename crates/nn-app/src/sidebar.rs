@@ -23,6 +23,11 @@ use crate::{
 };
 
 pub(super) const DEFAULT_WIDTH: f32 = 236.0;
+/// 活动栏固定宽度（不参与拖拽；侧栏总宽 = 这个值 + 内容区宽）。
+///
+/// 侧栏最窄 160px，活动栏取 28px 后内容区仍有 132px，够显示文件树层级。
+pub(super) const ACTIVITY_BAR_WIDTH: f32 = 28.0;
+
 const MIN_WIDTH: f32 = 160.0;
 const MAX_WIDTH: f32 = 480.0;
 const ROW_HEIGHT: f32 = 22.0;
@@ -374,33 +379,6 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         row_elements.push(row_element(root, theme, active.as_deref(), index, row, cx));
     }
 
-    // 「文件 / 大纲」切换：两个分区各一个按钮，当前分区高亮。
-    // 这样不记快捷键也能发现大纲，并能一眼看出当前在看哪个分区。
-    let current_pane = root.sidebar_pane;
-    let pane_tabs = gpui::div()
-        .flex()
-        .items_center()
-        .flex_none()
-        .gap_1()
-        .child(pane_tab(
-            theme,
-            "sidebar-pane-files",
-            "文件",
-            current_pane == crate::SidebarPane::Files,
-            cx.listener(|root, _: &MouseDownEvent, _, cx| {
-                root.set_sidebar_pane(crate::SidebarPane::Files, cx);
-            }),
-        ))
-        .child(pane_tab(
-            theme,
-            "sidebar-pane-outline",
-            "大纲",
-            current_pane == crate::SidebarPane::Outline,
-            cx.listener(|root, _: &MouseDownEvent, _, cx| {
-                root.set_sidebar_pane(crate::SidebarPane::Outline, cx);
-            }),
-        ));
-
     let header = gpui::div()
         .flex()
         .items_center()
@@ -409,8 +387,6 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .px_2()
         .border_b_1()
         .border_color(rgb(theme.overlay))
-        .child(pane_tabs)
-        .child(gpui::div().w(px(6.)))
         .child(
             gpui::div()
                 .flex_1()
@@ -549,28 +525,106 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
 ///
 /// 与 `header_button` 的区别：分区按钮有明确的选中态（当前分区底色 + 前景色），
 /// 因为它表达的是「我在看哪个分区」，而不是一次性动作。
-pub(super) fn pane_tab(
+/// 活动栏按钮：图标居中的方块，选中时左侧有竖条强调。
+///
+/// 与 header_button 的区别：这里是**持续选中态**（表示当前在看哪个分区），
+/// header_button 是一次性动作。悬停给出文字提示（活动栏只有图标）。
+/// 活动栏（侧栏最左侧的竖排图标导航）。
+///
+/// 结构：上部是分区切换（文件 / 大纲），底部是设置与收起侧栏。
+/// 与 VS Code 同构，但图标用 Unicode 字符（项目已有同类做法，零依赖）。
+pub(super) fn activity_bar(root: &Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElement {
+    let theme = root.theme;
+    let current = root.sidebar_pane;
+    gpui::div()
+        .id("activity-bar")
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_1()
+        .w(px(ACTIVITY_BAR_WIDTH))
+        .h_full()
+        .flex_none()
+        .py_1()
+        .bg(rgb(theme.surface))
+        .border_r_1()
+        .border_color(rgb(theme.overlay))
+        .child(activity_button(
+            theme,
+            "activity-files",
+            "▤",
+            "文件",
+            current == crate::SidebarPane::Files,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.set_sidebar_pane(crate::SidebarPane::Files, cx);
+            }),
+        ))
+        .child(activity_button(
+            theme,
+            "activity-outline",
+            "◱",
+            "大纲",
+            current == crate::SidebarPane::Outline,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.set_sidebar_pane(crate::SidebarPane::Outline, cx);
+            }),
+        ))
+        // 撑开剩余高度，把底部两个按钮压到底
+        .child(gpui::div().flex_1())
+        .child(activity_button(
+            theme,
+            "activity-settings",
+            "⚙",
+            "设置",
+            false,
+            cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                root.open_settings(window, cx);
+            }),
+        ))
+        .child(activity_button(
+            theme,
+            "activity-collapse",
+            "«",
+            "收起侧栏 (Ctrl+B)",
+            false,
+            cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                root.toggle_sidebar(window, cx);
+            }),
+        ))
+        .into_any_element()
+}
+pub(super) fn activity_button(
     theme: nn_ui::Theme,
     id: &'static str,
-    label: &'static str,
+    icon: &'static str,
+    tooltip: &'static str,
     active: bool,
     on_click: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let mut tab = gpui::div()
+    let mut button = gpui::div()
         .id(id)
-        .px_2()
-        .rounded(px(3.))
-        .text_size(px(11.))
+        .w(px(crate::sidebar::ACTIVITY_BAR_WIDTH) - px(4.))
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .text_size(px(14.))
         .cursor(CursorStyle::PointingHand)
+        .tooltip(nn_ui::simple_tooltip(tooltip, theme))
         .on_mouse_down(MouseButton::Left, on_click);
     if active {
-        tab = tab.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg));
+        button = button
+            .bg(rgb(theme.body_bg))
+            .text_color(rgb(theme.fg))
+            .border_l_2()
+            .border_color(rgb(theme.blue));
     } else {
-        tab = tab
+        button = button
             .text_color(rgb(theme.muted))
             .hover(|style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)));
     }
-    tab.child(label)
+    button.child(icon)
 }
 fn header_button(
     theme: nn_ui::Theme,
