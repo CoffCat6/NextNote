@@ -80,20 +80,45 @@ impl WrapLayout {
         self.pending_edit = None;
     }
 
-    /// 记录一次单条编辑的波及范围，供下次渲染增量更新。
-    pub(crate) fn note_edit(&mut self, first: usize, last: usize, line_delta: isize) {
+    /// 记录一批编辑（撤销组 / 全部替换 / 多光标）的波及范围。
+    ///
+    /// 多个 `EditRecord` 合并成**一个**覆盖区：取最早波及行到最晚波及行，
+    /// 行数变化累加。这样只需重测这一整段（通常远小于全文），
+    /// 而不是像原先那样一遇到多条编辑就整表重测。
+    ///
+    /// 合并是安全的：`apply_edit` 只按「新行区间 + 净行数变化」做 splice，
+    /// 区间外的旧测量结果本就未被触碰；区间内整段重测，正确性不依赖每条
+    /// 编辑的精确边界。
+    pub(crate) fn note_edits(&mut self, edits: impl Iterator<Item = (usize, usize, isize)>) {
         if !self.enabled || self.full_stale {
             return;
         }
-        if self.pending_edit.is_some() {
-            // 多个编辑混在一次刷新里：无法安全做索引平移，整体重测
-            self.invalidate_all();
-            return;
+        let mut merged: Option<EditSpan> = None;
+        for (first, last, line_delta) in edits {
+            merged = Some(match merged {
+                None => EditSpan {
+                    first,
+                    last,
+                    line_delta,
+                },
+                Some(span) => EditSpan {
+                    first: span.first.min(first),
+                    last: span.last.max(last),
+                    line_delta: span.line_delta + line_delta,
+                },
+            });
         }
-        self.pending_edit = Some(EditSpan {
-            first,
-            last,
-            line_delta,
+        let Some(span) = merged else {
+            return;
+        };
+        // 与上一帧遗留的待处理区间再合并（同一次刷新里可能分多批到达）
+        self.pending_edit = Some(match self.pending_edit {
+            None => span,
+            Some(previous) => EditSpan {
+                first: previous.first.min(span.first),
+                last: previous.last.max(span.last),
+                line_delta: previous.line_delta + span.line_delta,
+            },
         });
     }
 
@@ -434,5 +459,47 @@ mod tests {
         // 极端缩进被 40% 宽度上限钳制
         let capped = continuation_indent(true, "\t\t\t\t\t\tx", 8, 10.0, 120.0);
         assert_eq!(capped, 48.0, "120 * 0.4 = 48");
+    }
+
+    /// 多条编辑合并成一个区间：不再退化为整表重测，且 splice 结果正确。
+    #[test]
+    fn note_edits_merges_batch_into_single_span() {
+        let mut wrap = layout(&[1, 1, 1, 1, 1, 1]);
+        // 两条编辑：第 1 行改（无行数变化）、第 4 行插入一行换行
+        // （EditRecord 的行号是后置坐标：插入后波及行为 4..=5）
+        wrap.note_edits([(1usize, 1usize, 0isize), (4, 5, 1)].into_iter());
+        assert!(wrap.has_pending_edit(), "应记录待处理区间");
+        assert!(!wrap.is_full_stale(), "不应整表失效");
+
+        let span = wrap.take_pending_edit().expect("待处理区间");
+        assert_eq!(span.first, 1, "起点取最早波及行");
+        assert_eq!(span.last, 5, "终点取最晚波及行");
+        assert_eq!(span.line_delta, 1, "净行数变化累加");
+
+        // 合并区间在新文档中是 1..=5 共 5 行（旧文档对应 4 行），全为单视觉行
+        let applied = wrap.apply_edit(span, vec![1, 1, 1, 1, 1], 7);
+        assert!(applied, "合并区间应能增量应用");
+        assert_eq!(wrap.rows_len(), 7, "总行数 = 原 6 + 净增 1");
+        assert_eq!(wrap.total_rows(7), 7);
+    }
+
+    /// 分两批到达的编辑也要继续合并，不能互相覆盖。
+    #[test]
+    fn note_edits_accumulates_across_batches() {
+        let mut wrap = layout(&[1, 1, 1, 1]);
+        wrap.note_edits([(2usize, 2usize, 1isize)].into_iter());
+        wrap.note_edits([(0usize, 0usize, 0isize)].into_iter());
+        let span = wrap.take_pending_edit().expect("待处理区间");
+        assert_eq!((span.first, span.last, span.line_delta), (0, 2, 1));
+    }
+
+    /// 关闭软换行时不记录待处理区间（行高表恒等映射，无需测量）。
+    #[test]
+    fn note_edits_ignored_when_disabled() {
+        let mut wrap = WrapLayout::default();
+        wrap.rebuild(false, 240.0, Vec::new(), &[]);
+        wrap.note_edits([(0usize, 3usize, 2isize)].into_iter());
+        assert!(!wrap.has_pending_edit());
+        assert!(!wrap.is_full_stale());
     }
 }

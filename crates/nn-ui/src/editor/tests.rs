@@ -1476,3 +1476,62 @@ async fn fold_persists_when_lines_inserted_above(cx: &mut TestAppContext) {
         "隐藏行数不变（折叠跟住了原代码块）"
     );
 }
+
+/// 批量编辑（全部替换）后行高表仍正确：走合并区间增量路径，不整表重测。
+///
+/// 原先多条 EditRecord 一律 invalidate_all（10k 行约 0.4s 全量重测）；
+/// 现在合并成一个覆盖区，只重测波及段。
+#[gpui::test]
+async fn batch_edit_updates_wrap_table_incrementally(cx: &mut TestAppContext) {
+    // 若干长行，确保软换行下每行占多个视觉行；每行都含 cat
+    let line = format!("cat {}", "x".repeat(200));
+    let text = format!("{line}\n{line}\n{line}\n{line}\n{line}\n");
+    let (mut cx, editor) = open(cx, &text).await;
+
+    // 开软换行并让行高表测量一次
+    editor.update(&mut cx, |e, cx| {
+        let mut prefs = e.prefs().clone();
+        prefs.word_wrap = true;
+        e.set_prefs(prefs, cx);
+    });
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let (rows_before, stale_before) = editor.read_with(&cx, |e, _| {
+        (
+            e.wrap.total_rows(e.doc.line_count()),
+            e.wrap.is_full_stale(),
+        )
+    });
+    assert!(!stale_before, "首帧测量后不应处于全量失效状态");
+    assert!(rows_before > 5, "长行应折成多个视觉行：{rows_before}");
+
+    // 全部替换：5 行各一处命中 → 5 条 EditRecord（多记录批量编辑）
+    editor.update(&mut cx, |e, cx| {
+        e.set_search_query("cat", cx);
+        e.set_search_replacement("dog", cx);
+        let count = e.replace_all(cx);
+        assert_eq!(count, 5, "5 行各替换一次");
+    });
+
+    let (rows_after, stale_after) = editor.read_with(&cx, |e, _| {
+        (
+            e.wrap.total_rows(e.doc.line_count()),
+            e.wrap.is_full_stale(),
+        )
+    });
+    // 等长替换（cat -> dog），视觉行数应保持不变
+    assert_eq!(rows_after, rows_before, "等长替换不改变视觉行数");
+    assert!(!stale_after, "批量编辑不应退化成整表重测");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text().matches("dog").count()),
+        5,
+        "替换确实生效"
+    );
+
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    let rows_drawn = editor.read_with(&cx, |e, _| e.wrap.total_rows(e.doc.line_count()));
+    assert_eq!(rows_drawn, rows_before, "渲染后行高表仍一致");
+}

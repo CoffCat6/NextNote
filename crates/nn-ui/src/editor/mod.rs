@@ -748,14 +748,14 @@ impl CodeEditor {
             .min()
             .unwrap_or(first.first_line);
         self.hl.invalidate_from(start_line);
-        // 软换行行高表：单条编辑增量更新，多条编辑（撤销组 / 全部替换）整体重测
-        if log.records.len() == 1 {
-            let record = &log.records[0];
-            self.wrap
-                .note_edit(record.first_line, record.last_line, record.line_delta);
-        } else {
-            self.wrap.invalidate_all();
-        }
+        // 软换行行高表：把本批编辑的波及范围合并成一个区间做增量重测。
+        // 撤销组 / 全部替换会产生多条 EditRecord，合并后只重测覆盖段，
+        // 不再像原先那样退化为全文重测（10k 行约 0.4s）。
+        self.wrap.note_edits(
+            log.records
+                .iter()
+                .map(|record| (record.first_line, record.last_line, record.line_delta)),
+        );
     }
 
     // ---- 光标 / 选区 ----
