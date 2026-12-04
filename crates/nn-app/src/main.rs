@@ -86,7 +86,10 @@ actions!(
         GlobalSearchAccept,
         GlobalSearchCancel,
         ToggleToolbox,
-        ToolboxRun
+        ToolboxRun,
+        ToggleSplit,
+        FocusMainPane,
+        FocusSplitPane
     ]
 );
 
@@ -132,6 +135,30 @@ struct PendingSaveAs {
     /// 另存为成功后是否关闭该标签（关闭脏的未命名标签时）。
     close_after: bool,
 }
+
+/// 分屏：副 pane 显示哪个标签 + 谁持有焦点。
+///
+/// 采用「单 TabSet + 双 pane」方案：主 pane 用 `TabSet` 的 active 索引，
+/// 副 pane 只记录一个标签 id。这样同一文件不会开两份（撤销栈 / 外部修改
+/// 检测都只有一条链路），关闭 pane 时只需清空 id。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SplitPane {
+    /// 副 pane 显示的标签 id（`Tab.id`，稳定不随索引移动）。
+    tab_id: u64,
+    /// 分隔条位置占可用宽度的比例（0.2–0.8）。
+    ratio: f32,
+}
+
+/// 焦点所在的 pane。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Main,
+    Split,
+}
+
+/// 分屏分隔条拖拽载荷（只做类型标记，位置从鼠标事件取）。
+#[derive(Clone, Copy, Debug)]
+struct SplitDividerDrag;
 
 /// 标签拖拽（排序）载荷：记录被拖标签的索引。
 #[derive(Clone, Copy, Debug)]
@@ -186,6 +213,10 @@ struct Root {
     editor_menu: Option<editor_menu::EditorMenuState>,
     /// 标签右键菜单（固定 / 关闭）。
     tab_menu: Option<tab_menu::TabMenuState>,
+    /// 分屏状态；`None` = 单 pane。
+    split: Option<SplitPane>,
+    /// 当前焦点所在 pane（单 pane 时恒为 `Pane::Main`）。
+    focused_pane: Pane,
     /// 全局搜索面板（`Ctrl+Shift+F`）。
     global_search: Option<global_search::GlobalSearchState>,
     /// 工具箱面板（`Ctrl+Shift+T`）。
@@ -337,6 +368,8 @@ fn main() {
                         goto_line: None,
                         editor_menu: None,
                         tab_menu: None,
+                        split: None,
+                        focused_pane: Pane::Main,
                         global_search: None,
                         toolbox: None,
                         encoding_picker: None,
@@ -473,6 +506,13 @@ fn main() {
                 .unwrap();
         }
 
+        // 截图 / 自动化钩子：启动后直接进入左右分屏
+        if std::env::var_os("NN_SPLIT").is_some() {
+            window
+                .update(cx, |root, window, cx| root.toggle_split(window, cx))
+                .unwrap();
+        }
+
         // 截图 / 自动化钩子：启动后展开某个菜单
         if let Ok(menu) = std::env::var("NN_MENU") {
             let kind = match menu.to_ascii_lowercase().as_str() {
@@ -543,6 +583,10 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", SidebarEscape, Some("Sidebar")),
         KeyBinding::new("escape", EditorMenuCancel, Some("EditorMenu")),
         // 全局保存：焦点在查找框 / 状态栏时也能保存（编辑器内仍由 CodeEditor 处理）
+        // 分屏：Ctrl+\ 拆分 / 取消，Ctrl+1 / Ctrl+2 切焦点
+        KeyBinding::new("secondary-backslash", ToggleSplit, C),
+        KeyBinding::new("secondary-1", FocusMainPane, C),
+        KeyBinding::new("secondary-2", FocusSplitPane, C),
         KeyBinding::new("secondary-s", SaveActive, C),
         KeyBinding::new("secondary-q", QuitApp, C),
         KeyBinding::new("secondary-equal", ZoomIn, C),
@@ -860,6 +904,104 @@ impl Root {
         }
     }
 
+    /// 分屏分隔条：拖动调宽（与侧栏同一套拖拽模式，起点存状态里跨帧）。
+    fn render_split_divider(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        gpui::div()
+            .id("split-divider")
+            .w(px(5.))
+            .h_full()
+            .flex_none()
+            .bg(rgb(theme.overlay))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .hover(|style| style.bg(rgb(theme.blue)))
+            .on_drag_move(cx.listener(
+                |root, event: &DragMoveEvent<SplitDividerDrag>, window, cx| {
+                    if root.split.is_none() {
+                        return;
+                    }
+                    let bounds = window.bounds();
+                    let x = f32::from(event.event.position.x) - f32::from(bounds.origin.x);
+                    let width = f32::from(bounds.size.width).max(1.0);
+                    let ratio = (x / width).clamp(0.2, 0.8);
+                    if let Some(split) = root.split.as_mut() {
+                        split.ratio = ratio;
+                    }
+                    cx.notify();
+                },
+            ))
+            .on_drag(SplitDividerDrag, |_, _, _, cx| cx.new(|_| TabDragGhost))
+            .into_any_element()
+    }
+    // ---- 分屏 ----
+
+    /// 副 pane 当前显示的编辑器（未分屏 / 标签已关闭时为 None）。
+    fn split_editor(&self) -> Option<Entity<CodeEditor>> {
+        let split = self.split?;
+        let index = self.tab_index(split.tab_id)?;
+        Some(self.tabs.get(index)?.item.editor.clone())
+    }
+
+    /// 当前获得焦点的编辑器（跟随 focused_pane）。
+    fn focused_editor(&self) -> Option<Entity<CodeEditor>> {
+        match self.focused_pane {
+            Pane::Split => self.split_editor().or_else(|| self.active_editor()),
+            Pane::Main => self.active_editor(),
+        }
+    }
+
+    /// 拆分 / 取消拆分。
+    ///
+    /// 拆分时副 pane 默认显示主 pane 的下一个标签（只有一个标签则显示同一个，
+    /// 便于对照编辑同一文件的不同位置）。
+    fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open() {
+            return;
+        }
+        if self.split.is_some() {
+            self.split = None;
+            self.focused_pane = Pane::Main;
+            self.focus_active(window, cx);
+            cx.notify();
+            return;
+        }
+        let Some(current) = self.active_editor() else {
+            return;
+        };
+        let len = self.tabs.len();
+        let active = self.tabs.active_index();
+        // 优先取「下一个」标签，没有下一个就用当前标签（同文件对照）
+        let target_index = if len > 1 { (active + 1) % len } else { active };
+        let Some(target) = self.tabs.get(target_index).map(|entry| entry.item.id) else {
+            return;
+        };
+        self.split = Some(SplitPane {
+            tab_id: target,
+            ratio: 0.5,
+        });
+        self.focused_pane = Pane::Split;
+        let _ = current;
+        // 焦点给副 pane，方便立刻在右侧编辑
+        self.focus_focused_pane(window, cx);
+        cx.notify();
+    }
+
+    /// 按当前 focused_pane 聚焦对应编辑器。
+    fn focus_focused_pane(&self, window: &mut Window, cx: &App) {
+        if let Some(editor) = self.focused_editor() {
+            editor.read(cx).ensure_cursor_visible();
+            editor.read(cx).focus(window);
+        }
+    }
+
+    fn set_focused_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<Self>) {
+        if pane == Pane::Split && self.split.is_none() {
+            return;
+        }
+        self.focused_pane = pane;
+        self.focus_focused_pane(window, cx);
+        cx.notify();
+    }
     fn activate_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.activate(index) {
             self.tab_scroll.scroll_to_item(index);
@@ -929,6 +1071,11 @@ impl Root {
     /// 调用方用窗口句柄处理。
     fn close_tab_by_id(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Entity<CodeEditor>> {
         let index = self.tab_index(id)?;
+        // 被关闭的标签若正显示在副 pane：先退出分屏，避免副 pane 指向已删除的标签
+        if self.split.is_some_and(|split| split.tab_id == id) {
+            self.split = None;
+            self.focused_pane = Pane::Main;
+        }
         if let Some(entry) = self.tabs.get_mut(index) {
             entry.item.autosave_task = None;
         }
@@ -1326,7 +1473,13 @@ impl Root {
 
     /// 保存活动标签（全局 `Ctrl+S`：焦点不在编辑器里时也能保存）。
     fn save_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.tabs.active_item().map(|tab| tab.id) {
+        // 分屏时保存焦点所在 pane 的标签；单 pane 即活动标签
+        let id = match self.focused_pane {
+            Pane::Split => self.split.map(|split| split.tab_id),
+            Pane::Main => None,
+        }
+        .or_else(|| self.tabs.active_item().map(|tab| tab.id));
+        if let Some(id) = id {
             self.save_tab(id, cx);
         }
     }
@@ -2278,6 +2431,88 @@ fn tab_title(path: Option<&Path>, dirty: bool) -> String {
 impl gpui::Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let active = self.active_editor();
+        let divider = self.render_split_divider(cx);
+        // ---- 编辑区：单 pane 或左右分屏 ----
+        let split_editor = self.split_editor();
+        // pane 容器：尺寸完全由外层决定（单 pane 时 flex_1 铺满，
+        // 分屏时由各自的 w / flex_1 指定），这里只负责交互与强调色。
+        let make_pane = |editor: Option<Entity<CodeEditor>>, pane: Pane, cx: &mut Context<Self>| {
+            let focused = self.focused_pane == pane;
+            gpui::div()
+                .size_full()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .relative()
+                // 点击任一侧即把焦点切到该 pane（与编辑器自身的点击不冲突，
+                // 事件先冒泡到编辑器，编辑器已自行聚焦）
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                        if root.focused_pane != pane {
+                            root.set_focused_pane(pane, window, cx);
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |root, event: &MouseDownEvent, window, cx| {
+                        if root.modal_open() {
+                            return;
+                        }
+                        let Some(editor) = (match pane {
+                            Pane::Split => root.split_editor(),
+                            Pane::Main => root.active_editor(),
+                        }) else {
+                            return;
+                        };
+                        if editor.update(cx, |editor, cx| {
+                            editor.prepare_context_menu(event.position, cx)
+                        }) {
+                            editor_menu::open(root, event.position, window, cx);
+                        }
+                    }),
+                )
+                // 焦点所在 pane 顶部一条细强调色，提示按键会落到哪边
+                .when(focused && self.split.is_some(), |pane| {
+                    pane.border_t_2().border_color(rgb(self.theme.blue))
+                })
+                .children(editor)
+        };
+        let pane_area = match split_editor {
+            Some(split) => {
+                let main = make_pane(active.clone(), Pane::Main, cx);
+                let side = make_pane(Some(split), Pane::Split, cx);
+                let ratio = self.split.map(|s| s.ratio).unwrap_or(0.5);
+                gpui::div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .flex()
+                    .child(
+                        gpui::div()
+                            .w(gpui::relative(ratio))
+                            .h_full()
+                            .min_w(px(0.))
+                            .flex()
+                            .child(main),
+                    )
+                    .child(divider)
+                    .child(
+                        gpui::div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .flex()
+                            .child(side),
+                    )
+                    .into_any_element()
+            }
+            None => gpui::div()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .child(make_pane(active.clone(), Pane::Main, cx))
+                .into_any_element(),
+        };
         let bar = menu_bar::bar(self, cx);
         let strip = self.render_tab_strip(cx);
         let conflicts = self.render_conflict_panel(cx);
@@ -2325,6 +2560,9 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_global_search_accept))
             .on_action(cx.listener(Self::on_global_search_cancel))
             .on_action(cx.listener(Self::on_toggle_toolbox))
+            .on_action(cx.listener(Self::on_toggle_split))
+            .on_action(cx.listener(Self::on_focus_main_pane))
+            .on_action(cx.listener(Self::on_focus_split_pane))
             .on_action(cx.listener(Self::on_toolbox_run))
             .on_action(cx.listener(Self::on_toggle_sidebar))
             .on_action(cx.listener(Self::on_focus_sidebar))
@@ -2367,32 +2605,12 @@ impl gpui::Render for Root {
                     .child(
                         gpui::div()
                             .flex_1()
+                            .min_w(px(0.))
                             .min_h(px(0.))
                             .flex()
                             .flex_col()
                             .child(strip)
-                            .child(
-                                gpui::div()
-                                    .flex_1()
-                                    .min_h(px(0.))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(|root, event: &MouseDownEvent, window, cx| {
-                                            if root.modal_open() {
-                                                return;
-                                            }
-                                            let Some(editor) = root.active_editor() else {
-                                                return;
-                                            };
-                                            if editor.update(cx, |editor, cx| {
-                                                editor.prepare_context_menu(event.position, cx)
-                                            }) {
-                                                editor_menu::open(root, event.position, window, cx);
-                                            }
-                                        }),
-                                    )
-                                    .children(active),
-                            ),
+                            .child(pane_area),
                     ),
             )
             .children(conflicts)
@@ -2427,6 +2645,27 @@ impl Root {
             || self.sidebar_prompt.is_some()
     }
 
+    fn on_toggle_split(&mut self, _: &ToggleSplit, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_split(window, cx);
+    }
+
+    fn on_focus_main_pane(
+        &mut self,
+        _: &FocusMainPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_focused_pane(Pane::Main, window, cx);
+    }
+
+    fn on_focus_split_pane(
+        &mut self,
+        _: &FocusSplitPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_focused_pane(Pane::Split, window, cx);
+    }
     fn on_new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open() {
             return;
@@ -2443,6 +2682,15 @@ impl Root {
 
     fn on_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open() {
+            return;
+        }
+        // 分屏且焦点在副 pane：只关副 pane 显示的标签（等价于收起右半）
+        if self.focused_pane == Pane::Split
+            && let Some(split) = self.split
+        {
+            if let Some(index) = self.tab_index(split.tab_id) {
+                self.close_tab_at(index, window, cx);
+            }
             return;
         }
         self.close_active(window, cx);
@@ -2666,6 +2914,15 @@ impl Root {
         self.open_menu.is_some()
     }
 
+    /// 供自测使用：是否处于分屏。
+    fn split_is_open(&self) -> bool {
+        self.split.is_some()
+    }
+
+    /// 供自测使用：副 pane 显示的标签 id。
+    fn split_tab_id(&self) -> Option<u64> {
+        self.split.map(|split| split.tab_id)
+    }
     /// 供自测使用：编辑区域右键菜单是否打开。
     fn editor_menu_is_open(&self) -> bool {
         self.editor_menu.is_some()

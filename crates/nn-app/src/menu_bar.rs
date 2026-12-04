@@ -113,6 +113,7 @@ pub(super) enum MenuCommand {
     ToggleTrailingWhitespace,
     ToggleRuler,
     ToggleCurrentLine,
+    ToggleSplit,
     ToggleHangingIndent,
     ThemeSystem,
     ThemeLight,
@@ -135,6 +136,7 @@ enum Check {
     TrailingWhitespace,
     Ruler,
     CurrentLine,
+    Split,
     HangingIndent,
     Sidebar,
     Theme(&'static str),
@@ -268,6 +270,7 @@ const VIEW_MENU: &[MenuEntry] = &[
         false,
     ),
     check_item("侧边栏", MenuCommand::ToggleSidebar, Check::Sidebar, false),
+    check_item("左右分屏", MenuCommand::ToggleSplit, Check::Split, true),
     item(
         "聚焦侧边栏",
         Some("Ctrl+Shift+E"),
@@ -462,6 +465,7 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
             Check::TrailingWhitespace => settings.show_trailing_whitespace,
             Check::Ruler => settings.show_ruler,
             Check::CurrentLine => settings.show_current_line,
+            Check::Split => root.split.is_some(),
             Check::HangingIndent => settings.wrap_hanging_indent,
             Check::Sidebar => root.sidebar_open,
             Check::Theme(mode) => settings.theme_mode == mode,
@@ -673,6 +677,7 @@ pub(super) fn execute(
         MenuCommand::FindPrev => window.dispatch_action(Box::new(nn_ui::editor::FindPrev), cx),
         MenuCommand::Replace => window.dispatch_action(Box::new(nn_ui::editor::Replace), cx),
         MenuCommand::ToggleSidebar => root.toggle_sidebar(window, cx),
+        MenuCommand::ToggleSplit => window.dispatch_action(Box::new(crate::ToggleSplit), cx),
         MenuCommand::FocusSidebar => root.focus_sidebar(window, cx),
         MenuCommand::Fold => window.dispatch_action(Box::new(nn_ui::editor::FoldAtCursor), cx),
         MenuCommand::Unfold => window.dispatch_action(Box::new(nn_ui::editor::UnfoldAtCursor), cx),
@@ -827,6 +832,7 @@ mod tests {
             MenuCommand::ToggleTrailingWhitespace,
             MenuCommand::ToggleRuler,
             MenuCommand::ToggleCurrentLine,
+            MenuCommand::ToggleSplit,
             MenuCommand::ToggleHangingIndent,
         ] {
             assert!(commands.contains(&command), "视图菜单缺少 {command:?}");

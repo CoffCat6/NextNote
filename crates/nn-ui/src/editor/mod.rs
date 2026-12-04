@@ -844,6 +844,19 @@ impl CodeEditor {
     }
 
     /// 测试辅助：直接放置光标。
+    /// 测试 / 自测用：直接撤销一步（不经按键链路，不影响焦点）。
+    pub fn on_undo_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(anchor) = self.history.undo(&mut self.doc) {
+            self.sel = Selection::collapsed(anchor);
+            self.clear_extra_cursors();
+            self.marked_range = None;
+            self.dirty = true;
+            self.invalidate_from_edit_log();
+            cx.emit(EditorEvent::Changed);
+            self.after_move(cx);
+        }
+    }
+
     pub fn set_cursor_for_test(&mut self, offset: usize, cx: &mut Context<Self>) {
         let offset = offset.min(self.doc.len_bytes());
         self.sel = Selection::collapsed(offset);

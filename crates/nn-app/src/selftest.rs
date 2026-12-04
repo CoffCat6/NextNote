@@ -1023,6 +1023,62 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         format!("before={sidebar_before} closed={sidebar_closed} reopened={sidebar_reopened}"),
     );
 
+    // 4b2) Ctrl+\\ 分屏：拆出副 pane → 打字落到副 pane → Ctrl+2/Ctrl+1 切焦点 → 再按取消
+    {
+        let tabs_before = root.read(cx).tab_state().0;
+        key(window, "secondary-backslash", cx);
+        let split_on = root.read(cx).split_is_open();
+        let split_id = root.read(cx).split_tab_id();
+        // 焦点应在副 pane：打字应落到副 pane 的编辑器
+        let split_editor = root.read(cx).split_editor();
+        let split_editor_before = split_editor
+            .as_ref()
+            .map(|editor| editor.read(cx).text())
+            .unwrap_or_default();
+        key(window, "z", cx);
+        let split_editor_after = split_editor
+            .as_ref()
+            .map(|editor| editor.read(cx).text())
+            .unwrap_or_default();
+        let typed_into_split = split_editor_after.len() == split_editor_before.len() + 1;
+
+        // Ctrl+1 把焦点切回主 pane，打字落到主 pane，且不污染副 pane
+        key(window, "secondary-1", cx);
+        let main_text_before = text(&first, cx);
+        key(window, "q", cx);
+        let main_text_after = text(&first, cx);
+        let split_unchanged = split_editor
+            .as_ref()
+            .map(|editor| editor.read(cx).text())
+            .unwrap_or_default()
+            == split_editor_after;
+        let typed_into_main = main_text_after.len() == main_text_before.len() + 1;
+
+        // 恢复探针自己造成的改动：两个 pane 各撤销一次，避免污染后续用例
+        if let Some(editor) = split_editor.as_ref() {
+            editor.update(cx, |editor, cx| editor.on_undo_for_test(cx));
+        }
+        first.update(cx, |editor, cx| editor.on_undo_for_test(cx));
+
+        // 再按一次取消分屏
+        key(window, "secondary-backslash", cx);
+        let split_off = !root.read(cx).split_is_open();
+        let tabs_after = root.read(cx).tab_state().0;
+
+        probe(
+            "Ctrl+\\ 分屏（拆出 / 独立编辑 / 切焦点 / 取消）",
+            split_on
+                && split_id.is_some()
+                && typed_into_split
+                && typed_into_main
+                && split_unchanged
+                && split_off
+                && tabs_before == tabs_after,
+            format!(
+                "split_on={split_on} split_id={split_id:?} typed_split={typed_into_split} typed_main={typed_into_main} split_kept={split_unchanged} off={split_off}"
+            ),
+        );
+    }
     // 4c) Ctrl+Shift+E 聚焦侧栏，Esc 把焦点还给编辑器
     key(window, "secondary-shift-e", cx);
     let sidebar_focused = root.read(cx).sidebar_is_focused(window);
