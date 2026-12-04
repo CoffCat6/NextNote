@@ -432,14 +432,26 @@ pub(super) fn run(
             .timer(std::time::Duration::from_millis(20))
             .await;
 
-        // ---- 阶段 6c：Enter 执行搜索 ----
+        // ---- 阶段 6c：Enter 执行搜索（后台扫描，轮询等待结果就绪）----
         any.update(cx, |_, window, cx| {
                 key(window, "enter", cx);
             })
             .unwrap();
-        cx.background_executor()
-            .timer(std::time::Duration::from_millis(20))
-            .await;
+        for _ in 0..100 {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(20))
+                .await;
+            let ready = any
+                .update(cx, |view, _, cx| {
+                    view.downcast::<Root>()
+                        .map(|root| root.read(cx).global_search_hit_count() > 0)
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false);
+            if ready {
+                break;
+            }
+        }
 
         // ---- 阶段 6d：Enter 打开选中结果并断言 ----
         any.update(cx, |view, window, cx| {
@@ -1271,7 +1283,7 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         root.update(cx, |root, cx| root.set_workspace_root(dir.clone(), cx));
         root.update(cx, |root, cx| crate::global_search::open(root, window, cx));
         root.update(cx, |root, cx| {
-            crate::global_search::presearch(root, window, cx, "foo", "X")
+            crate::global_search::presearch_sync(root, window, cx, "foo", "X")
         });
         let hits_before = root.read(cx).global_search_hit_count();
         root.update(cx, |root, cx| {

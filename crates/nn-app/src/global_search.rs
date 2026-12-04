@@ -7,10 +7,13 @@
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use gpui::{
-    CursorStyle, Entity, Focusable, MouseButton, MouseDownEvent, Subscription, prelude::*, px, rgb,
-    rgba,
+    CursorStyle, Entity, Focusable, MouseButton, MouseDownEvent, Subscription, Task, prelude::*,
+    px, rgb, rgba,
 };
 use nn_core::TextDocument;
 use nn_engine::{History, SearchOptions, Selection};
@@ -41,7 +44,21 @@ pub(super) struct GlobalSearchState {
     confirm_replace: bool,
     /// 上一次替换的结果提示。
     message: Option<String>,
+    /// 后台扫描进度：(已扫描文件数, 命中条数)；None = 当前没有扫描在跑。
+    progress: Option<(usize, usize)>,
+    /// 扫描取消标志（关闭面板 / 发起新搜索时置位，后台线程下一轮退出）。
+    cancel: Arc<AtomicBool>,
+    /// 轮询后台消息的任务句柄（Drop 即取消）。
+    _task: Option<Task<()>>,
     _subscription: Vec<Subscription>,
+}
+
+/// 后台扫描线程 → UI 的消息。
+enum SearchMsg {
+    /// 已扫描文件数、当前命中条数。
+    Progress(usize, usize),
+    /// 扫描完成（携带最终结果；被取消时只含已收集部分）。
+    Done(Vec<SearchHit>),
 }
 
 #[derive(Debug, Clone)]
@@ -119,15 +136,20 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
         selected: 0,
         confirm_replace: false,
         message: None,
+        progress: None,
+        cancel: Arc::new(AtomicBool::new(false)),
+        _task: None,
         _subscription: subscriptions,
     });
     cx.notify();
 }
 
 pub(super) fn close(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
-    if root.global_search.take().is_none() {
+    let Some(state) = root.global_search.take() else {
         return;
-    }
+    };
+    // 通知后台线程下一轮退出（若仍在扫描），并让轮询任务随状态一起 Drop。
+    state.cancel.store(true, Ordering::Relaxed);
     root.focus_active(window, cx);
     cx.notify();
 }
@@ -181,8 +203,10 @@ fn open_result(
     };
     let path = hit.path.clone();
     let line = hit.line;
-    // 关面板再打开，避免 modal 互斥挡住后续焦点切换
-    root.global_search = None;
+    // 关面板再打开，避免 modal 互斥挡住后续焦点切换（顺带取消可能还在跑的扫描）
+    if let Some(state) = root.global_search.take() {
+        state.cancel.store(true, Ordering::Relaxed);
+    }
     if root.open_path(path, cx) {
         if let Some(editor) = root.active_editor() {
             editor.update(cx, |editor, cx| {
@@ -238,32 +262,120 @@ fn run_search(root: &mut Root, _window: &mut gpui::Window, cx: &mut gpui::Contex
         state.results.clear();
         state.filtered.clear();
         state.selected = 0;
+        state.progress = None;
+        state._task = None;
+        state.cancel.store(true, Ordering::Relaxed);
         cx.notify();
         return;
     }
-    let results = search_workspace(&workspace, &query, &opts);
-    let filtered: Vec<usize> = results.iter().enumerate().map(|(i, _)| i).collect();
-    state.results = results;
-    state.filtered = filtered;
-    state.selected = 0;
-    state.confirm_replace = false;
+    // 取消上一轮扫描（换关键字连按时不让旧结果覆盖新结果）
+    state.cancel.store(true, Ordering::Relaxed);
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.cancel = cancel.clone();
+    let opts_for_task = opts.clone();
+    let query_for_task = query.clone();
+    state.progress = Some((0, 0));
+    state.message = None;
+
+    // 扫描在后台线程跑，UI 只轮询消息：中型仓库（数千文件）不会卡住输入与滚动。
+    let (tx, rx) = std::sync::mpsc::channel::<SearchMsg>();
+    std::thread::spawn(move || {
+        let mut last_report = 0usize;
+        let mut last_hits = 0usize;
+        let results = search_workspace_with(
+            &workspace,
+            &query_for_task,
+            &opts_for_task,
+            &cancel,
+            |scanned, hits| {
+                // 每 32 个文件或命中数变化时上报一次，避免消息过多
+                if scanned.saturating_sub(last_report) >= 32 || hits != last_hits {
+                    last_report = scanned;
+                    last_hits = hits;
+                    let _ = tx.send(SearchMsg::Progress(scanned, hits));
+                }
+            },
+        );
+        let _ = tx.send(SearchMsg::Done(results));
+    });
+
+    let task = cx.spawn(async move |this, cx| {
+        loop {
+            while let Ok(message) = rx.try_recv() {
+                let mut finished = false;
+                let alive = this
+                    .update(cx, |root, cx| {
+                        let Some(state) = root.global_search.as_mut() else {
+                            return false;
+                        };
+                        match message {
+                            SearchMsg::Progress(scanned, hits) => {
+                                state.progress = Some((scanned, hits));
+                            }
+                            SearchMsg::Done(results) => {
+                                state.progress = None;
+                                state.filtered = (0..results.len()).collect();
+                                state.results = results;
+                                state.selected = 0;
+                                state.confirm_replace = false;
+                                finished = true;
+                            }
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    return;
+                }
+                if finished {
+                    return;
+                }
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+        }
+    });
+    if let Some(state) = root.global_search.as_mut() {
+        state._task = Some(task);
+    }
     cx.notify();
 }
 
-/// 程序化设置查询 / 替换并立即搜索（自测 / 脚本入口用）。
-pub(super) fn presearch(
+/// 同步版 presearch（仅自测用）：不经过后台线程，扫描完成后直接填入结果。
+///
+/// 自测里调用点位于同步函数中，无法等待异步任务；这里直接复用同一套
+/// 扫描与匹配逻辑（`search_workspace_with`），保证断言看到的结果与真实链路一致。
+pub(super) fn presearch_sync(
     root: &mut Root,
-    window: &mut gpui::Window,
+    _window: &mut gpui::Window,
     cx: &mut gpui::Context<Root>,
     query: &str,
     replacement: &str,
 ) {
+    let Some(state) = root.global_search.as_mut() else {
+        return;
+    };
+    state.query = query.to_string();
+    state.replacement = replacement.to_string();
+    state.confirm_replace = false;
+    let opts = SearchOptions {
+        case_sensitive: state.case_sensitive,
+        whole_word: state.whole_word,
+        use_regex: state.use_regex,
+        preserve_case: false,
+        scope: None,
+    };
+    let workspace = root.sidebar.root().to_path_buf();
+    let results = search_workspace(&workspace, query, &opts);
     if let Some(state) = root.global_search.as_mut() {
-        state.query = query.to_string();
-        state.replacement = replacement.to_string();
-        state.confirm_replace = false;
+        state.filtered = (0..results.len()).collect();
+        state.results = results;
+        state.selected = 0;
+        state.progress = None;
     }
-    run_search(root, window, cx);
+    cx.notify();
 }
 
 /// 跳过二次确认直接执行跨文件替换（自测入口用）。
@@ -417,18 +529,37 @@ fn replace_in_text(
 
 /// 递归扫描工作区并收集每文件命中（同步、限量）。
 fn search_workspace(root: &Path, query: &str, opts: &SearchOptions) -> Vec<SearchHit> {
+    search_workspace_with(root, query, opts, &AtomicBool::new(false), |_, _| {})
+}
+
+/// 扫描工作区并匹配。
+///
+/// `cancel` 置位后立即返回已收集的部分结果；`on_progress(已扫描文件数, 命中条数)`
+/// 每扫过一个文件回调一次（后台线程可据此节流上报）。
+fn search_workspace_with(
+    root: &Path,
+    query: &str,
+    opts: &SearchOptions,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(usize, usize),
+) -> Vec<SearchHit> {
     let mut files = Vec::new();
     walk(root, 0, &mut files);
     files.sort();
     let mut results = Vec::new();
     let mut seen_files: HashSet<PathBuf> = HashSet::new();
+    let mut scanned = 0usize;
     for path in files {
-        if results.len() >= MAX_RESULTS {
+        if cancel.load(Ordering::Relaxed) || results.len() >= MAX_RESULTS {
             break;
         }
         if !seen_files.insert(path.clone()) {
             continue;
         }
+        scanned += 1;
+        // 先上报再匹配：让 UI 的「已扫描 N 个文件」始终往前走，
+        // 大文件匹配期间也能看到进度。
+        on_progress(scanned, results.len());
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
@@ -590,6 +721,8 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
     if total == 0 {
         let hint = if state.query.is_empty() {
             "输入关键字后 Enter 搜索"
+        } else if state.progress.is_some() {
+            "正在搜索…"
         } else {
             "没有匹配的结果"
         };
@@ -795,9 +928,14 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                                 .flex_1()
                                 .text_size(px(10.))
                                 .text_color(rgb(theme.muted))
-                                .child(format!(
-                                    "{total} 个文件命中 · Enter 搜索 / 打开 · Esc 关闭"
-                                )),
+                                .child(match state.progress {
+                                    Some((scanned, hits)) => {
+                                        format!("扫描中… {scanned} 个文件 / {hits} 处命中")
+                                    }
+                                    None => {
+                                        format!("{total} 个文件命中 · Enter 搜索 / 打开 · Esc 关闭")
+                                    }
+                                }),
                         ),
                 )
                 .when(state.message.is_some(), |panel| {
@@ -927,5 +1065,37 @@ mod tests {
             collect_targets(&hits),
             vec![PathBuf::from("/a"), PathBuf::from("/b")]
         );
+    }
+
+    /// 取消标志置位后，扫描必须尽快返回已收集的部分结果，而不是跑完全部文件。
+    #[test]
+    fn cancelled_scan_stops_early_and_keeps_partial_results() {
+        let dir = std::env::temp_dir().join(format!("nextnote-gs-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for index in 0..40 {
+            std::fs::write(dir.join(format!("f{index}.txt")), "foo\n").unwrap();
+        }
+        let opts = SearchOptions::default();
+
+        // 取消标志提前置位：应立即返回（不保证有结果，但不能卡住）
+        let cancel = AtomicBool::new(true);
+        let mut reported = 0usize;
+        let hits = search_workspace_with(&dir, "foo", &opts, &cancel, |scanned, _| {
+            reported = scanned;
+        });
+        assert!(hits.is_empty(), "取消后不应继续收集结果");
+        assert_eq!(reported, 0, "取消后不应再有进度上报");
+
+        // 未取消：跑完并上报进度
+        let cancel = AtomicBool::new(false);
+        let mut last_scanned = 0usize;
+        let hits = search_workspace_with(&dir, "foo", &opts, &cancel, |scanned, _| {
+            last_scanned = scanned;
+        });
+        assert_eq!(hits.len(), 40, "40 个文件各一行命中");
+        assert_eq!(last_scanned, 40, "进度应覆盖全部扫描文件");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
