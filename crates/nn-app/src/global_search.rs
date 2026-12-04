@@ -36,6 +36,8 @@ pub(super) struct GlobalSearchState {
     case_sensitive: bool,
     whole_word: bool,
     use_regex: bool,
+    /// 替换时保留原文大小写。
+    preserve_case: bool,
     results: Vec<SearchHit>,
     /// 展开前的扁平 (结果索引, 该行第几个匹配)。
     pub(super) filtered: Vec<usize>,
@@ -131,6 +133,7 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
         case_sensitive: true,
         whole_word: false,
         use_regex: false,
+        preserve_case: false,
         results: Vec::new(),
         filtered: Vec::new(),
         selected: 0,
@@ -232,6 +235,7 @@ impl Root {
             GlobalSearchOption::Case => state.case_sensitive = !state.case_sensitive,
             GlobalSearchOption::Word => state.whole_word = !state.whole_word,
             GlobalSearchOption::Regex => state.use_regex = !state.use_regex,
+            GlobalSearchOption::PreserveCase => state.preserve_case = !state.preserve_case,
         }
         state.confirm_replace = false;
         cx.notify();
@@ -243,6 +247,7 @@ pub(super) enum GlobalSearchOption {
     Case,
     Word,
     Regex,
+    PreserveCase,
 }
 
 fn run_search(root: &mut Root, _window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
@@ -255,7 +260,7 @@ fn run_search(root: &mut Root, _window: &mut gpui::Window, cx: &mut gpui::Contex
         case_sensitive: state.case_sensitive,
         whole_word: state.whole_word,
         use_regex: state.use_regex,
-        preserve_case: false,
+        preserve_case: state.preserve_case,
         scope: None,
     };
     if query.is_empty() {
@@ -364,7 +369,7 @@ pub(super) fn presearch_sync(
         case_sensitive: state.case_sensitive,
         whole_word: state.whole_word,
         use_regex: state.use_regex,
-        preserve_case: false,
+        preserve_case: state.preserve_case,
         scope: None,
     };
     let workspace = root.sidebar.root().to_path_buf();
@@ -431,7 +436,7 @@ fn replace_all(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Contex
                 case_sensitive: state.case_sensitive,
                 whole_word: state.whole_word,
                 use_regex: state.use_regex,
-                preserve_case: false,
+                preserve_case: state.preserve_case,
                 scope: None,
             },
         )
@@ -661,6 +666,7 @@ fn option_name(option: GlobalSearchOption) -> &'static str {
         GlobalSearchOption::Case => "case",
         GlobalSearchOption::Word => "word",
         GlobalSearchOption::Regex => "regex",
+        GlobalSearchOption::PreserveCase => "preserve-case",
     }
 }
 
@@ -923,6 +929,11 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                             GlobalSearchOption::Word,
                         ))
                         .child(option_row(".*", state.use_regex, GlobalSearchOption::Regex))
+                        .child(option_row(
+                            "保大小",
+                            state.preserve_case,
+                            GlobalSearchOption::PreserveCase,
+                        ))
                         .child(
                             gpui::div()
                                 .flex_1()

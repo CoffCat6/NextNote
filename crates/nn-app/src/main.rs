@@ -205,6 +205,9 @@ struct Root {
     settings: Settings,
     prefs: EditorPrefs,
     theme: Theme,
+    /// 监听窗口外观（系统亮/暗）变化的订阅；持有它才不会被 Drop 取消。
+    /// 「跟随系统」模式下运行中切系统主题需要靠它实时重算。
+    appearance_sub: Option<gpui::Subscription>,
     show_line_numbers: bool,
     /// 自动保存防抖；`None` = 关闭自动保存（仍写崩溃恢复快照）
     autosave_delay: Option<Duration>,
@@ -256,6 +259,8 @@ struct Root {
     outline: outline::OutlineState,
     /// 大纲列表的滚动位置。
     outline_scroll: gpui::ScrollHandle,
+    /// 大纲面板的过滤输入框（懒创建）。
+    outline_filter: Option<gpui::Entity<nn_ui::text_input::TextInput>>,
     /// 文件树右键菜单。
     sidebar_menu: Option<sidebar::SidebarMenuState>,
     /// 新建 / 重命名 / 删除对话框。
@@ -384,6 +389,7 @@ fn main() {
                         settings: root_settings,
                         prefs: root_prefs,
                         theme,
+                        appearance_sub: None,
                         show_line_numbers,
                         autosave_delay,
                         window: None,
@@ -416,6 +422,7 @@ fn main() {
                         sidebar_pane: SidebarPane::Files,
                         outline: outline::OutlineState::default(),
                         outline_scroll: gpui::ScrollHandle::new(),
+                        outline_filter: None,
                         sidebar_menu: None,
                         sidebar_prompt: None,
                         conflicts: Vec::new(),
@@ -446,8 +453,9 @@ fn main() {
 
         let any: AnyWindowHandle = window.into();
         let root_entity = window
-            .update(cx, |root, _, cx| {
+            .update(cx, |root, window, cx| {
                 root.window = Some(any);
+                root.observe_appearance(window, cx);
                 cx.entity()
             })
             .unwrap();
@@ -1792,6 +1800,36 @@ impl Root {
         {
             editor.update(cx, |editor, cx| {
                 editor.set_status("设置保存失败：请检查配置目录权限", cx)
+            });
+        }
+        cx.notify();
+    }
+
+    /// 注册窗口外观（系统亮/暗）监听：`跟随系统` 模式下，运行中切换系统主题时
+    /// 即时重算主题并同步到所有标签的编辑器，无需重启或改动设置。
+    fn observe_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sub = cx.observe_window_appearance(window, |root, window, cx| {
+            let mode = nn_ui::theme::ThemeMode::from_name(&root.settings.theme_mode);
+            let theme = nn_ui::theme::theme_for_ids(
+                &root.settings.theme_id_dark,
+                &root.settings.theme_id_light,
+                mode,
+                window.appearance(),
+            );
+            // 显式亮/暗模式下 theme 不随外观变化，相等则跳过以免无谓重绘。
+            if theme != root.theme {
+                root.set_theme_everywhere(theme, cx);
+            }
+        });
+        self.appearance_sub = Some(sub);
+    }
+
+    /// 把主题同步到所有标签的编辑器（含分屏另一侧），并触发重绘。
+    fn set_theme_everywhere(&mut self, theme: Theme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        for entry in self.tabs.iter() {
+            entry.item.editor.update(cx, |editor, cx| {
+                editor.set_theme(theme, cx);
             });
         }
         cx.notify();

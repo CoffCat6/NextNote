@@ -199,6 +199,18 @@ async fn replace_all_replaces_every_match(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn replace_all_preserves_case_when_enabled(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open_with_search(cx, "Cat dog cat", "cat").await;
+    editor.update(&mut cx, |editor, cx| {
+        editor.set_search_replacement("BIRD", cx);
+        editor.search.preserve_case = true;
+        editor.replace_all(cx)
+    });
+    // 全小写匹配 → 小写；首字母大写匹配 → 首字母大写（engine 的 apply_preserve_case）。
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "Bird dog bird");
+}
+
+#[gpui::test]
 async fn replace_current_replaces_selected_match(cx: &mut TestAppContext) {
     let (mut cx, editor) = open_with_search(cx, "xx yy xx", "yy").await;
     editor.update(&mut cx, |editor, cx| {

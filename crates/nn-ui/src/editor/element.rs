@@ -447,19 +447,6 @@ impl Element for EditorElement {
                 }
             }
 
-            // 当前行高亮（整行所有视觉行）
-            if focused && layout.line == self.editor.read(cx).doc.line_of(head) {
-                let mut current: Hsla = rgba(theme.selection).into();
-                current.a *= 0.3;
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(bounds.origin.x, top),
-                        gpui::size(bounds.size.width, total_height),
-                    ),
-                    current,
-                ));
-            }
-
             // 行号只画在逻辑行第一个视觉行
             if show_line_numbers {
                 line.number

@@ -257,6 +257,20 @@ impl RenderOnce for SearchBar {
                         on_click: Box::new(|this, _, cx| {
                             this.replace_all(cx);
                         }),
+                    }))
+                    .child(pill(Pill {
+                        id: "replace-preserve-case",
+                        label: "保留大小写".into(),
+                        active: state.preserve_case,
+                        on_click: Box::new(|this, window, cx| {
+                            this.search.preserve_case = !this.search.preserve_case;
+                            cx.notify();
+                            // 点按钮后把焦点还给替换输入框，方便继续输入。
+                            if let Some(inputs) = this.search_inputs.as_ref() {
+                                let focus = inputs.replacement.read(cx).focus_handle(cx);
+                                window.focus(&focus);
+                            }
+                        }),
                     })),
             )
     }

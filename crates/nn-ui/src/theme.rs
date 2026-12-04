@@ -632,6 +632,50 @@ mod tests {
         assert_ne!(TOKYO_NIGHT.fg, CRISP_PAPER.fg);
     }
 
+    /// 回归：`跟随系统` 必须按窗口外观解析到对应亮/暗族主题；显式亮/暗
+    /// 模式不随外观变化。app 层的窗口外观监听依赖这个语义。
+    #[test]
+    fn system_mode_follows_appearance_explicit_ignores_it() {
+        let sys_dark = theme_for_ids(
+            "tokyo-night",
+            "crisp-paper",
+            ThemeMode::System,
+            WindowAppearance::Dark,
+        );
+        let sys_light = theme_for_ids(
+            "tokyo-night",
+            "crisp-paper",
+            ThemeMode::System,
+            WindowAppearance::Light,
+        );
+        assert_eq!(sys_dark.bg, TOKYO_NIGHT.bg);
+        assert_eq!(sys_light.bg, CRISP_PAPER.bg);
+        assert_ne!(sys_dark.bg, sys_light.bg);
+
+        // 显式暗色：即便外观是亮色也用暗色主题。
+        assert_eq!(
+            theme_for_ids(
+                "tokyo-night",
+                "crisp-paper",
+                ThemeMode::Dark,
+                WindowAppearance::Light
+            )
+            .bg,
+            TOKYO_NIGHT.bg
+        );
+        // 显式亮色：即便外观是暗色也用亮色主题。
+        assert_eq!(
+            theme_for_ids(
+                "tokyo-night",
+                "crisp-paper",
+                ThemeMode::Light,
+                WindowAppearance::Dark
+            )
+            .bg,
+            CRISP_PAPER.bg
+        );
+    }
+
     #[test]
     fn alpha_tokens_keep_translucent_rgba_channels() {
         for entry in THEMES {

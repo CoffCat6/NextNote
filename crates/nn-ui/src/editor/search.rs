@@ -25,6 +25,8 @@ pub struct SearchState {
     pub case_sensitive: bool,
     pub whole_word: bool,
     pub use_regex: bool,
+    /// 替换时保留原文大小写（engine 已有 `apply_preserve_case`）。
+    pub preserve_case: bool,
     /// 当前匹配序号（0 起），用于 "n / total" 显示。
     pub current: usize,
     /// 全部匹配（全局字节偏移）。
@@ -43,7 +45,7 @@ impl SearchState {
             case_sensitive: self.case_sensitive,
             whole_word: self.whole_word,
             use_regex: self.use_regex,
-            preserve_case: false,
+            preserve_case: self.preserve_case,
             scope: self.selection_scope.clone().filter(|_| self.in_selection),
         }
     }

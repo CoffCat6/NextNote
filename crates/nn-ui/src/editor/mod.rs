@@ -1729,6 +1729,11 @@ impl Render for CodeEditor {
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
+                    // 裁剪到编辑区自身范围：正文按 scroll 平移绘制，向上滚出视口的
+                    // 整行 / 半行（含当前行高亮、选区色带）会画到 bounds 之上，
+                    // gpui 默认 overflow=Visible 不裁剪，便溢出到上方的标签栏。
+                    // 这里显式 overflow_hidden，让绘制被 content_mask 夹在本行内。
+                    .overflow_hidden()
                     .child(div().flex_1().min_w(px(0.)).min_h(px(0.)).child(
                         element::EditorElement {
                             editor: cx.entity(),
