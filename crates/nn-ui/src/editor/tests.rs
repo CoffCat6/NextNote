@@ -1448,3 +1448,31 @@ async fn current_line_highlight_is_toggleable(cx: &mut TestAppContext) {
         let _ = window.draw(cx);
     });
 }
+
+#[gpui::test]
+async fn fold_persists_when_lines_inserted_above(cx: &mut TestAppContext) {
+    let source = "fn a() {\n    one();\n    two();\n}\n";
+    let (mut cx, editor) = open(cx, source).await;
+
+    // 光标在第 0 行，折叠该块
+    cx.simulate_keystrokes("ctrl-shift-[");
+    let folded_before =
+        editor.read_with(&cx, |e, _| (e.folds.folded_count(), e.folds.hidden_count()));
+    assert_eq!(folded_before.0, 1, "应折叠一个区间");
+    assert!(folded_before.1 > 0, "应隐藏块体行");
+
+    // 回到文档最开头并插入一行（折叠区整体下移）
+    cx.simulate_keystrokes("ctrl-home");
+    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+
+    let (folded_after, hidden_after) =
+        editor.read_with(&cx, |e, _| (e.folds.folded_count(), e.folds.hidden_count()));
+    assert_eq!(folded_after, 1, "上方插入行后折叠仍应保留");
+    assert_eq!(
+        hidden_after, folded_before.1,
+        "隐藏行数不变（折叠跟住了原代码块）"
+    );
+}

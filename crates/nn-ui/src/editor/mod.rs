@@ -728,7 +728,15 @@ impl CodeEditor {
         if log.overflow {
             self.hl.reset();
             self.wrap.invalidate_all();
+            // 批量编辑（超上限）：折叠锚点无法逐条平移，按文本重算时会自然失效
             return;
+        }
+        // 折叠锚点随编辑平移：必须在重算区间之前应用，否则上方插入会让
+        // 旧锚点指向别处（这正是「折叠区间不持久化」的根因）。
+        for record in &log.records {
+            let inserted = record.byte_delta > 0;
+            self.folds
+                .shift_anchors(record.offset, record.byte_delta, inserted);
         }
         let Some(first) = log.records.first() else {
             return;
