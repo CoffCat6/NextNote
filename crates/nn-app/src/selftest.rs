@@ -1176,6 +1176,43 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
             ),
         );
     }
+    // 4b6) 标签栏策略：左右分屏共用顶部（无需独立），上下分屏用副 pane 自有
+    {
+        if root.read(cx).split_is_open() {
+            key(window, "secondary-\\", cx);
+        }
+        let none_when_single = !root.read(cx).split_needs_own_strip();
+
+        // 左右分屏：不应需要独立标签栏（共用顶部那条，按比例分段）
+        key(window, "secondary-\\", cx);
+        let horizontal = root.read(cx).split_axis_index();
+        let no_own_strip_h = !root.read(cx).split_needs_own_strip();
+
+        // 切到上下分屏：应需要独立标签栏
+        key(window, "secondary-shift-|", cx);
+        let vertical = root.read(cx).split_axis_index();
+        let own_strip_v = root.read(cx).split_needs_own_strip();
+
+        // 切回左右再收起
+        key(window, "secondary-\\", cx);
+        let back_h = !root.read(cx).split_needs_own_strip();
+        key(window, "secondary-\\", cx);
+        let closed = !root.read(cx).split_is_open();
+
+        probe(
+            "标签栏策略（左右共用顶部 / 上下用副 pane 自有）",
+            none_when_single
+                && horizontal == Some(0)
+                && no_own_strip_h
+                && vertical == Some(1)
+                && own_strip_v
+                && back_h
+                && closed,
+            format!(
+                "single={none_when_single} h={horizontal:?} no_own_h={no_own_strip_h} v={vertical:?} own_v={own_strip_v} closed={closed}"
+            ),
+        );
+    }
     // 4c) Ctrl+Shift+E 聚焦侧栏，Esc 把焦点还给编辑器
     key(window, "secondary-shift-e", cx);
     let sidebar_focused = root.read(cx).sidebar_is_focused(window);

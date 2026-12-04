@@ -2366,64 +2366,164 @@ impl Root {
                 .into_any_element(),
         )
     }
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> gpui::Div {
+    /// 侧栏开关按钮（≡）——标签栏左端的固定元素。
+    fn sidebar_toggle_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        gpui::div()
+            .id("tab-sidebar-toggle")
+            .px_2()
+            .h_full()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .border_r_1()
+            .border_color(rgb(theme.overlay))
+            .text_size(px(13.))
+            .text_color(rgb(if self.sidebar_open {
+                theme.fg
+            } else {
+                theme.muted
+            }))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|style| style.bg(rgb(theme.body_bg)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    root.toggle_sidebar(window, cx);
+                }),
+            )
+            .child("≡")
+    }
+
+    /// 新建标签按钮（+）——标签栏右端的固定元素。
+    fn new_tab_button(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let theme = self.theme;
+        gpui::div()
+            .id("tab-new")
+            .px_3()
+            .h_full()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .text_size(px(14.))
+            .text_color(rgb(theme.muted))
+            .cursor(CursorStyle::PointingHand)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    root.new_tab(window, cx);
+                }),
+            )
+            .child("+")
+    }
+
+    /// 副 pane 的标签（右段显示的那一个）：点击与主 pane 互换。
+    fn split_pane_tab(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let Some(split) = self.split else {
+            return gpui::div().into_any_element();
+        };
+        let Some(index) = self.tab_index(split.tab_id) else {
+            return gpui::div().into_any_element();
+        };
+        let focused = self.focused_pane == Pane::Split;
+        let Some(entry) = self.tabs.get(index) else {
+            return gpui::div().into_any_element();
+        };
+        let dirty = entry.item.editor.read(cx).is_dirty();
+        let pinned = entry.pinned;
+        let title = tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty);
+        let tab_id = entry.item.id;
+        gpui::div()
+            .flex()
+            .items_center()
+            .h_full()
+            .child(
+                // 焦点竖条：焦点在副 pane 时亮起
+                gpui::div()
+                    .w(px(2.))
+                    .h_full()
+                    .flex_none()
+                    .bg(rgb(if focused { theme.blue } else { theme.surface })),
+            )
+            .child(
+                gpui::div()
+                    .id("split-tab")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_3()
+                    .h_full()
+                    .flex_shrink_0()
+                    .bg(rgb(theme.body_bg))
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.fg))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                            root.swap_panes(window, cx);
+                        }),
+                    )
+                    .when(pinned, |tab| {
+                        tab.child(
+                            gpui::div()
+                                .flex_none()
+                                .text_size(px(10.))
+                                .text_color(rgb(theme.muted))
+                                .child("📌"),
+                        )
+                    })
+                    .child(gpui::div().size(px(6.)).rounded(px(3.)).bg(if dirty {
+                        rgb(theme.blue).into()
+                    } else {
+                        gpui::transparent_black()
+                    }))
+                    .child(
+                        gpui::div()
+                            .max_w(px(200.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(title),
+                    )
+                    .child(
+                        gpui::div()
+                            .id("split-tab-close")
+                            .ml_1()
+                            .px_1()
+                            .text_color(rgb(theme.muted))
+                            .cursor(CursorStyle::PointingHand)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(editor) = root.close_tab_by_id(tab_id, cx) {
+                                        editor.read(cx).focus(window);
+                                        root.sync_window_title(window, cx);
+                                    }
+                                }),
+                            )
+                            .child("×"),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 生成标签栏里的全部标签元素（可被多条标签栏复用）。
+    fn tab_items(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let theme = self.theme;
         let active = self.tabs.active_index();
-        let mut strip = gpui::div()
-            .flex()
-            .items_center()
-            .h(px(32.))
-            .bg(rgb(theme.surface))
-            .border_b_1()
-            .border_color(rgb(theme.overlay))
-            .overflow_hidden();
-
-        strip = strip.child(
-            gpui::div()
-                .id("tab-sidebar-toggle")
-                .px_2()
-                .h_full()
-                .flex()
-                .items_center()
-                .flex_shrink_0()
-                .border_r_1()
-                .border_color(rgb(theme.overlay))
-                .text_size(px(13.))
-                .text_color(rgb(if self.sidebar_open {
-                    theme.fg
-                } else {
-                    theme.muted
-                }))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(rgb(theme.body_bg)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|root, _: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        root.toggle_sidebar(window, cx);
-                    }),
-                )
-                .child("≡"),
-        );
-
-        // 标签过多时横向滚动：滚轮 / 触控板平移，激活标签自动滚入视野。
-        let mut scroll = gpui::div()
-            .id("tab-scroll")
-            .flex()
-            .items_center()
-            .flex_1()
-            .min_w(px(0.))
-            .h_full()
-            .overflow_x_scroll()
-            .track_scroll(&self.tab_scroll);
-
+        let mut items: Vec<gpui::AnyElement> = Vec::new();
         for (index, entry) in self.tabs.iter().enumerate() {
             let is_active = index == active;
             let pinned = entry.pinned;
             let dirty = entry.item.editor.read(cx).is_dirty();
             let title = tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty);
             let tab_id = entry.item.id;
-            scroll = scroll.child(
+            items.push(
                 gpui::div()
                     .id(("tab", index))
                     .flex()
@@ -2504,10 +2604,132 @@ impl Root {
                                 }),
                             )
                             .child("×"),
-                    ),
+                    )
+                    .into_any_element(),
             );
         }
 
+        items
+    }
+
+    /// 左右分屏时的顶部标签栏：一条，但按 pane 比例分成左右两段。
+    ///
+    /// 左段显示主 pane 的标签（可滚动、右键菜单、拖拽排序），
+    /// 右段显示副 pane 的标签（只有当前那一个）。两段之间留一条细分隔线，
+    /// 视觉上与下方的编辑区分栏对齐。
+    fn render_split_horizontal_strip(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let Some(split) = self.split else {
+            return self.render_tab_strip(cx).into_any_element();
+        };
+        let ratio = split.ratio;
+
+        // 左段：复用全局标签栏的标签列表（含侧栏按钮），但去掉新建按钮，
+        // 让它只占左 pane 的宽度；新建按钮放到整条的右端。
+        let mut left_scroll = gpui::div()
+            .id("split-left-scroll")
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll);
+        left_scroll = left_scroll.children(self.tab_items(cx));
+
+        let left = gpui::div()
+            .w(gpui::relative(ratio))
+            .h_full()
+            .min_w(px(0.))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(self.sidebar_toggle_button(cx))
+            .child(left_scroll);
+
+        // 右段：只画副 pane 的标签，不需要滚动
+        let right = gpui::div()
+            .flex_1()
+            .h_full()
+            .min_w(px(0.))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .child(self.split_pane_tab(cx));
+
+        gpui::div()
+            .id("split-top-strip")
+            .flex()
+            .items_center()
+            .h(px(32.))
+            .flex_none()
+            .bg(rgb(theme.surface))
+            .border_b_1()
+            .border_color(rgb(theme.overlay))
+            .child(left)
+            // 与编辑区分隔条对齐的细分隔线
+            .child(
+                gpui::div()
+                    .w(px(1.))
+                    .h_full()
+                    .flex_none()
+                    .bg(rgb(theme.overlay)),
+            )
+            .child(right)
+            .child(self.new_tab_button(cx))
+            .into_any_element()
+    }
+    fn render_tab_strip(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme;
+        let mut strip = gpui::div()
+            .flex()
+            .items_center()
+            .h(px(32.))
+            .bg(rgb(theme.surface))
+            .border_b_1()
+            .border_color(rgb(theme.overlay))
+            .overflow_hidden();
+
+        strip = strip.child(
+            gpui::div()
+                .id("tab-sidebar-toggle")
+                .px_2()
+                .h_full()
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .border_r_1()
+                .border_color(rgb(theme.overlay))
+                .text_size(px(13.))
+                .text_color(rgb(if self.sidebar_open {
+                    theme.fg
+                } else {
+                    theme.muted
+                }))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|style| style.bg(rgb(theme.body_bg)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        root.toggle_sidebar(window, cx);
+                    }),
+                )
+                .child("≡"),
+        );
+
+        // 标签过多时横向滚动：滚轮 / 触控板平移，激活标签自动滚入视野。
+        let mut scroll = gpui::div()
+            .id("tab-scroll")
+            .flex()
+            .items_center()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll);
+
+        scroll = scroll.children(self.tab_items(cx));
         strip = strip.child(scroll);
 
         strip.child(
@@ -2711,8 +2933,16 @@ impl gpui::Render for Root {
         // ---- 编辑区：单 pane 或分屏 ----
         let split_editor = self.split_editor();
         // 副 pane 的标签栏提前渲染（闭包内不能再借 &mut Context）。
+        // 副 pane 标签栏只用于**上下分屏**：左右分屏时两侧共用顶部那条（按比例分段）。
+        let vertical_split = self
+            .split
+            .is_some_and(|split| split.axis == SplitAxis::Vertical);
         let split_strip: std::rc::Rc<std::cell::RefCell<Option<gpui::AnyElement>>> =
-            std::rc::Rc::new(std::cell::RefCell::new(self.render_split_tab_strip(cx)));
+            std::rc::Rc::new(std::cell::RefCell::new(if vertical_split {
+                self.render_split_tab_strip(cx)
+            } else {
+                None
+            }));
         // pane 容器：尺寸完全由外层决定（单 pane 时 flex_1 铺满，
         // 分屏时由各自的 w / flex_1 指定），这里只负责交互与强调色。
         let make_pane = |editor: Option<Entity<CodeEditor>>,
@@ -2770,7 +3000,7 @@ impl gpui::Render for Root {
         let pane_area = match split_editor {
             Some(split) => {
                 let main = make_pane(active.clone(), Pane::Main, false, cx);
-                let side = make_pane(Some(split), Pane::Split, true, cx);
+                let side = make_pane(Some(split), Pane::Split, vertical_split, cx);
                 let split_state = self.split.expect("上面已确认存在");
                 let ratio = split_state.ratio;
                 // 左右分屏：主轴横向，第一块用 w(ratio)；上下分屏：主轴纵向，用 h(ratio)。
@@ -2825,7 +3055,15 @@ impl gpui::Render for Root {
                 .into_any_element(),
         };
         let bar = menu_bar::bar(self, cx);
-        let strip = self.render_tab_strip(cx);
+        // 顶部标签栏：左右分屏时按 pane 比例分成两段，其余情况用常规单条。
+        let strip = if self
+            .split
+            .is_some_and(|split| split.axis == SplitAxis::Horizontal)
+        {
+            self.render_split_horizontal_strip(cx)
+        } else {
+            self.render_tab_strip(cx).into_any_element()
+        };
         let conflicts = self.render_conflict_panel(cx);
         let quick_open = quick_open::render(self, cx);
         let goto_line = goto_line::render(self, cx);
@@ -3302,6 +3540,13 @@ impl Root {
         self.split.map(|split| split.tab_id)
     }
 
+    /// 供自测使用：副 pane 是否使用自己的标签栏（上下分屏为真，左右分屏为假）。
+    ///
+    /// 左右分屏时两侧共用顶部那条（按比例分段），所以不需要独立标签栏。
+    fn split_needs_own_strip(&self) -> bool {
+        self.split
+            .is_some_and(|split| split.axis == SplitAxis::Vertical)
+    }
     /// 供自测使用：副 pane 标签栏当前是否可渲染（分屏且标签存在）。
     fn split_strip_ready(&self) -> bool {
         self.split
