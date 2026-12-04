@@ -374,6 +374,33 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         row_elements.push(row_element(root, theme, active.as_deref(), index, row, cx));
     }
 
+    // 「文件 / 大纲」切换：两个分区各一个按钮，当前分区高亮。
+    // 这样不记快捷键也能发现大纲，并能一眼看出当前在看哪个分区。
+    let current_pane = root.sidebar_pane;
+    let pane_tabs = gpui::div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .gap_1()
+        .child(pane_tab(
+            theme,
+            "sidebar-pane-files",
+            "文件",
+            current_pane == crate::SidebarPane::Files,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.set_sidebar_pane(crate::SidebarPane::Files, cx);
+            }),
+        ))
+        .child(pane_tab(
+            theme,
+            "sidebar-pane-outline",
+            "大纲",
+            current_pane == crate::SidebarPane::Outline,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.set_sidebar_pane(crate::SidebarPane::Outline, cx);
+            }),
+        ));
+
     let header = gpui::div()
         .flex()
         .items_center()
@@ -382,6 +409,8 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .px_2()
         .border_b_1()
         .border_color(rgb(theme.overlay))
+        .child(pane_tabs)
+        .child(gpui::div().w(px(6.)))
         .child(
             gpui::div()
                 .flex_1()
@@ -516,6 +545,33 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .child(divider)
 }
 
+/// 侧栏分区切换按钮（「文件」/「大纲」）。
+///
+/// 与 `header_button` 的区别：分区按钮有明确的选中态（当前分区底色 + 前景色），
+/// 因为它表达的是「我在看哪个分区」，而不是一次性动作。
+pub(super) fn pane_tab(
+    theme: nn_ui::Theme,
+    id: &'static str,
+    label: &'static str,
+    active: bool,
+    on_click: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let mut tab = gpui::div()
+        .id(id)
+        .px_2()
+        .rounded(px(3.))
+        .text_size(px(11.))
+        .cursor(CursorStyle::PointingHand)
+        .on_mouse_down(MouseButton::Left, on_click);
+    if active {
+        tab = tab.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg));
+    } else {
+        tab = tab
+            .text_color(rgb(theme.muted))
+            .hover(|style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)));
+    }
+    tab.child(label)
+}
 fn header_button(
     theme: nn_ui::Theme,
     id: &'static str,

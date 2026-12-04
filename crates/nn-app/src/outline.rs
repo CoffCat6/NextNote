@@ -115,20 +115,42 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         );
     }
 
+    // 与文件树 header 同款的分区切换按钮：在大纲里也能一键切回文件树。
     let header = gpui::div()
         .flex()
         .items_center()
+        .gap_1()
         .h(px(30.))
         .px_2()
         .border_b_1()
         .border_color(rgb(theme.overlay))
+        .child(crate::sidebar::pane_tab(
+            theme,
+            "outline-pane-files",
+            "文件",
+            false,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.set_sidebar_pane(crate::SidebarPane::Files, cx);
+            }),
+        ))
+        .child(crate::sidebar::pane_tab(
+            theme,
+            "outline-pane-outline",
+            "大纲",
+            true,
+            cx.listener(|_, _: &MouseDownEvent, _, _| {}),
+        ))
+        .child(gpui::div().w(px(6.)))
         .child(
             gpui::div()
                 .flex_1()
                 .min_w(px(0.))
                 .text_size(px(11.))
                 .text_color(rgb(theme.muted))
-                .child(format!("大纲 · {} 项", items.len())),
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(format!("{} 项", items.len())),
         );
 
     gpui::div()
