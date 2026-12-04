@@ -9,3 +9,10 @@ description = "NextNote 核心：Rope 文本缓冲、行坐标、编码检测、
 ropey = "1"
 encoding_rs = "0.8"
 chardetng = "0.1"
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "core_bench"
+harness = false
