@@ -2265,6 +2265,107 @@ impl Root {
 
     // ---- 标签栏 ----
 
+    /// 副 pane 的标签栏：分屏时贴在副 pane 顶部，显示该 pane 的标签。
+    ///
+    /// 副 pane 只显示一个标签，所以不需要横向滚动与侧栏按钮；
+    /// 高度与主标签栏一致（32px），保证两半编辑区顶部对齐。
+    /// 点击标签把它与主 pane 互换（让它在主 pane 继续编辑）。
+    fn render_split_tab_strip(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let split = self.split?;
+        let index = self.tab_index(split.tab_id)?;
+        let theme = self.theme;
+        let focused = self.focused_pane == Pane::Split;
+        let entry = self.tabs.get(index)?;
+        let dirty = entry.item.editor.read(cx).is_dirty();
+        let pinned = entry.pinned;
+        let title = tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty);
+        let tab_id = entry.item.id;
+
+        Some(
+            gpui::div()
+                .flex()
+                .items_center()
+                .h(px(32.))
+                .flex_none()
+                .bg(rgb(theme.surface))
+                .border_b_1()
+                .border_color(rgb(theme.overlay))
+                .overflow_hidden()
+                // 左侧细条：焦点在副 pane 时亮起，与主 pane 的顶部强调条呼应
+                .child(
+                    gpui::div()
+                        .w(px(2.))
+                        .h_full()
+                        .flex_none()
+                        .bg(rgb(if focused { theme.blue } else { theme.surface })),
+                )
+                .child(
+                    gpui::div()
+                        .id("split-tab")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_3()
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(rgb(theme.body_bg))
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.fg))
+                        .cursor(CursorStyle::PointingHand)
+                        // 点击标签：与主 pane 互换（等价于「在主 pane 打开它」）
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                                root.swap_panes(window, cx);
+                            }),
+                        )
+                        .when(pinned, |tab| {
+                            tab.child(
+                                gpui::div()
+                                    .flex_none()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(theme.muted))
+                                    .child("📌"),
+                            )
+                        })
+                        .child(gpui::div().size(px(6.)).rounded(px(3.)).bg(if dirty {
+                            rgb(theme.blue).into()
+                        } else {
+                            gpui::transparent_black()
+                        }))
+                        .child(
+                            gpui::div()
+                                .max_w(px(200.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(title),
+                        )
+                        .child(
+                            gpui::div()
+                                .id("split-tab-close")
+                                .ml_1()
+                                .px_1()
+                                .text_color(rgb(theme.muted))
+                                .cursor(CursorStyle::PointingHand)
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(editor) = root.close_tab_by_id(tab_id, cx) {
+                                            editor.read(cx).focus(window);
+                                            root.sync_window_title(window, cx);
+                                        }
+                                    }),
+                                )
+                                .child("×"),
+                        ),
+                )
+                // 右侧留白：撑满标签条，避免点击空白处落到编辑器上
+                .child(gpui::div().flex_1())
+                .into_any_element(),
+        )
+    }
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> gpui::Div {
         let theme = self.theme;
         let active = self.tabs.active_index();
@@ -2607,16 +2708,24 @@ impl gpui::Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let active = self.active_editor();
         let divider = self.render_split_divider(cx);
-        // ---- 编辑区：单 pane 或左右分屏 ----
+        // ---- 编辑区：单 pane 或分屏 ----
         let split_editor = self.split_editor();
+        // 副 pane 的标签栏提前渲染（闭包内不能再借 &mut Context）。
+        let split_strip: std::rc::Rc<std::cell::RefCell<Option<gpui::AnyElement>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(self.render_split_tab_strip(cx)));
         // pane 容器：尺寸完全由外层决定（单 pane 时 flex_1 铺满，
         // 分屏时由各自的 w / flex_1 指定），这里只负责交互与强调色。
-        let make_pane = |editor: Option<Entity<CodeEditor>>, pane: Pane, cx: &mut Context<Self>| {
+        let make_pane = |editor: Option<Entity<CodeEditor>>,
+                         pane: Pane,
+                         has_strip: bool,
+                         cx: &mut Context<Self>| {
             let focused = self.focused_pane == pane;
             gpui::div()
                 .size_full()
                 .min_w(px(0.))
                 .min_h(px(0.))
+                .flex()
+                .flex_col()
                 .relative()
                 // 点击任一侧即把焦点切到该 pane（与编辑器自身的点击不冲突，
                 // 事件先冒泡到编辑器，编辑器已自行聚焦）
@@ -2647,16 +2756,21 @@ impl gpui::Render for Root {
                         }
                     }),
                 )
-                // 焦点所在 pane 顶部一条细强调色，提示按键会落到哪边
-                .when(focused && self.split.is_some(), |pane| {
+                // 分屏时副 pane 自带标签栏（主 pane 用顶部的全局标签栏）
+                .when(has_strip, |pane| {
+                    let strip = split_strip.borrow_mut().take();
+                    pane.children(strip)
+                })
+                // 无标签栏时用顶部细线提示焦点（有标签栏时由标签栏左侧竖条表达）
+                .when(focused && self.split.is_some() && !has_strip, |pane| {
                     pane.border_t_2().border_color(rgb(self.theme.blue))
                 })
-                .children(editor)
+                .child(gpui::div().flex_1().min_h(px(0.)).flex().children(editor))
         };
         let pane_area = match split_editor {
             Some(split) => {
-                let main = make_pane(active.clone(), Pane::Main, cx);
-                let side = make_pane(Some(split), Pane::Split, cx);
+                let main = make_pane(active.clone(), Pane::Main, false, cx);
+                let side = make_pane(Some(split), Pane::Split, true, cx);
                 let split_state = self.split.expect("上面已确认存在");
                 let ratio = split_state.ratio;
                 // 左右分屏：主轴横向，第一块用 w(ratio)；上下分屏：主轴纵向，用 h(ratio)。
@@ -2707,7 +2821,7 @@ impl gpui::Render for Root {
                 .flex_1()
                 .min_h(px(0.))
                 .flex()
-                .child(make_pane(active.clone(), Pane::Main, cx))
+                .child(make_pane(active.clone(), Pane::Main, false, cx))
                 .into_any_element(),
         };
         let bar = menu_bar::bar(self, cx);
@@ -3188,6 +3302,11 @@ impl Root {
         self.split.map(|split| split.tab_id)
     }
 
+    /// 供自测使用：副 pane 标签栏当前是否可渲染（分屏且标签存在）。
+    fn split_strip_ready(&self) -> bool {
+        self.split
+            .is_some_and(|split| self.tab_index(split.tab_id).is_some())
+    }
     /// 供自测使用：分屏方向（0 = 左右，1 = 上下，None = 未分屏）。
     fn split_axis_index(&self) -> Option<usize> {
         self.split.map(|split| match split.axis {

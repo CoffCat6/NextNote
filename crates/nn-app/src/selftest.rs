@@ -1147,6 +1147,35 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
             ),
         );
     }
+    // 4b5) 分屏标签栏：副 pane 有独立标签栏，点击其标签与主 pane 互换
+    {
+        let closed_before = !root.read(cx).split_is_open();
+        // 未分屏时不应有副 pane 标签栏
+        let no_strip_when_single = !root.read(cx).split_strip_ready();
+
+        key(window, "secondary-\\", cx);
+        let strip_ready = root.read(cx).split_strip_ready();
+
+        let main_before = root.read(cx).active_tab_id();
+        let split_before = root.read(cx).split_tab_id();
+        // 副 pane 标签栏点击 = swap_panes
+        root.update(cx, |root, cx| root.swap_panes(window, cx));
+        let swapped = root.read(cx).active_tab_id() == split_before
+            && root.read(cx).split_tab_id() == main_before;
+
+        // 交换回来后收起，验证收起后标签栏消失
+        root.update(cx, |root, cx| root.swap_panes(window, cx));
+        key(window, "secondary-\\", cx);
+        let strip_gone = !root.read(cx).split_strip_ready();
+
+        probe(
+            "分屏标签栏（独立渲染 / 点击交换 / 收起后消失）",
+            closed_before && no_strip_when_single && strip_ready && swapped && strip_gone,
+            format!(
+                "single={no_strip_when_single} ready={strip_ready} swapped={swapped} gone={strip_gone}"
+            ),
+        );
+    }
     // 4c) Ctrl+Shift+E 聚焦侧栏，Esc 把焦点还给编辑器
     key(window, "secondary-shift-e", cx);
     let sidebar_focused = root.read(cx).sidebar_is_focused(window);
