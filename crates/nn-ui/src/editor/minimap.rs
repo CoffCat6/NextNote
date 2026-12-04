@@ -54,12 +54,11 @@ pub fn line_width(chars: usize, minimap_width: f32) -> f32 {
 
 /// 采样：决定 minimap 上要画哪些行、画在哪。
 ///
-/// `line_chars[i]` 是第 i 行的字符数，`line_colors[i]` 是它的首段颜色。
-/// 返回的条目数恒为 `ceil(minimap_height / MINIMAP_LINE_HEIGHT)`，
-/// 因此绘制成本与文档规模无关。
+/// 与上一版的关键区别：**小文档不再拉伸填满**。
 ///
-/// 采样方式：第 k 条线代表原文中的第 `k * total / slots` 行（等距抽样）。
-/// 这保证了文档首尾都能出现在缩略图里，不会因为跳过中间部分而失真。
+/// * `总行数 × 行高 <= minimap 高度`（小文档）→ 每行画一条，按真实比例，
+///   下方自然留白。9 行的文件就该只占 18px，而不是铺满整个缩略图。
+/// * 否则（大文档）→ 等距采样，条数恒等于可视槽位数，保证绘制成本与文档规模无关。
 pub fn sample_lines(
     line_chars: &[usize],
     line_colors: &[Option<u32>],
@@ -71,27 +70,33 @@ pub fn sample_lines(
         return Vec::new();
     }
     let slots = slots_for_height(minimap_height);
-    let mut lines = Vec::with_capacity(slots);
+    let mut lines = Vec::with_capacity(slots.min(total));
+    if total <= slots {
+        // 小文档：一行一条，按真实比例（不拉伸、不留空行）
+        for (index, chars) in line_chars.iter().enumerate() {
+            lines.push(MinimapLine {
+                y: index as f32 * MINIMAP_LINE_HEIGHT,
+                width: line_width(*chars, minimap_width),
+                color: line_colors.get(index).copied().flatten(),
+            });
+        }
+        return lines;
+    }
+    // 大文档：等距采样，末条落在最后一行
     for slot in 0..slots {
-        // 等距抽样，且**保证末条落在最后一行**：
-        // 直接用 slot * total / slots 时，最后一条最多到 total - total/slots，
-        // 长文档末段不会出现在缩略图里。改为按 slots-1 均分。
         let index = if slots == 1 {
             total / 2
         } else {
             slot * (total - 1) / (slots - 1)
         };
-        let chars = line_chars[index];
-        let color = line_colors.get(index).copied().flatten();
         lines.push(MinimapLine {
             y: slot as f32 * MINIMAP_LINE_HEIGHT,
-            width: line_width(chars, minimap_width),
-            color,
+            width: line_width(line_chars[index], minimap_width),
+            color: line_colors.get(index).copied().flatten(),
         });
     }
     lines
 }
-
 /// 给定 minimap 高度能放多少条线。
 pub fn slots_for_height(minimap_height: f32) -> usize {
     if minimap_height <= 0.0 {
@@ -160,10 +165,11 @@ mod tests {
     }
 
     #[test]
-    fn sample_count_depends_on_height_not_document_size() {
+    fn large_documents_sample_to_fixed_slot_count() {
         let height = 400.0;
         let expected = slots_for_height(height);
-        for total in [10usize, 100, 10_000, 100_000] {
+        // 只有超出可视槽位数的大文档才等距采样
+        for total in [expected + 1, 1_000, 10_000, 100_000] {
             let chars = vec![20usize; total];
             let colors = vec![Some(0xff0000u32); total];
             let lines = sample_lines(&chars, &colors, height, MINIMAP_WIDTH);
@@ -171,6 +177,38 @@ mod tests {
                 lines.len(),
                 expected,
                 "{total} 行文档的缩略线条数应恒等于可视槽位数"
+            );
+        }
+    }
+
+    /// 小文档**不能**拉伸填满：9 行文件就该只画 9 条、占 18px，
+    /// 否则看起来是一整块色带而不是文本缩略图。
+    #[test]
+    fn small_documents_are_drawn_at_true_scale() {
+        let height = 678.0;
+        assert!(
+            slots_for_height(height) > 9,
+            "前提：678px 能容纳远超 9 条线"
+        );
+        let chars = vec![20usize; 9];
+        let colors = vec![None; 9];
+        let lines = sample_lines(&chars, &colors, height, MINIMAP_WIDTH);
+        assert_eq!(lines.len(), 9, "9 行文件只画 9 条线");
+        // 只占前 18px，下方留白
+        let bottom = lines[8].y + MINIMAP_LINE_HEIGHT;
+        assert!(bottom <= 20.0, "9 行应只占约 18px，实际占到 {bottom}px");
+    }
+
+    #[test]
+    fn small_document_lines_are_evenly_spaced() {
+        let chars = vec![10usize; 5];
+        let colors = vec![None; 5];
+        let lines = sample_lines(&chars, &colors, 400.0, MINIMAP_WIDTH);
+        for (index, line) in lines.iter().enumerate() {
+            assert_eq!(
+                line.y,
+                index as f32 * MINIMAP_LINE_HEIGHT,
+                "第 {index} 条应按固定行距排列"
             );
         }
     }
@@ -195,10 +233,11 @@ mod tests {
     #[test]
     fn sampling_handles_empty_and_tiny_documents() {
         assert!(sample_lines(&[], &[], 400.0, MINIMAP_WIDTH).is_empty());
+        // 单行文档：只画 1 条，不再重复填满（那样会像一整块色带）
         let lines = sample_lines(&[5], &[Some(0x00ff00)], 400.0, MINIMAP_WIDTH);
-        assert_eq!(lines.len(), slots_for_height(400.0));
-        // 单行文档：每条线都指向那一行
-        assert!(lines.iter().all(|l| l.color == Some(0x00ff00)));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].y, 0.0);
+        assert_eq!(lines[0].color, Some(0x00ff00));
     }
 
     #[test]
