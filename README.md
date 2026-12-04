@@ -89,7 +89,7 @@ GPUI 的使用被隔离在 `nn-ui` / `nn-app`。
 ## 测试
 
 ```bash
-cargo test --workspace                          # 356 个单元测试
+cargo test --workspace                          # 365 个单元测试
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```

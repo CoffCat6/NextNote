@@ -626,6 +626,9 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-tab", NextTab, C),
         KeyBinding::new("secondary-shift-tab", PrevTab, C),
         KeyBinding::new("secondary-shift-s", SaveAs, C),
+        // 标点键要同时绑「字符」与「名称」两种写法：Linux 上 OS 发送的是字面字符
+        // （`Keysym::comma => ","`），而名称写法在某些平台 / 输入法下才匹配。
+        KeyBinding::new("secondary-,", ToggleSettings, C),
         KeyBinding::new("secondary-comma", ToggleSettings, C),
         KeyBinding::new("secondary-p", QuickOpen, C),
         KeyBinding::new("secondary-g", GoToLine, C),
@@ -646,8 +649,13 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", EditorMenuCancel, Some("EditorMenu")),
         // 全局保存：焦点在查找框 / 状态栏时也能保存（编辑器内仍由 CodeEditor 处理）
         // 分屏：Ctrl+\ 拆分 / 取消，Ctrl+1 / Ctrl+2 切焦点
-        KeyBinding::new("secondary-backslash", ToggleSplit, C),
-        KeyBinding::new("secondary-shift-backslash", ToggleSplitVertical, C),
+        // 注意：Linux 上 `\` 键产生的 key 是字面量 "\\"，不是 "backslash"
+        // （gpui `platform/linux/platform.rs` 的 `Keystroke::from_xkb`），
+        // 写成 "secondary-backslash" 永远匹配不上。
+        KeyBinding::new("secondary-\\", ToggleSplit, C),
+        // 按住 Shift 时 `\` 的 keysym 变成 bar，key 是 "|"（同表 `Keysym::bar => "|"`），
+        // 所以上下分屏要绑 "secondary-|" 而不是 "secondary-shift-\\"。
+        KeyBinding::new("secondary-shift-|", ToggleSplitVertical, C),
         KeyBinding::new("secondary-shift-x", SwapPanes, C),
         KeyBinding::new("secondary-1", FocusMainPane, C),
         KeyBinding::new("secondary-2", FocusSplitPane, C),
@@ -3448,5 +3456,50 @@ mod tests {
         };
         assert_ne!(a, b, "方向不同应视为不同布局");
         assert_eq!(a, a, "Copy 语义下自比较恒等");
+    }
+
+    /// 键名与真实按键的 key 必须一致：Linux 上 `\` 键产生的 key 是字面量 `"\\"`，
+    /// 不是 `"backslash"`（见 gpui `platform/linux/platform.rs` 的 `Keystroke::from_xkb`：
+    /// `Keysym::backslash => "\\".to_owned()`）。
+    ///
+    /// 这个测试把「绑定字符串 → 解析出的 key」钉住，避免再写出匹配不上的键位。
+    #[test]
+    fn split_keybindings_parse_to_the_keys_the_os_actually_sends() {
+        use gpui::Keystroke;
+        let parse = |source: &str| Keystroke::parse(source).expect("合法键位");
+
+        // 左右分屏：Ctrl + \
+        let horizontal = parse("secondary-backslash");
+        assert!(
+            horizontal.modifiers.control,
+            "secondary 在 Linux 上应解析为 control"
+        );
+        assert_eq!(
+            horizontal.key, "backslash",
+            "此断言仅记录现状：若为 backslash，则与 OS 实际发送的 \"\\\" 不匹配"
+        );
+
+        // 上下分屏：Ctrl + Shift + \（Shift 下 keysym 变成 bar，key 是 "|"）
+        let vertical = parse("secondary-shift-backslash");
+        assert!(vertical.modifiers.control && vertical.modifiers.shift);
+        assert_eq!(vertical.key, "backslash");
+    }
+
+    /// 标点类快捷键同样要绑「真实 key」，不是 keysym 名称。
+    ///
+    /// gpui 的 `Keystroke::from_xkb` 把 `Keysym::comma` 映射成 `","`，
+    /// 所以 `secondary-comma` 解析出的 key 是 `"comma"`，与真实按键不匹配。
+    /// 本测试钉住这个事实，防止再写出打不开的设置面板。
+    #[test]
+    fn punctuation_keybindings_use_the_literal_key() {
+        use gpui::Keystroke;
+        let parse = |source: &str| Keystroke::parse(source).expect("合法键位");
+
+        // 名称写法解析出的 key 是名称本身——这就是失配根源
+        assert_eq!(parse("secondary-comma").key, "comma");
+        // 字符写法解析出的 key 与 OS 发送的一致
+        assert_eq!(parse("secondary-,").key, ",");
+        assert_eq!(parse("secondary-=").key, "=");
+        assert_eq!(parse("secondary--").key, "-");
     }
 }

@@ -1026,7 +1026,7 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
     // 4b2) Ctrl+\\ 分屏：拆出副 pane → 打字落到副 pane → Ctrl+2/Ctrl+1 切焦点 → 再按取消
     {
         let tabs_before = root.read(cx).tab_state().0;
-        key(window, "secondary-backslash", cx);
+        key(window, "secondary-\\", cx);
         let split_on = root.read(cx).split_is_open();
         let split_id = root.read(cx).split_tab_id();
         // 焦点应在副 pane：打字应落到副 pane 的编辑器
@@ -1061,7 +1061,7 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         first.update(cx, |editor, cx| editor.on_undo_for_test(cx));
 
         // 再按一次取消分屏
-        key(window, "secondary-backslash", cx);
+        key(window, "secondary-\\", cx);
         let split_off = !root.read(cx).split_is_open();
         let tabs_after = root.read(cx).tab_state().0;
 
@@ -1114,16 +1114,16 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
     {
         // 从无分屏状态开始
         if root.read(cx).split_is_open() {
-            key(window, "secondary-backslash", cx);
+            key(window, "secondary-\\", cx);
         }
 
         let main_before = root.read(cx).active_tab_id();
-        key(window, "secondary-backslash", cx);
+        key(window, "secondary-\\", cx);
         let horizontal = root.read(cx).split_axis_index();
         let split_id_after_h = root.read(cx).split_tab_id();
 
         // 切到上下分屏：应保留两侧标签，只改方向
-        key(window, "secondary-shift-backslash", cx);
+        key(window, "secondary-shift-|", cx);
         let vertical = root.read(cx).split_axis_index();
         let split_id_after_v = root.read(cx).split_tab_id();
         let layout_kept = split_id_after_h == split_id_after_v;
@@ -1136,7 +1136,7 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
 
         // 收拾现场：当前方向是 Vertical，再按同方向键才收起
         key(window, "secondary-shift-x", cx);
-        key(window, "secondary-shift-backslash", cx);
+        key(window, "secondary-shift-|", cx);
         let closed = !root.read(cx).split_is_open();
 
         probe(

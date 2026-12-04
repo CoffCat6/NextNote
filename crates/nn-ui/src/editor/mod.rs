@@ -2417,6 +2417,11 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("f3", FindNext, C),
         KeyBinding::new("shift-f3", FindPrev, C),
         // 代码折叠：xkb 的键名是 bracketleft/right，部分平台按字符上报
+        // Shift + 方括号的 keysym 变成 brace，key 是 "{" / "}"（见 gpui
+        // `platform/linux/platform.rs` 的 `Keystroke::from_xkb`），因此要绑字符；
+        // 名称写法保留，供其他平台 / 输入法匹配。
+        KeyBinding::new("secondary-shift-{", FoldAtCursor, C),
+        KeyBinding::new("secondary-shift-}", UnfoldAtCursor, C),
         KeyBinding::new("secondary-shift-bracketleft", FoldAtCursor, C),
         KeyBinding::new("secondary-shift-bracketright", UnfoldAtCursor, C),
         KeyBinding::new("secondary-shift-[", FoldAtCursor, C),
