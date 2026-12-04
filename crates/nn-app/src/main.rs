@@ -19,6 +19,7 @@ mod editor_menu;
 mod encoding_picker;
 mod global_search;
 mod goto_line;
+mod i18n;
 mod menu_bar;
 mod outline;
 mod quick_open;
@@ -259,6 +260,15 @@ struct RecoveryPrompt {
 
 fn main() {
     let args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
+    // 界面语言：优先 NN_LANG，其次 POSIX LANG（如 zh_CN.UTF-8 / en_US.UTF-8）。
+    // 当前只有中文文案表完整，英文表是机制示范，切过去会看到部分键名——这是
+    // 有意为之的「架构先行」状态，见 docs 里的 i18n 说明。
+    let lang_hint = std::env::var("NN_LANG")
+        .ok()
+        .or_else(|| std::env::var("LANG").ok());
+    if let Some(hint) = lang_hint {
+        i18n::set_lang(i18n::Lang::from_id(&hint));
+    }
     // 自测使用独立缓存目录：不覆盖用户的会话 / 最近文件 / 恢复快照
     let selftest = std::env::var_os("NN_SELFTEST").is_some();
     if selftest {

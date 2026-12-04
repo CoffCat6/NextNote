@@ -32,13 +32,14 @@ impl MenuKind {
         MenuKind::Help,
     ];
 
+    /// 菜单栏显示名（走翻译层；中文下即硬编码中文）。
     fn label(self) -> &'static str {
         match self {
-            MenuKind::File => "文件",
-            MenuKind::Edit => "编辑",
-            MenuKind::Text => "文本",
-            MenuKind::View => "视图",
-            MenuKind::Help => "帮助",
+            MenuKind::File => crate::i18n::t("menu.file"),
+            MenuKind::Edit => crate::i18n::t("menu.edit"),
+            MenuKind::Text => crate::i18n::t("menu.text"),
+            MenuKind::View => crate::i18n::t("menu.view"),
+            MenuKind::Help => crate::i18n::t("menu.help"),
         }
     }
 
