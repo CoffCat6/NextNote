@@ -90,6 +90,8 @@ actions!(
         ToggleToolbox,
         ToolboxRun,
         ToggleSplit,
+        ToggleSplitVertical,
+        SwapPanes,
         FocusMainPane,
         FocusSplitPane,
         ToggleOutline
@@ -146,6 +148,15 @@ enum SidebarPane {
     Outline,
 }
 
+/// 分屏方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplitAxis {
+    /// 左右分屏（分隔条竖直）。
+    Horizontal,
+    /// 上下分屏（分隔条水平）。
+    Vertical,
+}
+
 /// 分屏：副 pane 显示哪个标签 + 谁持有焦点。
 ///
 /// 采用「单 TabSet + 双 pane」方案：主 pane 用 `TabSet` 的 active 索引，
@@ -155,8 +166,10 @@ enum SidebarPane {
 struct SplitPane {
     /// 副 pane 显示的标签 id（`Tab.id`，稳定不随索引移动）。
     tab_id: u64,
-    /// 分隔条位置占可用宽度的比例（0.2–0.8）。
+    /// 分隔条位置占可用尺寸的比例（0.2–0.8）。
     ratio: f32,
+    /// 分屏方向（左右 / 上下）。
+    axis: SplitAxis,
 }
 
 /// 焦点所在的 pane。
@@ -546,7 +559,17 @@ fn main() {
         // 截图 / 自动化钩子：启动后直接进入左右分屏
         if std::env::var_os("NN_SPLIT").is_some() {
             window
-                .update(cx, |root, window, cx| root.toggle_split(window, cx))
+                .update(cx, |root, window, cx| {
+                    // NN_SPLIT=1 左右分屏，NN_SPLIT=vertical 上下分屏
+                    let axis = if std::env::var("NN_SPLIT")
+                        .is_ok_and(|value| value.eq_ignore_ascii_case("vertical"))
+                    {
+                        SplitAxis::Vertical
+                    } else {
+                        SplitAxis::Horizontal
+                    };
+                    root.toggle_split(axis, window, cx)
+                })
                 .unwrap();
         }
 
@@ -624,6 +647,8 @@ fn app_keybindings() -> Vec<KeyBinding> {
         // 全局保存：焦点在查找框 / 状态栏时也能保存（编辑器内仍由 CodeEditor 处理）
         // 分屏：Ctrl+\ 拆分 / 取消，Ctrl+1 / Ctrl+2 切焦点
         KeyBinding::new("secondary-backslash", ToggleSplit, C),
+        KeyBinding::new("secondary-shift-backslash", ToggleSplitVertical, C),
+        KeyBinding::new("secondary-shift-x", SwapPanes, C),
         KeyBinding::new("secondary-1", FocusMainPane, C),
         KeyBinding::new("secondary-2", FocusSplitPane, C),
         KeyBinding::new("secondary-s", SaveActive, C),
@@ -946,25 +971,43 @@ impl Root {
     /// 分屏分隔条：拖动调宽（与侧栏同一套拖拽模式，起点存状态里跨帧）。
     fn render_split_divider(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme;
-        gpui::div()
+        let horizontal = self
+            .split
+            .is_none_or(|split| split.axis == SplitAxis::Horizontal);
+        let mut divider = gpui::div()
             .id("split-divider")
-            .w(px(5.))
-            .h_full()
             .flex_none()
-            .bg(rgb(theme.overlay))
-            .cursor(CursorStyle::ResizeLeftRight)
+            .bg(rgb(theme.overlay));
+        divider = if horizontal {
+            // 左右分屏：竖直细条，光标提示左右拉
+            divider
+                .w(px(5.))
+                .h_full()
+                .cursor(CursorStyle::ResizeLeftRight)
+        } else {
+            // 上下分屏：水平细条，光标提示上下拉
+            divider.h(px(5.)).w_full().cursor(CursorStyle::ResizeUpDown)
+        };
+        divider
             .hover(|style| style.bg(rgb(theme.blue)))
             .on_drag_move(cx.listener(
                 |root, event: &DragMoveEvent<SplitDividerDrag>, window, cx| {
-                    if root.split.is_none() {
+                    let Some(split) = root.split else {
                         return;
-                    }
+                    };
                     let bounds = window.bounds();
-                    let x = f32::from(event.event.position.x) - f32::from(bounds.origin.x);
-                    let width = f32::from(bounds.size.width).max(1.0);
-                    let ratio = (x / width).clamp(0.2, 0.8);
+                    let ratio = match split.axis {
+                        SplitAxis::Horizontal => {
+                            let x = f32::from(event.event.position.x) - f32::from(bounds.origin.x);
+                            x / f32::from(bounds.size.width).max(1.0)
+                        }
+                        SplitAxis::Vertical => {
+                            let y = f32::from(event.event.position.y) - f32::from(bounds.origin.y);
+                            y / f32::from(bounds.size.height).max(1.0)
+                        }
+                    };
                     if let Some(split) = root.split.as_mut() {
-                        split.ratio = ratio;
+                        split.ratio = ratio.clamp(0.2, 0.8);
                     }
                     cx.notify();
                 },
@@ -1036,18 +1079,31 @@ impl Root {
         }
     }
 
-    /// 拆分 / 取消拆分。
+    /// 拆分 / 取消拆分 / 切换方向。
+    ///
+    /// 已分屏时：方向相同 → 取消拆分；方向不同 → 切成该方向。
+    /// 这样 `Ctrl+\` 与 `Ctrl+Shift+\` 互为「左右 / 上下」，再按同键收起。
     ///
     /// 拆分时副 pane 默认显示主 pane 的下一个标签（只有一个标签则显示同一个，
     /// 便于对照编辑同一文件的不同位置）。
-    fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_split(&mut self, axis: SplitAxis, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal_open() {
             return;
         }
-        if self.split.is_some() {
-            self.split = None;
-            self.focused_pane = Pane::Main;
-            self.focus_active(window, cx);
+        if let Some(split) = self.split {
+            if split.axis == axis {
+                // 同方向再按 = 收起
+                self.split = None;
+                self.focused_pane = Pane::Main;
+                self.focus_active(window, cx);
+                cx.notify();
+                return;
+            }
+            // 换方向：保留两侧标签，只改布局
+            if let Some(split) = self.split.as_mut() {
+                split.axis = axis;
+            }
+            self.focus_focused_pane(window, cx);
             cx.notify();
             return;
         }
@@ -1064,11 +1120,36 @@ impl Root {
         self.split = Some(SplitPane {
             tab_id: target,
             ratio: 0.5,
+            axis,
         });
         self.focused_pane = Pane::Split;
         let _ = current;
         // 焦点给副 pane，方便立刻在右侧编辑
         self.focus_focused_pane(window, cx);
+        cx.notify();
+    }
+
+    /// 交换两个 pane 的内容（主 pane 的标签 ↔ 副 pane 的标签）。
+    ///
+    /// 实现上只需交换「副 pane 显示哪个 id」与「主 pane 的活动索引」，
+    /// 因为编辑器实体本身不变，撤销栈 / 滚动位置都跟着走。
+    fn swap_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(split) = self.split else {
+            return;
+        };
+        let Some(main_id) = self.tabs.active_item().map(|tab| tab.id) else {
+            return;
+        };
+        let Some(target_index) = self.tab_index(split.tab_id) else {
+            return;
+        };
+        // 主 pane 切到原副 pane 的标签，副 pane 换成原主 pane 的标签
+        self.tabs.activate(target_index);
+        if let Some(split) = self.split.as_mut() {
+            split.tab_id = main_id;
+        }
+        self.focus_focused_pane(window, cx);
+        self.sync_window_title(window, cx);
         cx.notify();
     }
 
@@ -2568,28 +2649,50 @@ impl gpui::Render for Root {
             Some(split) => {
                 let main = make_pane(active.clone(), Pane::Main, cx);
                 let side = make_pane(Some(split), Pane::Split, cx);
-                let ratio = self.split.map(|s| s.ratio).unwrap_or(0.5);
-                gpui::div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex()
-                    .child(
-                        gpui::div()
-                            .w(gpui::relative(ratio))
-                            .h_full()
-                            .min_w(px(0.))
-                            .flex()
-                            .child(main),
-                    )
+                let split_state = self.split.expect("上面已确认存在");
+                let ratio = split_state.ratio;
+                // 左右分屏：主轴横向，第一块用 w(ratio)；上下分屏：主轴纵向，用 h(ratio)。
+                let horizontal = split_state.axis == SplitAxis::Horizontal;
+                let mut container = gpui::div().flex_1().min_h(px(0.));
+                container = if horizontal {
+                    container.flex()
+                } else {
+                    container.flex().flex_col()
+                };
+                let first = if horizontal {
+                    gpui::div()
+                        .w(gpui::relative(ratio))
+                        .h_full()
+                        .min_w(px(0.))
+                        .flex()
+                        .child(main)
+                } else {
+                    gpui::div()
+                        .h(gpui::relative(ratio))
+                        .w_full()
+                        .min_h(px(0.))
+                        .flex()
+                        .child(main)
+                };
+                let second = if horizontal {
+                    gpui::div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .h_full()
+                        .flex()
+                        .child(side)
+                } else {
+                    gpui::div()
+                        .flex_1()
+                        .min_h(px(0.))
+                        .w_full()
+                        .flex()
+                        .child(side)
+                };
+                container
+                    .child(first)
                     .child(divider)
-                    .child(
-                        gpui::div()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .flex()
-                            .child(side),
-                    )
+                    .child(second)
                     .into_any_element()
             }
             None => gpui::div()
@@ -2661,6 +2764,8 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_toggle_toolbox))
             .on_action(cx.listener(Self::on_toggle_outline))
             .on_action(cx.listener(Self::on_toggle_split))
+            .on_action(cx.listener(Self::on_toggle_split_vertical))
+            .on_action(cx.listener(Self::on_swap_panes))
             .on_action(cx.listener(Self::on_focus_main_pane))
             .on_action(cx.listener(Self::on_focus_split_pane))
             .on_action(cx.listener(Self::on_toolbox_run))
@@ -2767,7 +2872,20 @@ impl Root {
         cx.notify();
     }
     fn on_toggle_split(&mut self, _: &ToggleSplit, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_split(window, cx);
+        self.toggle_split(SplitAxis::Horizontal, window, cx);
+    }
+
+    fn on_toggle_split_vertical(
+        &mut self,
+        _: &ToggleSplitVertical,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_split(SplitAxis::Vertical, window, cx);
+    }
+
+    fn on_swap_panes(&mut self, _: &SwapPanes, window: &mut Window, cx: &mut Context<Self>) {
+        self.swap_panes(window, cx);
     }
 
     fn on_focus_main_pane(
@@ -3061,6 +3179,14 @@ impl Root {
     fn split_tab_id(&self) -> Option<u64> {
         self.split.map(|split| split.tab_id)
     }
+
+    /// 供自测使用：分屏方向（0 = 左右，1 = 上下，None = 未分屏）。
+    fn split_axis_index(&self) -> Option<usize> {
+        self.split.map(|split| match split.axis {
+            SplitAxis::Horizontal => 0,
+            SplitAxis::Vertical => 1,
+        })
+    }
     /// 供自测使用：编辑区域右键菜单是否打开。
     fn editor_menu_is_open(&self) -> bool {
         self.editor_menu.is_some()
@@ -3286,5 +3412,41 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 方向语义：同方向再按 = 收起，异方向 = 换布局。
+    ///
+    /// 这里只断言模型层的判断（`toggle_split` 需要窗口与上下文，放自测探针覆盖），
+    /// 避免把纯逻辑也拖进 GPUI 环境。
+    #[test]
+    fn split_axis_distinguishes_directions() {
+        let horizontal = SplitPane {
+            tab_id: 1,
+            ratio: 0.5,
+            axis: SplitAxis::Horizontal,
+        };
+        let vertical = SplitPane {
+            axis: SplitAxis::Vertical,
+            ..horizontal
+        };
+        // 同方向 → toggle_split 会收起；判断依据就是 axis 相等
+        assert_eq!(horizontal.axis, SplitAxis::Horizontal);
+        assert_eq!(vertical.axis, SplitAxis::Vertical);
+        assert_ne!(horizontal.axis, vertical.axis, "两种布局必须可区分");
+    }
+
+    #[test]
+    fn split_pane_is_copy_and_compares_by_value() {
+        let a = SplitPane {
+            tab_id: 7,
+            ratio: 0.5,
+            axis: SplitAxis::Horizontal,
+        };
+        let b = SplitPane {
+            axis: SplitAxis::Vertical,
+            ..a
+        };
+        assert_ne!(a, b, "方向不同应视为不同布局");
+        assert_eq!(a, a, "Copy 语义下自比较恒等");
     }
 }

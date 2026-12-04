@@ -1110,6 +1110,43 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
             ),
         );
     }
+    // 4b4) Ctrl+Shift+\ 上下分屏 + Ctrl+Shift+X 交换窗格
+    {
+        // 从无分屏状态开始
+        if root.read(cx).split_is_open() {
+            key(window, "secondary-backslash", cx);
+        }
+
+        let main_before = root.read(cx).active_tab_id();
+        key(window, "secondary-backslash", cx);
+        let horizontal = root.read(cx).split_axis_index();
+        let split_id_after_h = root.read(cx).split_tab_id();
+
+        // 切到上下分屏：应保留两侧标签，只改方向
+        key(window, "secondary-shift-backslash", cx);
+        let vertical = root.read(cx).split_axis_index();
+        let split_id_after_v = root.read(cx).split_tab_id();
+        let layout_kept = split_id_after_h == split_id_after_v;
+
+        // 交换窗格：主 pane 应换成原副 pane 的标签
+        key(window, "secondary-shift-x", cx);
+        let main_after = root.read(cx).active_tab_id();
+        let split_id_after_swap = root.read(cx).split_tab_id();
+        let swapped = main_after == split_id_after_v && split_id_after_swap == main_before;
+
+        // 收拾现场：当前方向是 Vertical，再按同方向键才收起
+        key(window, "secondary-shift-x", cx);
+        key(window, "secondary-shift-backslash", cx);
+        let closed = !root.read(cx).split_is_open();
+
+        probe(
+            "分屏方向切换 / 上下分屏 / 交换窗格",
+            horizontal == Some(0) && vertical == Some(1) && layout_kept && swapped && closed,
+            format!(
+                "h={horizontal:?} v={vertical:?} kept={layout_kept} swapped={swapped} closed={closed}"
+            ),
+        );
+    }
     // 4c) Ctrl+Shift+E 聚焦侧栏，Esc 把焦点还给编辑器
     key(window, "secondary-shift-e", cx);
     let sidebar_focused = root.read(cx).sidebar_is_focused(window);

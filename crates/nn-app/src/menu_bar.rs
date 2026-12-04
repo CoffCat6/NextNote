@@ -116,6 +116,8 @@ pub(super) enum MenuCommand {
     ToggleCurrentLine,
     ToggleSplit,
     ToggleOutline,
+    ToggleSplitVertical,
+    SwapPanes,
     ToggleHangingIndent,
     ThemeSystem,
     ThemeLight,
@@ -139,6 +141,7 @@ enum Check {
     Ruler,
     CurrentLine,
     Split,
+    SplitVertical,
     Outline,
     HangingIndent,
     Sidebar,
@@ -275,6 +278,13 @@ const VIEW_MENU: &[MenuEntry] = &[
     check_item("侧边栏", MenuCommand::ToggleSidebar, Check::Sidebar, false),
     check_item("大纲", MenuCommand::ToggleOutline, Check::Outline, false),
     check_item("左右分屏", MenuCommand::ToggleSplit, Check::Split, true),
+    check_item(
+        "上下分屏",
+        MenuCommand::ToggleSplitVertical,
+        Check::SplitVertical,
+        false,
+    ),
+    check_item("交换窗格", MenuCommand::SwapPanes, Check::None, false),
     item(
         "聚焦侧边栏",
         Some("Ctrl+Shift+E"),
@@ -469,7 +479,12 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
             Check::TrailingWhitespace => settings.show_trailing_whitespace,
             Check::Ruler => settings.show_ruler,
             Check::CurrentLine => settings.show_current_line,
-            Check::Split => root.split.is_some(),
+            Check::Split => root
+                .split
+                .is_some_and(|split| split.axis == crate::SplitAxis::Horizontal),
+            Check::SplitVertical => root
+                .split
+                .is_some_and(|split| split.axis == crate::SplitAxis::Vertical),
             Check::Outline => root.sidebar_open && root.sidebar_pane == crate::SidebarPane::Outline,
             Check::HangingIndent => settings.wrap_hanging_indent,
             Check::Sidebar => root.sidebar_open,
@@ -683,6 +698,10 @@ pub(super) fn execute(
         MenuCommand::Replace => window.dispatch_action(Box::new(nn_ui::editor::Replace), cx),
         MenuCommand::ToggleSidebar => root.toggle_sidebar(window, cx),
         MenuCommand::ToggleSplit => window.dispatch_action(Box::new(crate::ToggleSplit), cx),
+        MenuCommand::ToggleSplitVertical => {
+            window.dispatch_action(Box::new(crate::ToggleSplitVertical), cx)
+        }
+        MenuCommand::SwapPanes => window.dispatch_action(Box::new(crate::SwapPanes), cx),
         MenuCommand::ToggleOutline => window.dispatch_action(Box::new(crate::ToggleOutline), cx),
         MenuCommand::FocusSidebar => root.focus_sidebar(window, cx),
         MenuCommand::Fold => window.dispatch_action(Box::new(nn_ui::editor::FoldAtCursor), cx),
