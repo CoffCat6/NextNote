@@ -25,6 +25,7 @@ mod selftest;
 mod settings_ui;
 mod sidebar;
 mod single_instance;
+mod tab_menu;
 mod toolbox;
 mod watcher;
 
@@ -183,6 +184,8 @@ struct Root {
     goto_line: Option<goto_line::GoToLineState>,
     /// 编辑区域右键菜单。
     editor_menu: Option<editor_menu::EditorMenuState>,
+    /// 标签右键菜单（固定 / 关闭）。
+    tab_menu: Option<tab_menu::TabMenuState>,
     /// 全局搜索面板（`Ctrl+Shift+F`）。
     global_search: Option<global_search::GlobalSearchState>,
     /// 工具箱面板（`Ctrl+Shift+T`）。
@@ -333,6 +336,7 @@ fn main() {
                         quick_open: None,
                         goto_line: None,
                         editor_menu: None,
+                        tab_menu: None,
                         global_search: None,
                         toolbox: None,
                         encoding_picker: None,
@@ -649,6 +653,8 @@ struct InitialTab {
     loaded: LoadedFile,
     /// (行, 列, 首个可见行)，均 0 起。
     view: Option<(usize, usize, usize)>,
+    /// 从会话恢复的固定标记（CLI / 演示标签恒为 false）。
+    pinned: bool,
 }
 
 /// 决定启动时打开哪些标签：自测 → CLI 路径 → 会话 → 演示文本。
@@ -675,15 +681,17 @@ fn initial_tabs(
     }
     if let Some(session) = session {
         let entries = session.restore_entries();
+        let pinned = session.restore_pinned();
         let active = session
             .active_tab_index()
             .min(entries.len().saturating_sub(1));
         let mut tabs = Vec::new();
-        for (path, view) in entries {
+        for (index, (path, view)) in entries.into_iter().enumerate() {
             match load_path(&path) {
                 Ok(loaded) => tabs.push(InitialTab {
                     loaded,
                     view: Some(view),
+                    pinned: pinned.get(index).copied().unwrap_or(false),
                 }),
                 Err(err) => eprintln!("恢复失败 {path:?}: {err}"),
             }
@@ -698,7 +706,11 @@ fn initial_tabs(
 
 impl InitialTab {
     fn plain(loaded: LoadedFile) -> Self {
-        Self { loaded, view: None }
+        Self {
+            loaded,
+            view: None,
+            pinned: false,
+        }
     }
 }
 
@@ -789,7 +801,14 @@ impl Root {
                 });
             }
             let path = tab.editor.read(cx).meta().path.clone();
-            self.tabs.push(path, tab);
+            let index = self.tabs.push(path, tab);
+            // 会话里固定的标签恢复固定态：直接置位而非走 set_pinned，
+            // 避免逐个重排（顺序已由会话快照保证）。
+            if item.pinned
+                && let Some(entry) = self.tabs.get_mut(index)
+            {
+                entry.pinned = true;
+            }
         }
         if self.tabs.is_empty() {
             self.push_untitled(cx);
@@ -889,6 +908,18 @@ impl Root {
         self.push_untitled(cx);
         self.focus_active(window, cx);
         self.sync_window_title(window, cx);
+        cx.notify();
+    }
+
+    /// 按下标关闭标签（标签右键菜单用）：先取 id 再走统一的关闭链路。
+    fn close_tab_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.tabs.get(index).map(|entry| entry.item.id) else {
+            return;
+        };
+        if self.close_tab_by_id(id, cx).is_some() || self.tab_index(id).is_none() {
+            self.focus_active(window, cx);
+            self.sync_window_title(window, cx);
+        }
         cx.notify();
     }
 
@@ -1888,7 +1919,8 @@ impl Root {
                 )
             })
             .collect();
-        let mut session = SessionState::from_open_tabs(&views, self.tabs.active_index());
+        let pinned: Vec<bool> = self.tabs.iter().map(|entry| entry.pinned).collect();
+        let mut session = SessionState::from_open_tabs(&views, self.tabs.active_index(), &pinned);
         session.sidebar_open = self.sidebar_open;
         session.sidebar_width = Some(self.sidebar.width());
         session.workspace_root = Some(self.sidebar.root().to_path_buf());
@@ -1958,6 +1990,7 @@ impl Root {
 
         for (index, entry) in self.tabs.iter().enumerate() {
             let is_active = index == active;
+            let pinned = entry.pinned;
             let dirty = entry.item.editor.read(cx).is_dirty();
             let title = tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty);
             let tab_id = entry.item.id;
@@ -1985,6 +2018,13 @@ impl Root {
                             root.activate_index(index, window, cx)
                         }),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |root, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            tab_menu::open(root, index, event.position, window, cx);
+                        }),
+                    )
                     .on_drag(TabDrag(index), |_, _, _, cx| cx.new(|_| TabDragGhost))
                     .on_drag_move(cx.listener(
                         move |root, event: &DragMoveEvent<TabDrag>, _, cx| {
@@ -1994,6 +2034,15 @@ impl Root {
                             }
                         },
                     ))
+                    .when(pinned, |tab| {
+                        tab.child(
+                            gpui::div()
+                                .flex_none()
+                                .text_size(px(10.))
+                                .text_color(rgb(theme.muted))
+                                .child("📌"),
+                        )
+                    })
                     .child(gpui::div().size(px(6.)).rounded(px(3.)).bg(if dirty {
                         rgb(theme.blue).into()
                     } else {
@@ -2235,6 +2284,7 @@ impl gpui::Render for Root {
         let quick_open = quick_open::render(self, cx);
         let goto_line = goto_line::render(self, cx);
         let editor_menu = editor_menu::render(self, cx);
+        let tab_menu = tab_menu::render(self, cx);
         let global_search = global_search::render(self, cx);
         let toolbox = toolbox::render(self, cx);
         let encoding_picker = encoding_picker::render(self, cx);
@@ -2349,6 +2399,7 @@ impl gpui::Render for Root {
             .children(quick_open)
             .children(goto_line)
             .children(editor_menu)
+            .children(tab_menu)
             .children(global_search)
             .children(toolbox)
             .children(encoding_picker)
@@ -2369,6 +2420,7 @@ impl Root {
             || self.quick_open.is_some()
             || self.goto_line.is_some()
             || self.editor_menu.is_some()
+            || self.tab_menu.is_some()
             || self.global_search.is_some()
             || self.toolbox.is_some()
             || self.encoding_picker.is_some()
@@ -2549,7 +2601,12 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        editor_menu::close(self, window, cx);
+        // 同一个 Esc 键位服务两种右键菜单：谁开着就关谁
+        if self.tab_menu.is_some() {
+            tab_menu::close(self, window, cx);
+        } else {
+            editor_menu::close(self, window, cx);
+        }
     }
 
     fn on_global_search(&mut self, _: &GlobalSearch, window: &mut Window, cx: &mut Context<Self>) {

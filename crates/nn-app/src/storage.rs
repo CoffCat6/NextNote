@@ -461,6 +461,9 @@ pub struct TabSession {
     pub cursor_line: usize,
     pub cursor_col: usize,
     pub scroll_line: usize,
+    /// 该标签是否固定（旧会话文件无此字段时按未固定处理）。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pinned: bool,
 }
 
 impl Default for TabSession {
@@ -470,6 +473,7 @@ impl Default for TabSession {
             cursor_line: 0,
             cursor_col: 0,
             scroll_line: 0,
+            pinned: false,
         }
     }
 }
@@ -521,6 +525,11 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+/// serde 布尔默认值：跳过 `false` 字段，让旧会话文件保持一致形状。
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl SessionState {
     /// 校验后的窗口几何；未记录窗口状态时即默认窗口（960×600，位置由系统摆放）。
     pub fn sanitized_window_geometry(&self) -> (f32, f32, Option<(f32, f32)>) {
@@ -535,11 +544,12 @@ impl SessionState {
     ///
     /// 未命名标签不落会话；活动索引映射到"保留后"的已命名标签上——活动标签
     /// 没有路径时落到它之前最近的已命名标签（都没有则落到第一个）。
-    pub fn from_open_tabs(views: &[TabView], active: usize) -> Self {
+    pub fn from_open_tabs(views: &[TabView], active: usize, pinned: &[bool]) -> Self {
         let mut open_paths = Vec::new();
         let mut tabs = Vec::new();
         let mut active_index = 0;
         for (index, (path, (cursor_line, cursor_col, scroll_line))) in views.iter().enumerate() {
+            let pinned = pinned.get(index).copied().unwrap_or(false);
             let Some(path) = path else {
                 continue;
             };
@@ -552,6 +562,7 @@ impl SessionState {
                 cursor_line: *cursor_line,
                 cursor_col: *cursor_col,
                 scroll_line: *scroll_line,
+                pinned,
             });
         }
         if active_index >= tabs.len() {
@@ -618,6 +629,14 @@ impl SessionState {
                 (path.clone(), view)
             })
             .collect()
+    }
+
+    /// 与 [`Self::restore_entries`] 逐项对齐的固定标记；旧文件一律视为未固定。
+    pub fn restore_pinned(&self) -> Vec<bool> {
+        if !self.tabs.is_empty() {
+            return self.tabs.iter().map(|tab| tab.pinned).collect();
+        }
+        vec![false; self.open_paths.len()]
     }
 }
 
@@ -1066,12 +1085,14 @@ mod tests {
                     cursor_line: 7,
                     cursor_col: 2,
                     scroll_line: 5,
+                    ..Default::default()
                 },
                 TabSession {
                     path: b.clone(),
                     cursor_line: 0,
                     cursor_col: 0,
                     scroll_line: 0,
+                    ..Default::default()
                 },
             ],
             active_index: 1,
@@ -1155,6 +1176,7 @@ mod tests {
                 (Some("/tmp/b.rs"), (4, 5, 6)),
             ]),
             1,
+            &[],
         );
         assert_eq!(
             state.open_paths,
@@ -1180,6 +1202,7 @@ mod tests {
                 (Some("/tmp/c.md"), (1, 1, 1)),
             ]),
             1,
+            &[],
         );
         assert_eq!(state.tabs.len(), 2, "未命名标签不落会话");
         assert_eq!(state.active_index, 0);
@@ -1191,7 +1214,7 @@ mod tests {
 
     #[test]
     fn session_from_tabs_without_paths_is_empty() {
-        let state = SessionState::from_open_tabs(&views(&[(None, (1, 2, 3))]), 0);
+        let state = SessionState::from_open_tabs(&views(&[(None, (1, 2, 3))]), 0, &[]);
         assert!(state.tabs.is_empty());
         assert!(state.open_paths.is_empty());
         assert_eq!(state.active_index, 0);
@@ -1217,11 +1240,36 @@ mod tests {
             ]
         );
         // 现代格式优先
-        let modern = SessionState::from_open_tabs(&views(&[(Some("/tmp/x"), (1, 1, 1))]), 0);
+        let modern = SessionState::from_open_tabs(&views(&[(Some("/tmp/x"), (1, 1, 1))]), 0, &[]);
         assert_eq!(modern.active_tab_index(), 0);
         assert_eq!(
             modern.restore_entries(),
             vec![(PathBuf::from("/tmp/x"), (1, 1, 1))]
         );
+    }
+
+    #[test]
+    fn session_roundtrip_keeps_pinned_flags() {
+        let views = views(&[
+            (Some("/tmp/pinned.rs"), (0, 0, 0)),
+            (Some("/tmp/plain.rs"), (1, 1, 1)),
+        ]);
+        let state = SessionState::from_open_tabs(&views, 0, &[true, false]);
+        assert!(state.tabs[0].pinned);
+        assert!(!state.tabs[1].pinned);
+        // 恢复侧与 entries 逐项对齐
+        assert_eq!(state.restore_pinned(), vec![true, false]);
+        assert_eq!(state.restore_entries().len(), 2);
+    }
+
+    #[test]
+    fn legacy_session_without_pinned_field_restores_unpinned() {
+        // 旧会话 JSON 没有 pinned 字段：应回退为未固定，不 panic
+        let json = r#"{
+            "open_paths": ["/tmp/a.rs", "/tmp/b.rs"],
+            "cursor_line": 0, "cursor_col": 0, "scroll_line": 0
+        }"#;
+        let state: SessionState = serde_json::from_str(json).expect("旧会话应能解析");
+        assert_eq!(state.restore_pinned(), vec![false, false]);
     }
 }

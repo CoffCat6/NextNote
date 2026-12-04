@@ -19,11 +19,17 @@ use nn_platform::normalize_path_key;
 pub struct TabEntry<T> {
     pub path: Option<PathBuf>,
     pub item: T,
+    /// 固定标签：始终排在未固定标签之前，拖拽不能跨越 pin 区边界。
+    pub pinned: bool,
 }
 
 impl<T> TabEntry<T> {
     pub fn new(path: Option<PathBuf>, item: T) -> Self {
-        Self { path, item }
+        Self {
+            path,
+            item,
+            pinned: false,
+        }
     }
 }
 
@@ -171,12 +177,78 @@ impl<T> TabSet<T> {
         Some(self.active)
     }
 
+    /// pin 区长度（固定标签数）；它们始终占据 `0..pin_count()`。
+    pub fn pin_count(&self) -> usize {
+        self.entries.iter().take_while(|entry| entry.pinned).count()
+    }
+
+    /// 该标签是否固定。
+    pub fn is_pinned(&self, index: usize) -> bool {
+        self.entries.get(index).is_some_and(|entry| entry.pinned)
+    }
+
+    /// 固定 / 取消固定指定标签，并把该标签移到对应区的末尾。
+    ///
+    /// 固定后落在 pin 区末尾（固定的先后顺序即显示顺序），取消固定后落在
+    /// 未固定区开头，符合「取消固定后仍留在附近」的直觉。返回是否发生变化。
+    pub fn set_pinned(&mut self, index: usize, pinned: bool) -> bool {
+        let len = self.entries.len();
+        if index >= len || self.entries[index].pinned == pinned {
+            return false;
+        }
+        let was_active = self.active == index;
+        let active_after_remove = if index < self.active {
+            self.active - 1
+        } else {
+            self.active
+        };
+        let pin_count_before = self.pin_count();
+        // 目标位置是「最终数组里的下标」：
+        //   固定   → 排在现有全部固定标签之后 → 下标 = pin_count_before
+        //   取消固定 → 排在全部固定标签之后（即未固定区开头）→ 下标 = pin_count_before - 1
+        //             （自己原本是固定标签，移出后 pin 区少一个）
+        let target = if pinned {
+            pin_count_before
+        } else {
+            pin_count_before.saturating_sub(1)
+        };
+        // target 就是「remove 之后数组里的插入下标」，无需再补偿偏移：
+        // pin_count_before 计的是移除前的固定标签数，而被插入的标签此刻尚未进入数组。
+        let insert_at = target;
+        let mut entry = self.entries.remove(index);
+        entry.pinned = pinned;
+        let insert_at = insert_at.min(self.entries.len());
+        self.entries.insert(insert_at, entry);
+        self.active = if was_active {
+            insert_at
+        } else if insert_at <= active_after_remove {
+            active_after_remove + 1
+        } else {
+            active_after_remove
+        };
+        true
+    }
+
+    /// 切换指定标签的固定状态。
+    pub fn toggle_pinned(&mut self, index: usize) -> bool {
+        let pinned = self.is_pinned(index);
+        self.set_pinned(index, !pinned)
+    }
+
     /// 把 `from` 的标签移动到 `to`（拖拽排序）；返回是否真的移动。
     ///
     /// 活动索引跟随原标签：活动标签被拖走时活动索引更新为新位置。
+    /// 固定标签与未固定标签不能互相跨越（各自只在所属区内排序）。
     pub fn reorder(&mut self, from: usize, to: usize) -> bool {
         let len = self.entries.len();
         if from >= len || to >= len || from == to {
+            return false;
+        }
+        // pin 区边界：移动源与目标必须同属一个区
+        let pin_count = self.pin_count();
+        let from_pinned = from < pin_count;
+        let to_pinned = to < pin_count;
+        if from_pinned != to_pinned {
             return false;
         }
         let entry = self.entries.remove(from);
@@ -375,5 +447,84 @@ mod tests {
         assert!(!tabs.reorder(0, 5));
         assert_eq!(names(&tabs), vec!["a", "b"]);
         assert_eq!(tabs.active_index(), 1);
+    }
+
+    #[test]
+    fn pin_moves_tab_to_pin_zone_and_keeps_active() {
+        let mut tabs = set(&["a", "b", "c"]);
+        // 当前活动是 c（索引 2）
+        assert_eq!(tabs.active_index(), 2);
+
+        // 固定 b（索引 1）：移到 pin 区末尾（位置 0），活动仍是 c
+        assert!(tabs.set_pinned(1, true));
+        assert_eq!(names(&tabs), vec!["b", "a", "c"]);
+        assert_eq!(tabs.pin_count(), 1);
+        assert_eq!(tabs.active_item(), Some(&2), "活动标签身份不变");
+
+        // 再固定 c：移到 pin 区末尾（位置 1）
+        assert!(tabs.set_pinned(2, true));
+        assert_eq!(names(&tabs), vec!["b", "c", "a"]);
+        assert_eq!(tabs.pin_count(), 2);
+        assert_eq!(tabs.active_item(), Some(&2), "c 仍是活动标签，只是换了位置");
+        assert_eq!(tabs.active_index(), 1);
+    }
+
+    #[test]
+    fn pin_order_follows_pinning_sequence() {
+        let mut tabs = set(&["a", "b", "c", "d"]);
+        // 固定顺序 c → a：pin 区应为 [c, a]
+        let idx = |tabs: &TabSet<u32>, name: &str| {
+            tabs.iter()
+                .position(|e| e.path.as_deref() == Some(Path::new(name)))
+                .expect("标签应存在")
+        };
+        let c = idx(&tabs, "c");
+        tabs.set_pinned(c, true);
+        let a = idx(&tabs, "a"); // 固定 c 后下标已变，按名字重新定位
+        tabs.set_pinned(a, true);
+        assert_eq!(names(&tabs), vec!["c", "a", "b", "d"]);
+        assert_eq!(tabs.pin_count(), 2);
+        assert!(tabs.is_pinned(0) && tabs.is_pinned(1));
+        assert!(!tabs.is_pinned(2));
+    }
+
+    #[test]
+    fn unpin_drops_tab_to_unpinned_zone_head() {
+        let mut tabs = set(&["a", "b", "c"]);
+        tabs.set_pinned(0, true);
+        tabs.set_pinned(1, true);
+        assert_eq!(names(&tabs), vec!["a", "b", "c"]);
+        assert_eq!(tabs.pin_count(), 2);
+
+        // 取消固定 a：应落在未固定区开头（b 之后）
+        assert!(tabs.set_pinned(0, false));
+        assert_eq!(names(&tabs), vec!["b", "a", "c"]);
+        assert_eq!(tabs.pin_count(), 1);
+    }
+
+    #[test]
+    fn reorder_cannot_cross_pin_boundary() {
+        let mut tabs = set(&["a", "b", "c"]);
+        tabs.set_pinned(0, true);
+        // 此时 [a(pin), b, c]
+        assert_eq!(tabs.pin_count(), 1);
+
+        // 把未固定的 c 拖到 pin 区（位置 0）：应被拒绝
+        assert!(!tabs.reorder(2, 0), "未固定标签不能拖入 pin 区");
+        // 把固定的 a 拖到未固定区（位置 2）：应被拒绝
+        assert!(!tabs.reorder(0, 2), "固定标签不能拖出 pin 区");
+        assert_eq!(names(&tabs), vec!["a", "b", "c"], "顺序未变");
+
+        // 区内排序仍然可以
+        assert!(tabs.reorder(1, 2), "未固定区内可以排序");
+        assert_eq!(names(&tabs), vec!["a", "c", "b"]);
+    }
+
+    #[test]
+    fn set_pinned_is_idempotent() {
+        let mut tabs = set(&["a", "b"]);
+        assert!(tabs.set_pinned(0, true));
+        assert!(!tabs.set_pinned(0, true), "重复固定应无变化");
+        assert!(!tabs.set_pinned(5, true), "越界应无变化");
     }
 }
