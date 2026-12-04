@@ -9,6 +9,7 @@ pub mod encoding;
 pub mod indent;
 pub mod language;
 pub mod line_ending;
+pub mod outline;
 pub mod text_document;
 
 pub use encoding::{
@@ -17,4 +18,7 @@ pub use encoding::{
 pub use indent::detect_indentation;
 pub use language::{LANGUAGES, Language, PLAIN, detect_language};
 pub use line_ending::{LineEnding, apply_line_ending, detect_line_ending, normalize_to_lf};
+pub use outline::{
+    MAX_ITEMS, OutlineItem, SymbolKind, indent_outline, outline, supports_symbols, symbol_outline,
+};
 pub use text_document::{EditLog, EditRecord, TextDocument};
