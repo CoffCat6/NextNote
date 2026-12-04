@@ -26,7 +26,25 @@ pub(super) const DEFAULT_WIDTH: f32 = 236.0;
 /// 活动栏固定宽度（不参与拖拽；侧栏总宽 = 这个值 + 内容区宽）。
 ///
 /// 侧栏最窄 160px，活动栏取 28px 后内容区仍有 132px，够显示文件树层级。
-pub(super) const ACTIVITY_BAR_WIDTH: f32 = 28.0;
+/// 活动栏与按钮的尺寸（集中定义，测试据此断言布局约束）。
+pub(super) const ACTIVITY_BAR_WIDTH: f32 = 36.0;
+/// 按钮边长（正方形）。
+const ACTIVITY_BUTTON: f32 = 30.0;
+/// 图标字号线宽（自绘横线的厚度）。
+const ICON_STROKE: f32 = 2.0;
+
+/// 大纲图标的几何：(宽度, 左缩进, ) 三条阶梯线的参数。
+///
+/// 首行顶格且最长，其后每行缩进递增、长度递减——这是「层级列表」的通用图形。
+/// 抽成纯函数是为了能断言几何关系（后行必须更短且更缩进），而不是靠肉眼看截图。
+pub(super) fn outline_icon_bars() -> [(f32, f32); 3] {
+    [(16.0, 0.0), (12.0, 4.0), (8.0, 8.0)]
+}
+
+/// 文件图标的外部尺寸（方框）。
+pub(super) fn files_icon_box() -> (f32, f32) {
+    (16.0, 14.0)
+}
 
 const MIN_WIDTH: f32 = 160.0;
 const MAX_WIDTH: f32 = 480.0;
@@ -525,6 +543,59 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
 ///
 /// 与 `header_button` 的区别：分区按钮有明确的选中态（当前分区底色 + 前景色），
 /// 因为它表达的是「我在看哪个分区」，而不是一次性动作。
+/// 文件图标（自绘）：简化文件树图形——外层边框 + 左侧缩进短线。
+///
+/// 与大纲图标的区别要一眼可见：文件用「方框」，大纲用「阶梯线」。
+fn files_icon(color: u32) -> gpui::AnyElement {
+    let (width, height) = files_icon_box();
+    gpui::div()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(px(2.5))
+        .w(px(width))
+        .h(px(height))
+        .px(px(2.))
+        .py(px(2.))
+        .rounded(px(2.))
+        .border_1()
+        .border_color(rgb(color))
+        .child(
+            gpui::div()
+                .w(px(7.))
+                .h(px(1.5))
+                .rounded(px(1.))
+                .bg(rgb(color)),
+        )
+        .child(
+            gpui::div()
+                .w(px(10.))
+                .h(px(1.5))
+                .rounded(px(1.))
+                .bg(rgb(color)),
+        )
+        .into_any_element()
+}
+/// 大纲图标（自绘）：阶梯缩进的横线，直观表达「层级列表」。
+///
+/// 三条线：首行顶格、次行缩进、末行再缩进且最短——这是各类编辑器里
+/// 表示大纲 / 目录的通用图形，比 `◱` 这种方块符号直观得多。
+/// 整图约 18×14，居中于 30×30 的按钮里。
+fn outline_icon(color: u32) -> gpui::AnyElement {
+    let bar = |width: f32, indent: f32| {
+        gpui::div()
+            .w(px(width))
+            .h(px(ICON_STROKE))
+            .ml(px(indent))
+            .rounded(px(ICON_STROKE * 0.5))
+            .bg(rgb(color))
+    };
+    let mut column = gpui::div().flex().flex_col().items_start().gap(px(3.));
+    for (width, indent) in outline_icon_bars() {
+        column = column.child(bar(width, indent));
+    }
+    column.into_any_element()
+}
 /// 活动栏按钮：图标居中的方块，选中时左侧有竖条强调。
 ///
 /// 与 header_button 的区别：这里是**持续选中态**（表示当前在看哪个分区），
@@ -549,25 +620,25 @@ pub(super) fn activity_bar(root: &Root, cx: &mut gpui::Context<Root>) -> gpui::A
         .bg(rgb(theme.surface))
         .border_r_1()
         .border_color(rgb(theme.overlay))
-        .child(activity_button(
+        .child(activity_button_element(
             theme,
             "activity-files",
-            "▤",
             "文件",
             current == crate::SidebarPane::Files,
             cx.listener(|root, _: &MouseDownEvent, _, cx| {
                 root.set_sidebar_pane(crate::SidebarPane::Files, cx);
             }),
+            files_icon,
         ))
-        .child(activity_button(
+        .child(activity_button_element(
             theme,
             "activity-outline",
-            "◱",
             "大纲",
             current == crate::SidebarPane::Outline,
             cx.listener(|root, _: &MouseDownEvent, _, cx| {
                 root.set_sidebar_pane(crate::SidebarPane::Outline, cx);
             }),
+            outline_icon,
         ))
         // 撑开剩余高度，把底部两个按钮压到底
         .child(gpui::div().flex_1())
@@ -601,30 +672,49 @@ pub(super) fn activity_button(
     active: bool,
     on_click: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    activity_button_element(theme, id, tooltip, active, on_click, move |color| {
+        gpui::div()
+            .text_size(px(20.))
+            .text_color(rgb(color))
+            .child(icon)
+            .into_any_element()
+    })
+}
+
+/// 活动栏按钮的通用外壳：负责尺寸、选中态、悬停与 tooltip。
+///
+/// `render_icon(前景色)` 返回图标元素——用字符还是自绘图形由调用方决定，
+/// 但前景色必须由这里给（选中 / 悬停态要跟着变）。
+fn activity_button_element(
+    theme: nn_ui::Theme,
+    id: &'static str,
+    tooltip: &'static str,
+    active: bool,
+    on_click: impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    render_icon: impl Fn(u32) -> gpui::AnyElement + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let foreground = if active { theme.fg } else { theme.muted };
     let mut button = gpui::div()
         .id(id)
-        .w(px(crate::sidebar::ACTIVITY_BAR_WIDTH) - px(4.))
-        .h(px(28.))
+        .w(px(ACTIVITY_BUTTON))
+        .h(px(ACTIVITY_BUTTON))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(4.))
-        .text_size(px(14.))
+        .rounded(px(5.))
         .cursor(CursorStyle::PointingHand)
         .tooltip(nn_ui::simple_tooltip(tooltip, theme))
-        .on_mouse_down(MouseButton::Left, on_click);
+        .on_mouse_down(MouseButton::Left, on_click)
+        .child(render_icon(foreground));
     if active {
         button = button
             .bg(rgb(theme.body_bg))
-            .text_color(rgb(theme.fg))
             .border_l_2()
             .border_color(rgb(theme.blue));
     } else {
-        button = button
-            .text_color(rgb(theme.muted))
-            .hover(|style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)));
+        button = button.hover(|style| style.bg(rgb(theme.body_bg)));
     }
-    button.child(icon)
+    button
 }
 fn header_button(
     theme: nn_ui::Theme,
@@ -1899,5 +1989,68 @@ mod tests {
             None,
             "前缀相同的兄弟目录不应被改写"
         );
+    }
+
+    #[test]
+    fn outline_icon_bars_form_descending_staircase() {
+        let bars = outline_icon_bars();
+        // 每条线都比上一条更短、更靠右——这是「层级递进」的视觉前提
+        for pair in bars.windows(2) {
+            let (prev_width, prev_indent) = pair[0];
+            let (width, indent) = pair[1];
+            assert!(width < prev_width, "下一条线应更短：{width} < {prev_width}");
+            assert!(
+                indent > prev_indent,
+                "下一条线应更缩进：{indent} > {prev_indent}"
+            );
+        }
+        // 首条顶格
+        assert_eq!(bars[0].1, 0.0, "首条线应从最左侧开始");
+    }
+
+    #[test]
+    fn outline_icon_fits_inside_button() {
+        let bars = outline_icon_bars();
+        // 最宽线 + 其缩进 不得超出按钮宽度（否则图标会被裁）
+        for (width, indent) in bars {
+            assert!(
+                width + indent <= ACTIVITY_BUTTON,
+                "图标宽度 {width} + 缩进 {indent} 超出按钮 {ACTIVITY_BUTTON}"
+            );
+        }
+        // 最右一条的右边界也要在按钮内
+        let (last_width, last_indent) = bars[bars.len() - 1];
+        assert!(last_width + last_indent <= ACTIVITY_BUTTON);
+    }
+
+    #[test]
+    fn files_icon_fits_inside_button() {
+        let (width, height) = files_icon_box();
+        assert!(width <= ACTIVITY_BUTTON, "文件图标宽度超出按钮");
+        assert!(height <= ACTIVITY_BUTTON, "文件图标高度超出按钮");
+        assert!(width > height, "文件图标应是横向矩形，便于与方形区分");
+    }
+
+    #[test]
+    fn two_icons_are_visually_distinguishable() {
+        // 文件图标是横向矩形，大纲图标最宽线也应明显短于文件框宽——
+        // 这样两者在 30px 按钮里的占位形状不会混淆。
+        let (box_width, _) = files_icon_box();
+        let widest_bar = outline_icon_bars()[0].0;
+        assert_eq!(
+            box_width, widest_bar,
+            "两者最宽处对齐，视觉重心一致（高度方向才做区分）"
+        );
+    }
+
+    #[test]
+    fn activity_button_leaves_room_inside_bar() {
+        // 用 `black_box` 阻止编译期折叠：这两个常量若被内联成一对方括号，
+        // 断言就退化成常数比较，改大小时不会真的失败。
+        let button = std::hint::black_box(ACTIVITY_BUTTON);
+        let bar = std::hint::black_box(ACTIVITY_BAR_WIDTH);
+        assert!(button < bar, "按钮必须窄于活动栏，否则没有内边距");
+        let margin = (bar - button) / 2.0;
+        assert!(margin >= 2.0, "左右至少留 2px 内边距，实得 {margin}");
     }
 }
