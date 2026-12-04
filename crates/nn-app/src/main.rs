@@ -3514,6 +3514,12 @@ impl Root {
         self.open_menu.is_some()
     }
 
+    /// 供自测使用：最近一次 minimap 实际绘制的线条数。
+    fn minimap_painted_lines(&self, cx: &gpui::App) -> usize {
+        self.active_editor()
+            .map(|editor| editor.read(cx).minimap_painted_lines())
+            .unwrap_or(0)
+    }
     /// 供自测使用：minimap 开关当前是否开启。
     fn minimap_enabled(&self, cx: &gpui::App) -> bool {
         self.active_editor()

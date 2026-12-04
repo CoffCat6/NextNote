@@ -1233,6 +1233,27 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
             format!("before={before} after={after} restored={restored}"),
         );
     }
+    // 4b8) 缩略图实际绘制（开启后画一帧，断言确实画出了线条）
+    {
+        let was = root.read(cx).minimap_enabled(cx);
+        root.update(cx, |root, cx| {
+            root.settings.show_minimap = true;
+            root.apply_settings(cx);
+        });
+        // 画一帧让 canvas 的 prepaint/paint 跑起来
+        let _ = window.draw(cx);
+        let painted = root.read(cx).minimap_painted_lines(cx);
+        root.update(cx, |root, cx| {
+            root.settings.show_minimap = was;
+            root.apply_settings(cx);
+        });
+
+        probe(
+            "缩略图实际绘制（画布真的画出了线条）",
+            painted > 0,
+            format!("painted_lines={painted}"),
+        );
+    }
     // 4c) Ctrl+Shift+E 聚焦侧栏，Esc 把焦点还给编辑器
     key(window, "secondary-shift-e", cx);
     let sidebar_focused = root.read(cx).sidebar_is_focused(window);

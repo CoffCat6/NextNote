@@ -381,6 +381,8 @@ pub struct CodeEditor {
     pub(crate) extra_cursors: Vec<Selection>,
     /// 紧凑模式（工具箱内嵌输入）：隐藏行号槽与底部状态栏，只保留文本区。
     pub(crate) compact: bool,
+    /// 最近一次 minimap 实际绘制的条数（自测断言用）。
+    pub(crate) minimap_painted: std::cell::Cell<usize>,
     /// Minimap 行数据缓存：(文档修订号, 每行字符数)。
     /// 十万行文档逐帧重算字符数会明显拖慢渲染，故按修订号缓存。
     pub(crate) minimap_cache: std::cell::RefCell<Option<(u64, Vec<usize>)>>,
@@ -431,6 +433,7 @@ impl CodeEditor {
             search_inputs: None,
             extra_cursors: Vec::new(),
             compact: false,
+            minimap_painted: std::cell::Cell::new(0),
             minimap_cache: std::cell::RefCell::new(None),
         }
     }
@@ -931,75 +934,96 @@ impl CodeEditor {
         (first, total, line_height)
     }
 
-    /// Minimap 视图：右侧竖条，每行一条细线 + 视口指示框，点击跳转。
+    /// Minimap 视图：右侧竖条，用 canvas 直接画矩形。
     ///
-    /// 用普通 div 而非自定义 Element：需要的是「一批矩形」，
-    /// 用 gpui 的绝对定位叠层更直接，也省去手写 Element 的状态管理。
-    fn render_minimap(&self, viewport_height: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// **为什么用 canvas 而不是 div 堆叠**：div 的 absolute 定位依赖父容器
+    /// 高度已经解析出来，而 minimap 的高度又取决于布局结果——首帧拿不到、
+    /// 之后也容易错位。canvas 的 paint 回调直接拿到真实 bounds，最可靠。
+    fn render_minimap(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = self.theme;
-        let width = minimap::MINIMAP_WIDTH;
-        if viewport_height <= 1.0 {
-            return gpui::div().into_any_element();
-        }
-        let chars = self.minimap_rows();
-        let (first_row, total_rows, line_height) = self.minimap_viewport();
-        let visible_rows = ((viewport_height / line_height).ceil() as u64 + 1).max(1);
-        let width_px = f32::from(gpui::px(width));
-        let lines = minimap::sample_lines(&chars, &[], viewport_height, width_px);
-        let vp = minimap::viewport_box(first_row, visible_rows, total_rows, viewport_height);
-
-        let mut column = gpui::div()
+        let editor = cx.entity();
+        // prepaint 阶段取数据（此时文档与滚动状态已就绪），paint 阶段画
+        let data = editor.clone();
+        let canvas = gpui::canvas(
+            move |bounds, _, cx| {
+                let editor = data.read(cx);
+                let chars = editor.minimap_rows();
+                let (first_row, total_rows, line_height) = editor.minimap_viewport();
+                let height = f32::from(bounds.size.height);
+                let width = f32::from(bounds.size.width);
+                let visible_rows = ((height / line_height).ceil() as u64 + 1).max(1);
+                let lines = minimap::sample_lines(&chars, &[], height, width);
+                let vp = minimap::viewport_box(first_row, visible_rows, total_rows, height);
+                // 记录待绘条数（自测断言用）：非零说明 minimap 拿到了数据
+                editor
+                    .minimap_painted
+                    .set(lines.iter().filter(|l| l.width > 0.5).count());
+                (lines, vp)
+            },
+            move |bounds, (lines, vp), window, _| {
+                // 底色（先铺满，再叠线条与视口框）
+                window.paint_quad(gpui::fill(bounds, gpui::rgb(theme.code_bg)));
+                let base_x = bounds.origin.x;
+                let base_y = bounds.origin.y;
+                for line in lines {
+                    if line.width <= 0.5 {
+                        continue;
+                    }
+                    window.paint_quad(gpui::fill(
+                        gpui::Bounds::new(
+                            gpui::point(base_x + gpui::px(2.), base_y + gpui::px(line.y)),
+                            gpui::size(gpui::px(line.width), gpui::px(1.)),
+                        ),
+                        gpui::rgb(theme.muted),
+                    ));
+                }
+                // 视口指示框
+                window.paint_quad(gpui::fill(
+                    gpui::Bounds::new(
+                        gpui::point(base_x, base_y + gpui::px(vp.y)),
+                        gpui::size(gpui::px(f32::from(bounds.size.width)), gpui::px(vp.height)),
+                    ),
+                    gpui::rgba(theme.selection),
+                ));
+            },
+        )
+        .w(gpui::px(minimap::MINIMAP_WIDTH))
+        .h_full();
+        // canvas 本身不接收事件，外面套一层 div 处理点击；
+        // 该 div 用 size_full 撑满父容器，canvas 绝对定位铺满它。
+        gpui::div()
             .id("minimap")
             .relative()
+            .w(gpui::px(minimap::MINIMAP_WIDTH))
             .flex_none()
-            .w(gpui::px(width))
-            .h_full()
-            .overflow_hidden()
-            .bg(gpui::rgb(theme.code_bg))
             .cursor(gpui::CursorStyle::PointingHand)
-            // 点击：按位置换算目标行并滚动过去
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |editor, event: &gpui::MouseDownEvent, _, cx| {
-                    let local_y = f32::from(event.position.y);
+                    let Some(bounds) = editor.element_bounds.get() else {
+                        return;
+                    };
+                    let height = f32::from(bounds.size.height);
+                    if height <= 1.0 {
+                        return;
+                    }
+                    // 点击点相对编辑区顶部的偏移
+                    let local_y = f32::from(event.position.y) - f32::from(bounds.origin.y);
                     let (_, total, line_h) = editor.minimap_viewport();
-                    let visible = ((viewport_height / line_h).ceil() as u64 + 1).max(1);
-                    let row = minimap::row_for_click(local_y, viewport_height, total, visible);
-                    let offset = row as f32 * line_h;
-                    editor.scroll.set_offset(offset);
-                    editor.pending_scroll_line = None;
+                    let visible = ((height / line_h).ceil() as u64 + 1).max(1);
+                    let row = minimap::row_for_click(local_y, height, total, visible);
+                    editor.scroll.set_offset(row as f32 * line_h);
                     cx.notify();
                 }),
-            );
-
-        for line in lines {
-            if line.width <= 1.0 {
-                continue;
-            }
-            column = column.child(
-                gpui::div()
-                    .absolute()
-                    .top(gpui::px(line.y))
-                    .left(gpui::px(2.))
-                    .w(gpui::px(line.width.min(width_px - 4.)))
-                    .h(gpui::px(1.))
-                    .bg(gpui::rgb(theme.muted)),
-            );
-        }
-
-        // 视口指示框
-        column = column.child(
-            gpui::div()
-                .absolute()
-                .top(gpui::px(vp.y))
-                .left(gpui::px(0.))
-                .w(gpui::px(width))
-                .h(gpui::px(vp.height))
-                .bg(gpui::rgba(theme.selection)),
-        );
-
-        column.into_any_element()
+            )
+            .child(gpui::div().absolute().size_full().child(canvas))
+            .into_any_element()
     }
+    /// 最近一次 minimap 实际绘制的线条数（0 = 没画出来，诊断用）。
+    pub fn minimap_painted_lines(&self) -> usize {
+        self.minimap_painted.get()
+    }
+
     /// 文档修订号（大纲等派生缓存用来判断是否需要重算）。
     pub fn edit_epoch(&self) -> u64 {
         self.doc.edit_epoch()
@@ -1693,23 +1717,19 @@ impl Render for CodeEditor {
             .font_family(self.mono_font.clone())
             .line_height(px(self.line_height))
             .child({
-                // 视口高度：渲染层回写的 bounds 高度，minimap 与滚动模型都用它
-                let viewport_height = self
-                    .element_bounds
-                    .get()
-                    .map(|bounds| f32::from(bounds.size.height))
-                    .unwrap_or(0.0);
-                let minimap = self
-                    .prefs
-                    .show_minimap
-                    .then(|| self.render_minimap(viewport_height, cx));
+                let minimap = self.prefs.show_minimap.then(|| self.render_minimap(cx));
+                // 横排：编辑区（flex_1 占满剩余）+ minimap（固定 64px）。
+                // 不能只靠 absolute 叠层——minimap 需要真实高度来算采样条数。
                 div()
                     .relative()
                     .flex_1()
                     .min_h(px(0.))
-                    .child(element::EditorElement {
-                        editor: cx.entity(),
-                    })
+                    .flex()
+                    .child(div().flex_1().min_w(px(0.)).min_h(px(0.)).child(
+                        element::EditorElement {
+                            editor: cx.entity(),
+                        },
+                    ))
                     .children(minimap)
                     .child(crate::scrollbar::Scrollbar::vertical(
                         self.scroll.clone(),
