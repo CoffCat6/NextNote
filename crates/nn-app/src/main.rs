@@ -847,6 +847,7 @@ fn editor_prefs(settings: &Settings) -> EditorPrefs {
         font_ligatures: settings.font_ligatures,
         font_fallbacks: settings.font_fallbacks.clone(),
         show_current_line: settings.show_current_line,
+        show_minimap: settings.show_minimap,
     }
 }
 
@@ -3513,6 +3514,11 @@ impl Root {
         self.open_menu.is_some()
     }
 
+    /// 供自测使用：minimap 开关当前是否开启。
+    fn minimap_enabled(&self, cx: &gpui::App) -> bool {
+        self.active_editor()
+            .is_some_and(|editor| editor.read(cx).prefs().show_minimap)
+    }
     /// 供自测使用：当前活动标签 id。
     fn active_tab_id(&self) -> Option<u64> {
         self.tabs.active_item().map(|tab| tab.id)

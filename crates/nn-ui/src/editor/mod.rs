@@ -16,6 +16,7 @@ mod element;
 mod fold;
 mod highlight;
 mod ime;
+mod minimap;
 mod search;
 mod search_bar;
 mod wrap;
@@ -153,6 +154,8 @@ pub struct EditorPrefs {
     pub font_fallbacks: Vec<String>,
     /// 当前行高亮开关。
     pub show_current_line: bool,
+    /// Minimap 开关。
+    pub show_minimap: bool,
 }
 
 impl Default for EditorPrefs {
@@ -172,6 +175,7 @@ impl Default for EditorPrefs {
             font_ligatures: true,
             font_fallbacks: Vec::new(),
             show_current_line: true,
+            show_minimap: false,
         }
     }
 }
@@ -377,6 +381,9 @@ pub struct CodeEditor {
     pub(crate) extra_cursors: Vec<Selection>,
     /// 紧凑模式（工具箱内嵌输入）：隐藏行号槽与底部状态栏，只保留文本区。
     pub(crate) compact: bool,
+    /// Minimap 行数据缓存：(文档修订号, 每行字符数)。
+    /// 十万行文档逐帧重算字符数会明显拖慢渲染，故按修订号缓存。
+    pub(crate) minimap_cache: std::cell::RefCell<Option<(u64, Vec<usize>)>>,
 }
 
 impl EventEmitter<EditorEvent> for CodeEditor {}
@@ -424,6 +431,7 @@ impl CodeEditor {
             search_inputs: None,
             extra_cursors: Vec::new(),
             compact: false,
+            minimap_cache: std::cell::RefCell::new(None),
         }
     }
 
@@ -886,6 +894,112 @@ impl CodeEditor {
         (self.doc.line_of(head) + 1, self.doc.col_of(head) + 1)
     }
 
+    /// 供 minimap 用：每逻辑行的 (字符数, 颜色)。
+    ///
+    /// 超长文档按 `MINIMAP_MAX_ROWS` 截断——缩略图只有几百条线，
+    /// 把十万行全量算一遍没有意义，还会拖慢每帧。
+    /// 颜色暂不取高亮结果（那需要高亮器暴露已缓存的 span，是额外开销，
+    /// 而 2px 细线的颜色区分度有限），统一由渲染层用主题色着。
+    /// 供 minimap 用：每行字符数（按文档修订号缓存，避免逐帧重算）。
+    pub(crate) fn minimap_rows(&self) -> Vec<usize> {
+        let epoch = self.doc.edit_epoch();
+        let mut cache = self.minimap_cache.borrow_mut();
+        if let Some((cached_epoch, rows)) = cache.as_ref()
+            && *cached_epoch == epoch
+        {
+            return rows.clone();
+        }
+        let line_count = self.doc.line_count().min(minimap::MINIMAP_MAX_ROWS);
+        let mut rows = Vec::with_capacity(line_count);
+        for line in 0..line_count {
+            let start = self.doc.line_start(line);
+            let end = self.doc.line_end(line);
+            rows.push(self.doc.text_slice(start..end).chars().count());
+        }
+        *cache = Some((epoch, rows.clone()));
+        rows
+    }
+
+    /// 供 minimap 用：(首行视觉行号, 总视觉行数, 每行像素高)。
+    ///
+    /// 可见行数不在这里返回：它由渲染层按实际视口高度算（`view_h / line_height`）。
+    pub(crate) fn minimap_viewport(&self) -> (u64, u64, f32) {
+        let line_count = self.doc.line_count();
+        let total = self.wrap.total_rows(line_count);
+        let line_height = self.line_height.max(1.0);
+        let first = (self.scroll.offset() / line_height).max(0.0) as u64;
+        (first, total, line_height)
+    }
+
+    /// Minimap 视图：右侧竖条，每行一条细线 + 视口指示框，点击跳转。
+    ///
+    /// 用普通 div 而非自定义 Element：需要的是「一批矩形」，
+    /// 用 gpui 的绝对定位叠层更直接，也省去手写 Element 的状态管理。
+    fn render_minimap(&self, viewport_height: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let width = minimap::MINIMAP_WIDTH;
+        if viewport_height <= 1.0 {
+            return gpui::div().into_any_element();
+        }
+        let chars = self.minimap_rows();
+        let (first_row, total_rows, line_height) = self.minimap_viewport();
+        let visible_rows = ((viewport_height / line_height).ceil() as u64 + 1).max(1);
+        let width_px = f32::from(gpui::px(width));
+        let lines = minimap::sample_lines(&chars, &[], viewport_height, width_px);
+        let vp = minimap::viewport_box(first_row, visible_rows, total_rows, viewport_height);
+
+        let mut column = gpui::div()
+            .id("minimap")
+            .relative()
+            .flex_none()
+            .w(gpui::px(width))
+            .h_full()
+            .overflow_hidden()
+            .bg(gpui::rgb(theme.code_bg))
+            .cursor(gpui::CursorStyle::PointingHand)
+            // 点击：按位置换算目标行并滚动过去
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |editor, event: &gpui::MouseDownEvent, _, cx| {
+                    let local_y = f32::from(event.position.y);
+                    let (_, total, line_h) = editor.minimap_viewport();
+                    let visible = ((viewport_height / line_h).ceil() as u64 + 1).max(1);
+                    let row = minimap::row_for_click(local_y, viewport_height, total, visible);
+                    let offset = row as f32 * line_h;
+                    editor.scroll.set_offset(offset);
+                    editor.pending_scroll_line = None;
+                    cx.notify();
+                }),
+            );
+
+        for line in lines {
+            if line.width <= 1.0 {
+                continue;
+            }
+            column = column.child(
+                gpui::div()
+                    .absolute()
+                    .top(gpui::px(line.y))
+                    .left(gpui::px(2.))
+                    .w(gpui::px(line.width.min(width_px - 4.)))
+                    .h(gpui::px(1.))
+                    .bg(gpui::rgb(theme.muted)),
+            );
+        }
+
+        // 视口指示框
+        column = column.child(
+            gpui::div()
+                .absolute()
+                .top(gpui::px(vp.y))
+                .left(gpui::px(0.))
+                .w(gpui::px(width))
+                .h(gpui::px(vp.height))
+                .bg(gpui::rgba(theme.selection)),
+        );
+
+        column.into_any_element()
+    }
     /// 文档修订号（大纲等派生缓存用来判断是否需要重算）。
     pub fn edit_epoch(&self) -> u64 {
         self.doc.edit_epoch()
@@ -1578,7 +1692,17 @@ impl Render for CodeEditor {
             .text_size(px(self.font_size))
             .font_family(self.mono_font.clone())
             .line_height(px(self.line_height))
-            .child(
+            .child({
+                // 视口高度：渲染层回写的 bounds 高度，minimap 与滚动模型都用它
+                let viewport_height = self
+                    .element_bounds
+                    .get()
+                    .map(|bounds| f32::from(bounds.size.height))
+                    .unwrap_or(0.0);
+                let minimap = self
+                    .prefs
+                    .show_minimap
+                    .then(|| self.render_minimap(viewport_height, cx));
                 div()
                     .relative()
                     .flex_1()
@@ -1586,12 +1710,13 @@ impl Render for CodeEditor {
                     .child(element::EditorElement {
                         editor: cx.entity(),
                     })
+                    .children(minimap)
                     .child(crate::scrollbar::Scrollbar::vertical(
                         self.scroll.clone(),
                         self.scrollbar.clone(),
                         &theme,
-                    )),
-            )
+                    ))
+            })
             .children(search_bar)
             .when(!self.compact, |editor| {
                 editor.child(

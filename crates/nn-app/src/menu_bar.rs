@@ -114,6 +114,7 @@ pub(super) enum MenuCommand {
     ToggleTrailingWhitespace,
     ToggleRuler,
     ToggleCurrentLine,
+    ToggleMinimap,
     ToggleSplit,
     ToggleOutline,
     ToggleSplitVertical,
@@ -140,6 +141,7 @@ enum Check {
     TrailingWhitespace,
     Ruler,
     CurrentLine,
+    Minimap,
     Split,
     SplitVertical,
     Outline,
@@ -269,6 +271,7 @@ const VIEW_MENU: &[MenuEntry] = &[
         Check::CurrentLine,
         false,
     ),
+    check_item("缩略图", MenuCommand::ToggleMinimap, Check::Minimap, false),
     check_item(
         "悬挂缩进",
         MenuCommand::ToggleHangingIndent,
@@ -479,6 +482,7 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
             Check::TrailingWhitespace => settings.show_trailing_whitespace,
             Check::Ruler => settings.show_ruler,
             Check::CurrentLine => settings.show_current_line,
+            Check::Minimap => settings.show_minimap,
             Check::Split => root
                 .split
                 .is_some_and(|split| split.axis == crate::SplitAxis::Horizontal),
@@ -725,6 +729,10 @@ pub(super) fn execute(
             root.settings.show_ruler = !root.settings.show_ruler;
             root.apply_settings(cx);
         }
+        MenuCommand::ToggleMinimap => {
+            root.settings.show_minimap = !root.settings.show_minimap;
+            root.apply_settings(cx);
+        }
         MenuCommand::ToggleCurrentLine => {
             root.settings.show_current_line = !root.settings.show_current_line;
             root.apply_settings(cx);
@@ -857,6 +865,7 @@ mod tests {
             MenuCommand::ToggleTrailingWhitespace,
             MenuCommand::ToggleRuler,
             MenuCommand::ToggleCurrentLine,
+            MenuCommand::ToggleMinimap,
             MenuCommand::ToggleSplit,
             MenuCommand::ToggleOutline,
             MenuCommand::ToggleHangingIndent,

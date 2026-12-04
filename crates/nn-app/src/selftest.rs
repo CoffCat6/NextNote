@@ -1213,6 +1213,26 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
             ),
         );
     }
+    // 4b7) 缩略图开关（设置 → 编辑器偏好生效）
+    {
+        let before = root.read(cx).minimap_enabled(cx);
+        root.update(cx, |root, cx| {
+            root.settings.show_minimap = !before;
+            root.apply_settings(cx);
+        });
+        let after = root.read(cx).minimap_enabled(cx);
+        root.update(cx, |root, cx| {
+            root.settings.show_minimap = before;
+            root.apply_settings(cx);
+        });
+        let restored = root.read(cx).minimap_enabled(cx);
+
+        probe(
+            "缩略图开关（设置 → 编辑器偏好生效）",
+            after == !before && restored == before,
+            format!("before={before} after={after} restored={restored}"),
+        );
+    }
     // 4c) Ctrl+Shift+E 聚焦侧栏，Esc 把焦点还给编辑器
     key(window, "secondary-shift-e", cx);
     let sidebar_focused = root.read(cx).sidebar_is_focused(window);

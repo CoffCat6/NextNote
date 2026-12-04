@@ -566,6 +566,27 @@ fn visual_rows(root: &crate::Root, cx: &mut gpui::Context<crate::Root>) -> Vec<g
         ),
     ));
 
+    // 缩略图（默认关：占横向空间，按需开启）
+    rows.push(row(
+        theme,
+        "缩略图",
+        toggle(
+            theme,
+            "settings-minimap",
+            "开",
+            "关",
+            settings.show_minimap,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.settings.show_minimap = true;
+                root.apply_settings(cx);
+            }),
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.settings.show_minimap = false;
+                root.apply_settings(cx);
+            }),
+        ),
+    ));
+
     rows
 }
 

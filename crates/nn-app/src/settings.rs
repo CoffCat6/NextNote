@@ -83,6 +83,9 @@ pub struct Settings {
     /// 当前行高亮（光标所在逻辑行整行淡染）。默认开；旧配置缺该键时回退为 true。
     #[serde(default = "default_true")]
     pub show_current_line: bool,
+    /// Minimap（右侧缩略图）。默认关：占用横向空间，按需开启。
+    #[serde(default)]
+    pub show_minimap: bool,
     /// 字体连字（`calt` OpenType 特性）开关。
     pub font_ligatures: bool,
     /// 字体回退链（主字体缺字时依次尝试；空 = 不启用显式回退）。
@@ -117,6 +120,7 @@ impl Default for Settings {
             show_ruler: false,
             ruler_column: 80,
             show_current_line: true,
+            show_minimap: false,
             font_ligatures: true,
             font_fallbacks: Vec::new(),
             autosave_delay_ms: 800,
