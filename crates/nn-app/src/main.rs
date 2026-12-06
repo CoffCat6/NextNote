@@ -1090,6 +1090,27 @@ impl Root {
             .refresh(Some(tab_id), epoch, &text, &language_id, tab_width);
     }
 
+    /// 仅在缓存过期时才刷新大纲（面包屑需要，但避免每帧拷贝全文）。
+    fn ensure_outline(&mut self, cx: &App) {
+        let Some(tab) = self.tabs.active_item() else {
+            return;
+        };
+        let (tab_id, epoch) = {
+            let editor = tab.editor.read(cx);
+            (tab.id, editor.edit_epoch())
+        };
+        if !self.outline.matches(Some(tab_id), epoch) {
+            self.refresh_outline(cx);
+        }
+    }
+
+    /// 当前活动标签的面包屑文本（根 → 光标所在符号，最多 4 层）。
+    fn breadcrumb_text(&self, cx: &App) -> Option<String> {
+        let cursor = self.active_editor()?.read(cx).cursor_line();
+        let labels = outline::breadcrumb_labels(self.outline.items(), cursor);
+        (!labels.is_empty()).then(|| labels.join(" › "))
+    }
+
     /// 切换侧栏分区（文件树 / 大纲），并顺带刷新大纲。
     fn set_sidebar_pane(&mut self, pane: SidebarPane, cx: &mut Context<Self>) {
         if self.sidebar_pane == pane {
@@ -3053,6 +3074,8 @@ impl gpui::Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         // 性能埋点：首帧渲染完成 → 冷启动耗时（幂等，仅 NN_PERF 开启时记录）。
         nn_ui::perf::record_startup_if_first();
+        // 面包屑需要大纲：按修订号懒刷新（不每帧拷贝全文）。
+        self.ensure_outline(cx);
         let active = self.active_editor();
         let divider = self.render_split_divider(cx);
         // ---- 编辑区：单 pane 或分屏 ----
@@ -3189,6 +3212,23 @@ impl gpui::Render for Root {
         } else {
             self.render_tab_strip(cx).into_any_element()
         };
+        let breadcrumb_theme = self.theme;
+        let breadcrumb = self.breadcrumb_text(cx).map(move |text| {
+            gpui::div()
+                .flex()
+                .items_center()
+                .h(px(22.))
+                .px_3()
+                .text_size(px(11.))
+                .text_color(rgb(breadcrumb_theme.muted))
+                .bg(rgb(breadcrumb_theme.surface))
+                .border_b_1()
+                .border_color(rgb(breadcrumb_theme.overlay))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(text)
+        });
         let conflicts = self.render_conflict_panel(cx);
         let quick_open = quick_open::render(self, cx);
         let goto_line = goto_line::render(self, cx);
@@ -3300,6 +3340,7 @@ impl gpui::Render for Root {
                             .flex()
                             .flex_col()
                             .child(strip)
+                            .children(breadcrumb)
                             .child(pane_area),
                     ),
             )

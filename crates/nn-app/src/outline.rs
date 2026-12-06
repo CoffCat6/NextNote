@@ -52,6 +52,11 @@ impl OutlineState {
         &self.items
     }
 
+    /// 缓存是否已对应给定的标签 + 修订号（供面包屑等"按需刷新"场景免拷贝）。
+    pub(super) fn matches(&self, tab_id: Option<u64>, epoch: u64) -> bool {
+        self.tab_id == tab_id && self.epoch == epoch
+    }
+
     pub(super) fn filter(&self) -> &str {
         &self.filter
     }
@@ -325,5 +330,70 @@ mod tests {
 
         state.toggle_collapsed(0);
         assert!(!state.is_collapsed(0));
+    }
+}
+
+/// 光标所在位置的大纲"面包屑"：从最内层条目回溯祖先，返回根 → 叶的标签链。
+///
+/// 采用"光标行之前最近一条 + 逐级找更浅 depth"的启发式；非符号/无子项时为空。
+/// 最多保留最后 4 层，避免深层嵌套撑满界面。
+pub(super) fn breadcrumb_labels(items: &[OutlineItem], cursor_line: usize) -> Vec<String> {
+    let Some(mut index) = items.iter().rposition(|item| item.line <= cursor_line) else {
+        return Vec::new();
+    };
+    let mut chain: Vec<usize> = vec![index];
+    loop {
+        let depth = items[index].depth;
+        if depth == 0 {
+            break;
+        }
+        let mut ancestor = None;
+        while index > 0 {
+            index -= 1;
+            if items[index].depth < depth {
+                ancestor = Some(index);
+                break;
+            }
+        }
+        match ancestor {
+            Some(found) => {
+                index = found;
+                chain.push(found);
+            }
+            None => break,
+        }
+    }
+    chain.reverse();
+    let start = chain.len().saturating_sub(4);
+    chain[start..]
+        .iter()
+        .map(|&item| items[item].label.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod breadcrumb_tests {
+    use super::breadcrumb_labels;
+    use nn_core::outline;
+
+    #[test]
+    fn breadcrumb_walks_ancestors_for_cursor_inside_fn() {
+        let text = "impl Config {\n    fn new() {\n        let x = 1;\n    }\n}\n";
+        let items = outline(text, "rust", 4, nn_core::MAX_ITEMS);
+        let chain = breadcrumb_labels(&items, 2);
+        assert_eq!(chain, vec!["impl Config", "new"]);
+    }
+
+    #[test]
+    fn breadcrumb_empty_before_any_item_and_caps_depth() {
+        let text = "\n\nfn only() {}\n";
+        let items = outline(text, "rust", 4, nn_core::MAX_ITEMS);
+        // 光标在第 0 行、而首条在更后面 → 空
+        assert!(breadcrumb_labels(&items, 0).is_empty());
+        // 只保留最后 4 层
+        let deep = "a\n  b\n    c\n      d\n        e\n          f\n";
+        let items = nn_core::outline::structural_outline(deep, 4, nn_core::MAX_ITEMS);
+        let chain = breadcrumb_labels(&items, 6);
+        assert!(chain.len() <= 4);
     }
 }
