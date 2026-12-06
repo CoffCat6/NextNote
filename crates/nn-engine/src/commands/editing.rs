@@ -404,6 +404,36 @@ pub fn paste(
     insert_text(doc, sel, history, text, now);
 }
 
+/// 矩形（列）粘贴：多光标 + 多行剪贴板时，把第 i 行分配给第 i 个光标
+/// （按起点降序应用，避免偏移污染；不足时循环最后一行的单行语义可接受，
+/// 剪贴板行数少于光标数时多余光标各取一行——与常见编辑器一致）。单事务可撤销。
+///
+/// 每个光标各自替换自己的选区（或插入）等长的一行；光标落到该行末尾。
+pub fn paste_rectangular(
+    doc: &mut TextDocument,
+    cursors: &mut [Selection],
+    history: &mut History,
+    text: &str,
+    now: std::time::Instant,
+) {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    // 尾随换行产生的空末行不分配（矩形粘贴按行分配，末行空白无意义）
+    if lines.last() == Some(&"") && text.ends_with('\n') {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let mut order: Vec<usize> = (0..cursors.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(cursors[i].start()));
+    for i in order {
+        let line = lines[i % lines.len()];
+        if let Some(sel) = cursors.get_mut(i) {
+            paste(doc, sel, history, line, now);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Enter 与自动缩进
 // ---------------------------------------------------------------------------

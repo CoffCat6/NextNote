@@ -14,8 +14,8 @@ pub use editing::{
     SmartPairs, auto_indent, backspace, delete_forward, delete_range, enter, indent_with,
     insert_smart_text, insert_text, move_document_end, move_document_start, move_down, move_end,
     move_home, move_left, move_page_down, move_page_up, move_right, move_up, move_word_left,
-    move_word_right, outdent_with, paste, replace_range, select_all, select_line, selection_text,
-    settled, smart_backspace, toggle_line_comment,
+    move_word_right, outdent_with, paste, paste_rectangular, replace_range, select_all,
+    select_line, selection_text, settled, smart_backspace, toggle_line_comment,
 };
 pub use formatting::{
     CaseMode, dedupe_lines, duplicate_lines, move_lines_down, move_lines_up, remove_blank_lines,
@@ -506,5 +506,44 @@ mod tests {
         let mut sel = Selection::collapsed(7);
         select_line(&doc, &mut sel);
         assert_eq!(sel.range(), 6..8);
+    }
+
+    #[test]
+    fn paste_rectangular_distributes_lines_to_cursors() {
+        let mut doc = TextDocument::new("aa\nbb\ncc\ndd\nee\n");
+        let mut cursors = vec![
+            Selection::collapsed(0),
+            Selection::collapsed(6),
+            Selection::collapsed(12),
+        ];
+        let mut hist = History::new();
+        paste_rectangular(&mut doc, &mut cursors, &mut hist, "11\n22\n33\n", t(0));
+        assert_eq!(doc.text(), "11aa\nbb\n22cc\ndd\n33ee\n");
+        assert_eq!(cursors[0].head, 2, "光标 A 应落到插入行的末尾");
+        assert_eq!(cursors[1].head, 8);
+        assert_eq!(cursors[2].head, 14);
+    }
+
+    #[test]
+    fn paste_rectangular_single_line_all_cursors() {
+        let mut doc = TextDocument::new("x\ny\nz\n");
+        let mut cursors = vec![
+            Selection::collapsed(0),
+            Selection::collapsed(2),
+            Selection::collapsed(4),
+        ];
+        let mut hist = History::new();
+        paste_rectangular(&mut doc, &mut cursors, &mut hist, "K\n", t(0));
+        assert_eq!(doc.text(), "Kx\nKy\nKz\n");
+    }
+
+    #[test]
+    fn paste_rectangular_single_cursor_takes_first_line() {
+        // 单光标矩形粘贴：只取第一行（普通粘贴由 UI 用 commands::paste 走完整文本）。
+        let mut doc = TextDocument::new("");
+        let mut cursors = vec![Selection::collapsed(0)];
+        let mut hist = History::new();
+        paste_rectangular(&mut doc, &mut cursors, &mut hist, "line1\nline2\n", t(0));
+        assert_eq!(doc.text(), "line1");
     }
 }

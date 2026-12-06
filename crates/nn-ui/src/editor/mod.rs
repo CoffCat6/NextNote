@@ -2423,9 +2423,26 @@ impl CodeEditor {
             return;
         };
         let now = self.now();
-        self.edit(cx, |doc, sel, history| {
-            commands::paste(doc, sel, history, &text, now);
-        });
+        if self.extra_cursors.is_empty() {
+            self.edit(cx, |doc, sel, history| {
+                commands::paste(doc, sel, history, &text, now);
+            });
+            return;
+        }
+        // 矩形（列）粘贴：多光标 + 多行剪贴板 → 第 i 行给第 i 个光标（按起点降序应用）。
+        let mut cursors: Vec<Selection> = std::iter::once(self.sel)
+            .chain(self.extra_cursors.iter().copied())
+            .collect();
+        commands::paste_rectangular(&mut self.doc, &mut cursors, &mut self.history, &text, now);
+        cursors.sort_by_key(|sel| sel.start());
+        let mut sels = cursors;
+        self.sel = sels.remove(0);
+        self.extra_cursors = sels;
+        self.dedupe_cursors();
+        self.dirty = true;
+        self.invalidate_from_edit_log();
+        cx.emit(EditorEvent::Changed);
+        self.after_move(cx);
     }
 
     fn on_cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
