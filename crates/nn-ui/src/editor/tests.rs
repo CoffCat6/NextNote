@@ -1547,3 +1547,40 @@ async fn batch_edit_updates_wrap_table_incrementally(cx: &mut TestAppContext) {
     let rows_drawn = editor.read_with(&cx, |e, _| e.wrap.total_rows(e.doc.line_count()));
     assert_eq!(rows_drawn, rows_before, "渲染后行高表仍一致");
 }
+
+#[gpui::test]
+async fn ime_offset_conversions_roundtrip_multiline_cjk(cx: &mut TestAppContext) {
+    let text = "a中😀\nsecond 行\n";
+    let (cx, editor) = open(cx, text).await;
+    editor.read_with(&cx, |e, _| {
+        let content = e.text();
+        let mut byte = 0usize;
+        for ch in content.chars() {
+            let units = e.offset_to_utf16(byte);
+            assert_eq!(
+                e.offset_from_utf16(units),
+                byte,
+                "字符边界往返 @ byte {byte}"
+            );
+            if ch.len_utf16() == 2 {
+                // 代理对中间：应从字符起始处开始
+                assert_eq!(e.offset_from_utf16(units + 1), byte, "代理对中间归整");
+            }
+            byte += ch.len_utf8();
+        }
+        let end_units = e.offset_to_utf16(content.len());
+        assert_eq!(e.offset_from_utf16(end_units), content.len(), "文末往返");
+    });
+}
+
+#[test]
+fn context_click_selection_preserves_selection_inside() {
+    // 点在选区内（含起点）→ 保持选区
+    assert_eq!(super::context_click_selection(5..10, 7), None);
+    assert_eq!(super::context_click_selection(5..10, 5), None);
+    // 点在选区外（含终点，Range 不含右端）→ 折叠到点击处
+    assert_eq!(super::context_click_selection(5..10, 12), Some(12));
+    assert_eq!(super::context_click_selection(5..10, 10), Some(10));
+    // 空选区 → 折叠到点击处
+    assert_eq!(super::context_click_selection(5..5, 5), Some(5));
+}

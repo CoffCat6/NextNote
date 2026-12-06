@@ -88,6 +88,13 @@ pub fn is_active() -> bool {
 /// 只监听展开目录，避免对整棵工作区（含 target / node_modules）做递归监听；
 /// 侧栏展开新目录后，下一次扫描会自动补上。
 pub fn retarget_watches(files: &[PathBuf], dirs: &[PathBuf]) {
+    retarget(planned_watches(files, dirs));
+}
+
+/// 计算本次应监听的目标集合：跳过空路径，files 与 dirs 之间去重（先到先得）。
+///
+/// 抽成纯函数便于 headless 测试（真正的 `watcher` 操作在 [`retarget`] 里）。
+fn planned_watches(files: &[PathBuf], dirs: &[PathBuf]) -> Vec<(PathBuf, RecursiveMode)> {
     let mut desired: Vec<(PathBuf, RecursiveMode)> = Vec::new();
     for path in files.iter().chain(dirs) {
         if path.as_os_str().is_empty() || desired.iter().any(|(p, _)| p == path) {
@@ -95,7 +102,7 @@ pub fn retarget_watches(files: &[PathBuf], dirs: &[PathBuf]) {
         }
         desired.push((path.clone(), RecursiveMode::NonRecursive));
     }
-    retarget(desired);
+    desired
 }
 
 fn retarget(desired: Vec<(PathBuf, RecursiveMode)>) {
@@ -125,5 +132,39 @@ fn retarget(desired: Vec<(PathBuf, RecursiveMode)>) {
         }
         // 已在监听 / 权限不足等错误一律忽略（轮询兜底仍在）
         let _ = watcher.watch(&path, mode);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planned_watches_dedups_and_skips_empty() {
+        let files = vec![
+            PathBuf::from("/a.rs"),
+            PathBuf::from(""),
+            PathBuf::from("/b.rs"),
+        ];
+        let dirs = vec![
+            PathBuf::from("/b.rs"), // 与 files 重复 → 去重
+            PathBuf::from("/dir"),
+            PathBuf::from("/dir"), // 自重复 → 去重
+        ];
+        let planned = planned_watches(&files, &dirs);
+        let paths: Vec<PathBuf> = planned.into_iter().map(|(p, _)| p).collect();
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/a.rs"),
+                PathBuf::from("/b.rs"),
+                PathBuf::from("/dir"),
+            ]
+        );
+    }
+
+    #[test]
+    fn planned_watches_empty_inputs() {
+        assert!(planned_watches(&[], &[]).is_empty());
     }
 }

@@ -1076,9 +1076,8 @@ impl CodeEditor {
             return false;
         }
         let offset = self.offset_at(position);
-        let selection = self.sel.range();
-        if selection.is_empty() || !selection.contains(&offset) {
-            self.sel = Selection::collapsed(offset);
+        if let Some(click) = context_click_selection(self.sel.range(), offset) {
+            self.sel = Selection::collapsed(click);
             self.sync_desired_col();
             cx.notify();
         }
@@ -2586,4 +2585,14 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("enter", FindNext, Some("SearchBar")),
         KeyBinding::new("shift-enter", FindPrev, Some("SearchBar")),
     ]
+}
+
+/// 右键落点后的选区决策：点在当前选区内 → 保持原选区（`None`）；
+/// 否则把光标折叠到点击处（`Some(offset)`）。抽成纯函数便于测试。
+fn context_click_selection(selection: std::ops::Range<usize>, offset: usize) -> Option<usize> {
+    if selection.is_empty() || !selection.contains(&offset) {
+        Some(offset)
+    } else {
+        None
+    }
 }

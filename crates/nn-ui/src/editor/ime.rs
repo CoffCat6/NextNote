@@ -281,3 +281,30 @@ impl EntityInputHandler for CodeEditor {
         Some(self.offset_to_utf16(offset))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::CodeEditor;
+
+    #[test]
+    fn utf16_to_utf8_within_ascii() {
+        assert_eq!(CodeEditor::utf16_to_utf8_within("abc", 0), 0);
+        assert_eq!(CodeEditor::utf16_to_utf8_within("abc", 2), 2);
+        assert_eq!(CodeEditor::utf16_to_utf8_within("abc", 3), 3);
+        assert_eq!(CodeEditor::utf16_to_utf8_within("abc", 99), 3);
+    }
+
+    #[test]
+    fn utf16_to_utf8_within_cjk_and_emoji() {
+        // 中文：1 个 UTF-16 码元 = 3 字节
+        assert_eq!(CodeEditor::utf16_to_utf8_within("中文", 1), 3);
+        assert_eq!(CodeEditor::utf16_to_utf8_within("中文", 2), 6);
+        // emoji：2 个 UTF-16 码元 = 4 字节；落在代理对中间时吞掉整个字符
+        assert_eq!(CodeEditor::utf16_to_utf8_within("😀", 1), 4);
+        assert_eq!(CodeEditor::utf16_to_utf8_within("😀", 2), 4);
+        // 混排 a(1B/1u) 中(3B/1u) 😀(4B/2u)
+        assert_eq!(CodeEditor::utf16_to_utf8_within("a中😀", 2), 4);
+        assert_eq!(CodeEditor::utf16_to_utf8_within("a中😀", 3), 8);
+        assert_eq!(CodeEditor::utf16_to_utf8_within("a中😀", 4), 8);
+    }
+}
