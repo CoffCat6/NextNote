@@ -19,6 +19,7 @@ cargo run --release -p nn-app                 # 内置演示文本
 
 NN_SELFTEST=/tmp/report.txt cargo run --release -p nn-app   # NN_SELFTEST 真实窗口自测
 NN_PERF=1 cargo run --release -p nn-app -- <文件>           # 性能埋点（关窗打印启动/绘制/输入延迟）
+NN_LOG=debug cargo run --release -p nn-app -- <文件>        # 日志级别（文件：<cache>/log/nextnote.log）
 NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打开查找面板
 ```
 

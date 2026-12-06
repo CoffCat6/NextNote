@@ -20,6 +20,7 @@ mod encoding_picker;
 mod global_search;
 mod goto_line;
 mod i18n;
+mod logging;
 mod menu_bar;
 mod outline;
 mod quick_open;
@@ -294,6 +295,9 @@ fn main() {
         let dir = std::env::temp_dir().join(format!("nextnote-selftest-{}", std::process::id()));
         let _ = storage::override_cache_dir(dir);
     }
+    // 日志：在缓存目录确定之后初始化（自测走临时目录，不污染用户日志）。
+    logging::init();
+    tracing::info!("NextNote 启动（selftest={selftest}）");
 
     Application::new().run(move |cx: &mut App| {
         // 启动顺序骨架继承 nextmd：监视器 → 单实例 → 设置 → 键位 → 开窗
@@ -1390,6 +1394,7 @@ impl Root {
         let bytes = editor.read(cx).bytes_for_save();
         match storage::save_atomic_bytes(path, &bytes) {
             Ok(()) => {
+                tracing::info!(path = %path.display(), bytes = bytes.len(), "保存文件");
                 watcher::note_self_write();
                 storage::clear_recovery_doc(tab_id);
                 if let Some(index) = self.tab_index(tab_id) {
@@ -1889,6 +1894,7 @@ impl Root {
                     if let Some(entry) = self.tabs.get_mut(index) {
                         entry.item.autosave_task = None; // 防止自动保存悄悄重建文件
                     }
+                    tracing::warn!(path = %path.display(), "文件被外部删除，进入冲突面板");
                     self.conflicts.push(FileConflict {
                         tab_id: id,
                         path,
@@ -1913,9 +1919,11 @@ impl Root {
             }
             if !dirty {
                 if self.reload_tab_from_disk(id, cx) {
+                    tracing::info!(path = %path.display(), "外部修改，已自动重新加载");
                     changed = true;
                 }
             } else if !self.conflicts.iter().any(|conflict| conflict.tab_id == id) {
+                tracing::warn!(path = %path.display(), "外部修改且本地有改动，进入冲突面板");
                 // 未决定前暂停该标签的自动保存，避免直接覆盖外部修改
                 if let Some(entry) = self.tabs.get_mut(index) {
                     entry.item.autosave_task = None;
@@ -3687,6 +3695,13 @@ fn load_path(path: &Path) -> Result<LoadedFile, String> {
     } else {
         language
     };
+    tracing::info!(
+        path = %path.display(),
+        encoding = %decoded.encoding.label(),
+        language = %language.id,
+        bytes = bytes.len(),
+        "打开文件"
+    );
     Ok(LoadedFile {
         doc: TextDocument::new(&normalized),
         meta: DocumentMeta {

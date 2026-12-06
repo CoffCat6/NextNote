@@ -126,6 +126,8 @@ pub(super) enum MenuCommand {
     ZoomIn,
     ZoomOut,
     About,
+    /// 在文件管理器中打开日志目录。
+    OpenLogDir,
     /// 渲染时展开为「最近文件」动态列表（本身不可点击）。
     RecentPlaceholder,
     OpenRecent(usize),
@@ -327,7 +329,10 @@ const VIEW_MENU: &[MenuEntry] = &[
     ),
 ];
 
-const HELP_MENU: &[MenuEntry] = &[item("关于 NextNote", None, MenuCommand::About)];
+const HELP_MENU: &[MenuEntry] = &[
+    item("关于 NextNote", None, MenuCommand::About),
+    item("打开日志目录", None, MenuCommand::OpenLogDir),
+];
 
 /// 菜单条高度（下拉面板从这个高度开始）。
 const BAR_HEIGHT: f32 = 28.0;
@@ -769,6 +774,9 @@ pub(super) fn execute(
                     )
                 });
             }
+        }
+        MenuCommand::OpenLogDir => {
+            crate::logging::reveal();
         }
     }
     cx.notify();
