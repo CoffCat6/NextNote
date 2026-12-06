@@ -2,6 +2,9 @@
 //!
 //! 缓存目录下的锁文件 + OS 级写锁（flock / LockFileEx，随进程退出自动
 //! 释放，无崩溃残留问题）。已有实例时返回 false，由 main 弹提示窗。
+//!
+//! 注：`try_write` 的冲突只在**跨进程**时成立（Linux 上 POSIX 记录锁按进程
+//! 合并），故这里没有同进程单测；需以双进程集成测试验证。
 
 use std::fs;
 use std::path::Path;
@@ -22,20 +25,30 @@ pub fn acquire() -> bool {
     if fs::create_dir_all(lock_path.parent().unwrap_or(Path::new("."))).is_err() {
         return true;
     }
+    if try_lock_at(&lock_path) {
+        let _ = ACQUIRED.set(());
+        true
+    } else {
+        false
+    }
+}
+
+/// 尝试对指定锁文件取得独占写锁；成功则一直持有到进程退出（`guard` 被 forget）。
+///
+/// 打开失败时返回 `true`（不阻塞启动）。独立成函数便于 headless 测试。
+fn try_lock_at(lock_path: &Path) -> bool {
     let Ok(file) = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&lock_path)
+        .open(lock_path)
     else {
         return true;
     };
     let mut lock = RwLock::new(file);
     match lock.try_write() {
-        // forget 掉 guard：锁保持到进程退出（guard 的 Drop 会解锁，故不运行它）
         Ok(guard) => {
             std::mem::forget(guard);
-            let _ = ACQUIRED.set(());
             true
         }
         Err(_) => false,

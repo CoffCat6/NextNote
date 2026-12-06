@@ -867,3 +867,39 @@ fn spans_to_runs(
     }
     runs
 }
+
+#[cfg(test)]
+mod tests {
+    use super::spans_to_runs;
+    use crate::editor::highlight::Span;
+    use gpui::{FontStyle, FontWeight};
+
+    fn span(color: u32, bold: bool, italic: bool) -> Span {
+        Span {
+            color,
+            bold,
+            italic,
+        }
+    }
+
+    #[test]
+    fn spans_to_runs_skips_zero_length_and_applies_styles() {
+        let mono = gpui::font("Mono");
+        // 空输入 → 单个 0 长占位 run（避免 shape_text 对空 runs 的断言）
+        let empty = spans_to_runs(&[], &mono, 0xFFFFFF);
+        assert_eq!(empty.len(), 1);
+        assert_eq!(empty[0].len, 0);
+
+        let spans = vec![
+            (span(0x112233, true, false), 3usize),  // 粗体
+            (span(0x778899, false, false), 0usize), // 零长 → 跳过
+            (span(0x445566, false, true), 2usize),  // 斜体
+        ];
+        let runs = spans_to_runs(&spans, &mono, 0xFFFFFF);
+        assert_eq!(runs.len(), 2, "零长 span 应被跳过");
+        assert_eq!(runs[0].len, 3);
+        assert_eq!(runs[0].font.weight, FontWeight(700.));
+        assert_eq!(runs[1].len, 2);
+        assert_eq!(runs[1].font.style, FontStyle::Italic);
+    }
+}
