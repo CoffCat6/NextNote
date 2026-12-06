@@ -99,6 +99,9 @@ pub(super) enum MenuCommand {
     FindNext,
     FindPrev,
     Replace,
+    ToggleBookmark,
+    NextBookmark,
+    PrevBookmark,
     ToggleSidebar,
     FocusSidebar,
     Fold,
@@ -231,6 +234,9 @@ const EDIT_MENU: &[MenuEntry] = &[
     item("查找下一个", Some("F3"), MenuCommand::FindNext),
     item("查找上一个", Some("Shift+F3"), MenuCommand::FindPrev),
     item("替换当前匹配", None, MenuCommand::Replace),
+    item_after_sep("切换书签", Some("Ctrl+F2"), MenuCommand::ToggleBookmark),
+    item("下一个书签", Some("F2"), MenuCommand::NextBookmark),
+    item("上一个书签", Some("Shift+F2"), MenuCommand::PrevBookmark),
 ];
 
 const TEXT_MENU: &[MenuEntry] = &[
@@ -705,6 +711,15 @@ pub(super) fn execute(
         MenuCommand::FindNext => window.dispatch_action(Box::new(nn_ui::editor::FindNext), cx),
         MenuCommand::FindPrev => window.dispatch_action(Box::new(nn_ui::editor::FindPrev), cx),
         MenuCommand::Replace => window.dispatch_action(Box::new(nn_ui::editor::Replace), cx),
+        MenuCommand::ToggleBookmark => {
+            window.dispatch_action(Box::new(nn_ui::editor::ToggleBookmark), cx)
+        }
+        MenuCommand::NextBookmark => {
+            window.dispatch_action(Box::new(nn_ui::editor::NextBookmark), cx)
+        }
+        MenuCommand::PrevBookmark => {
+            window.dispatch_action(Box::new(nn_ui::editor::PrevBookmark), cx)
+        }
         MenuCommand::ToggleSidebar => root.toggle_sidebar(window, cx),
         MenuCommand::ToggleSplit => window.dispatch_action(Box::new(crate::ToggleSplit), cx),
         MenuCommand::ToggleSplitVertical => {

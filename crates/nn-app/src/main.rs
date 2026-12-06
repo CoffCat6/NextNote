@@ -786,6 +786,8 @@ struct InitialTab {
     view: Option<(usize, usize, usize)>,
     /// 从会话恢复的固定标记（CLI / 演示标签恒为 false）。
     pinned: bool,
+    /// 从会话恢复的书签行（0 起逻辑行）。
+    bookmarks: Vec<usize>,
 }
 
 /// 决定启动时打开哪些标签：自测 → CLI 路径 → 会话 → 演示文本。
@@ -818,11 +820,18 @@ fn initial_tabs(
             .min(entries.len().saturating_sub(1));
         let mut tabs = Vec::new();
         for (index, (path, view)) in entries.into_iter().enumerate() {
+            let bookmarks = session
+                .tabs
+                .iter()
+                .find(|tab| tab.path == path)
+                .map(|tab| tab.bookmarks.clone())
+                .unwrap_or_default();
             match load_path(&path) {
                 Ok(loaded) => tabs.push(InitialTab {
                     loaded,
                     view: Some(view),
                     pinned: pinned.get(index).copied().unwrap_or(false),
+                    bookmarks,
                 }),
                 Err(err) => eprintln!("恢复失败 {path:?}: {err}"),
             }
@@ -841,6 +850,7 @@ impl InitialTab {
             loaded,
             view: None,
             pinned: false,
+            bookmarks: Vec::new(),
         }
     }
 }
@@ -930,6 +940,12 @@ impl Root {
                 tab.editor.update(cx, |editor, cx| {
                     editor.restore_cursor(line, col, cx);
                     editor.set_scroll_line(scroll, cx);
+                });
+            }
+            if !item.bookmarks.is_empty() {
+                let bookmarks = item.bookmarks.clone();
+                tab.editor.update(cx, |editor, cx| {
+                    editor.set_bookmark_lines(bookmarks, cx);
                 });
             }
             let path = tab.editor.read(cx).meta().path.clone();
@@ -2298,7 +2314,23 @@ impl Root {
             })
             .collect();
         let pinned: Vec<bool> = self.tabs.iter().map(|entry| entry.pinned).collect();
+        let bookmarks: Vec<(Option<PathBuf>, Vec<usize>)> = self
+            .tabs
+            .iter()
+            .map(|entry| {
+                let e = entry.item.editor.read(cx);
+                (e.meta().path.clone(), e.bookmark_lines().to_vec())
+            })
+            .collect();
         let mut session = SessionState::from_open_tabs(&views, self.tabs.active_index(), &pinned);
+        // 把书签按路径回填到对应标签快照（未命名标签不落会话）。
+        for (path, lines) in bookmarks {
+            if let Some(path) = path
+                && let Some(tab) = session.tabs.iter_mut().find(|tab| tab.path == path)
+            {
+                tab.bookmarks = lines;
+            }
+        }
         session.sidebar_open = self.sidebar_open;
         session.sidebar_width = Some(self.sidebar.width());
         session.workspace_root = Some(self.sidebar.root().to_path_buf());

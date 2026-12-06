@@ -12,6 +12,7 @@
 //! `#[gpui::test]` 驱动真实的 `dispatch_keystroke → handle_input → IME 协议`
 //! 路径（见 `tests` 模块），可在 headless CI 跑。
 
+mod bookmarks;
 mod element;
 mod fold;
 mod highlight;
@@ -114,6 +115,9 @@ actions!(
         TrimTrailingWhitespace,
         TabsToSpaces,
         SpacesToTabs,
+        ToggleBookmark,
+        NextBookmark,
+        PrevBookmark,
     ]
 );
 
@@ -376,6 +380,8 @@ pub struct CodeEditor {
     pub(crate) search: search::SearchState,
     /// 查找 / 替换两个输入框（打开面板时创建）。
     pub(crate) search_inputs: Option<search_bar::SearchInputs>,
+    /// 行级书签（每标签独立，gutter 圆点 + F2 导航）。
+    pub(crate) bookmarks: nn_engine::Bookmarks,
     /// 多光标的附加光标（空 = 单光标）。主光标仍是 `sel`。
     /// Esc / 鼠标点击 / 撤销后清空；编辑命令按逆序应用到全部光标。
     pub(crate) extra_cursors: Vec<Selection>,
@@ -430,6 +436,7 @@ impl CodeEditor {
             detected_indent: None,
             show_line_numbers: true,
             search: search::SearchState::default(),
+            bookmarks: nn_engine::Bookmarks::default(),
             search_inputs: None,
             extra_cursors: Vec::new(),
             compact: false,
@@ -1718,6 +1725,9 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_unfold_at_cursor))
             .on_action(cx.listener(Self::on_fold_all))
             .on_action(cx.listener(Self::on_unfold_all))
+            .on_action(cx.listener(Self::on_toggle_bookmark))
+            .on_action(cx.listener(Self::on_next_bookmark))
+            .on_action(cx.listener(Self::on_prev_bookmark))
             .text_size(px(self.font_size))
             .font_family(self.mono_font.clone())
             .line_height(px(self.line_height))
@@ -2584,6 +2594,10 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         // 面板打开时在输入框里按 Enter / Shift+Enter（上下文 SearchBar）
         KeyBinding::new("enter", FindNext, Some("SearchBar")),
         KeyBinding::new("shift-enter", FindPrev, Some("SearchBar")),
+        // 书签：Ctrl+F2 切换 / F2 下一个 / Shift+F2 上一个
+        KeyBinding::new("secondary-f2", ToggleBookmark, C),
+        KeyBinding::new("f2", NextBookmark, C),
+        KeyBinding::new("shift-f2", PrevBookmark, C),
     ]
 }
 

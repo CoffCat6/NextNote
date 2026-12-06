@@ -464,6 +464,9 @@ pub struct TabSession {
     /// 该标签是否固定（旧会话文件无此字段时按未固定处理）。
     #[serde(default, skip_serializing_if = "is_false")]
     pub pinned: bool,
+    /// 行级书签（0 起逻辑行；旧会话文件无此字段时为空）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<usize>,
 }
 
 impl Default for TabSession {
@@ -474,6 +477,7 @@ impl Default for TabSession {
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
+            bookmarks: Vec::new(),
         }
     }
 }
@@ -563,6 +567,7 @@ impl SessionState {
                 cursor_col: *cursor_col,
                 scroll_line: *scroll_line,
                 pinned,
+                bookmarks: Vec::new(),
             });
         }
         if active_index >= tabs.len() {

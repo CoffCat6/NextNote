@@ -1584,3 +1584,38 @@ fn context_click_selection_preserves_selection_inside() {
     // 空选区 → 折叠到点击处
     assert_eq!(super::context_click_selection(5..5, 5), Some(5));
 }
+
+#[gpui::test]
+async fn bookmarks_toggle_and_navigate_with_wrap(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "a\nb\nc\nd\n").await;
+    editor.update(&mut cx, |e, cx| {
+        e.restore_cursor(1, 0, cx);
+        e.toggle_bookmark_at_cursor(cx);
+        e.restore_cursor(3, 0, cx);
+        e.toggle_bookmark_at_cursor(cx);
+    });
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.bookmark_lines().to_vec()),
+        vec![1, 3]
+    );
+
+    editor.update(&mut cx, |e, cx| {
+        e.restore_cursor(0, 0, cx);
+        assert!(e.goto_next_bookmark(cx));
+    });
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_line()), 1);
+    editor.update(&mut cx, |e, cx| assert!(e.goto_next_bookmark(cx)));
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_line()), 3);
+    // 末尾回绕到第一个
+    editor.update(&mut cx, |e, cx| assert!(e.goto_next_bookmark(cx)));
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_line()), 1);
+
+    // 再次切换移除
+    editor.update(&mut cx, |e, cx| {
+        e.toggle_bookmark_at_cursor(cx);
+    });
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.bookmark_lines().to_vec()),
+        vec![3]
+    );
+}

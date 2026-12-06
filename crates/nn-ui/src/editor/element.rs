@@ -471,6 +471,22 @@ impl Element for EditorElement {
                     )
                     .ok();
             }
+            // 书签：gutter 左侧一个小圆点（仅逻辑行第一个视觉行）
+            if self.editor.read(cx).bookmarks.contains(layout.line) {
+                let dot = 5.0;
+                let mut quad = fill(
+                    Bounds::new(
+                        point(
+                            bounds.origin.x + px(2.),
+                            top + px((line_height - dot) * 0.5),
+                        ),
+                        gpui::size(px(dot), px(dot)),
+                    ),
+                    rgb(theme.blue),
+                );
+                quad.corner_radii = px(dot * 0.5).into();
+                window.paint_quad(quad);
+            }
 
             // 查找匹配：全部匹配淡色，当前匹配亮色；跨视觉行时按行切片
             if search.open {
