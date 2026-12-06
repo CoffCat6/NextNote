@@ -735,6 +735,8 @@ impl CodeEditor {
 
     /// 由 EditLog 推导需要失效的起始行（撤销 / 批量替换等多点编辑也正确）。
     fn invalidate_from_edit_log(&mut self) {
+        // 性能埋点：记录编辑时刻，下一次绘制时结算「编辑 → 重绘」延迟。
+        crate::perf::mark_edit();
         let log = self.doc.take_edit_log();
         if log.overflow {
             self.hl.reset();

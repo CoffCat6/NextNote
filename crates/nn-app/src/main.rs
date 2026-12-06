@@ -277,6 +277,7 @@ struct RecoveryPrompt {
 }
 
 fn main() {
+    nn_ui::perf::init();
     let args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
     // 界面语言：优先 NN_LANG，其次 POSIX LANG（如 zh_CN.UTF-8 / en_US.UTF-8）。
     // 当前只有中文文案表完整，英文表是机制示范，切过去会看到部分键名——这是
@@ -506,6 +507,8 @@ fn main() {
                         let (width, height) = size_opt.unzip();
                         root.save_session(width, height, cx)
                     });
+                    // 性能埋点：关窗时输出汇总（NN_PERF 开启时）。
+                    nn_ui::perf::report("window-close");
                     true
                 });
             })
@@ -2967,6 +2970,8 @@ fn tab_title(path: Option<&Path>, dirty: bool) -> String {
 
 impl gpui::Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        // 性能埋点：首帧渲染完成 → 冷启动耗时（幂等，仅 NN_PERF 开启时记录）。
+        nn_ui::perf::record_startup_if_first();
         let active = self.active_editor();
         let divider = self.render_split_divider(cx);
         // ---- 编辑区：单 pane 或分屏 ----

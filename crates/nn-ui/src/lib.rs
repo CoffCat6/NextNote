@@ -7,6 +7,7 @@
 
 pub mod editor;
 pub mod highlight_bridge;
+pub mod perf;
 pub mod scrollbar;
 pub mod text_input;
 pub mod theme;

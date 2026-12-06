@@ -304,6 +304,8 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        // 性能埋点：本次绘制耗时（NN_PERF 开启时在 Drop 记录）。
+        let _perf = crate::perf::PaintTimer::new();
         let focus_handle = self.editor.read(cx).focus_handle.clone();
         window.handle_input(
             &focus_handle,

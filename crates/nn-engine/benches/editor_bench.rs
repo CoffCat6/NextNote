@@ -116,5 +116,37 @@ fn undo_bench(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, cursor_right_bench, search_bench, undo_bench);
+fn typing_bench(c: &mut Criterion) {
+    // 单次按键（插入一个字符）在 1MB / 10MB 文档上的成本 —— 对应"击键 → 文档变更"。
+    let sizes = [("1MB", 1024 * 1024usize), ("10MB", 10 * 1024 * 1024)];
+    let mut group = c.benchmark_group("typing_insert_char");
+    group.sample_size(40);
+    for (label, size) in sizes {
+        let text = rust_text(size);
+        let offsets: Vec<usize> = (0..64)
+            .map(|i| (text.len() / 64 * i).min(text.len()))
+            .collect();
+        group.bench_with_input(BenchmarkId::new(label, "insert"), &offsets, |b, offsets| {
+            b.iter_batched(
+                || TextDocument::new(&text),
+                |mut doc| {
+                    for &off in offsets {
+                        doc.insert(off, "x");
+                    }
+                    black_box(doc.len_bytes())
+                },
+                criterion::BatchSize::LargeInput,
+            );
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    cursor_right_bench,
+    search_bench,
+    undo_bench,
+    typing_bench
+);
 criterion_main!(benches);

@@ -473,6 +473,8 @@ pub(super) fn run(
                 });
                 let _ = std::fs::remove_dir_all(&gs_dir);
                 write_report(&probes, &report_path);
+                // 性能埋点：自测结束输出汇总（NN_PERF 开启时），供 CI / 手动采集。
+                nn_ui::perf::report("selftest");
                 nextnote::storage::clear_all_recovery();
                 let _ = std::fs::remove_file(&test_path);
                 let _ = std::fs::remove_file(&shortcut_path);
