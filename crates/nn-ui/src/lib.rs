@@ -6,6 +6,7 @@
 //! 变更时只修改这一层。
 
 pub mod editor;
+pub mod export_html;
 pub mod highlight_bridge;
 pub mod perf;
 pub mod scrollbar;

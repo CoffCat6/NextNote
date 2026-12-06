@@ -73,6 +73,7 @@ pub(super) enum MenuCommand {
     Encoding,
     Save,
     SaveAs,
+    ExportHtml,
     CloseTab,
     Quit,
     Undo,
@@ -215,6 +216,7 @@ const FILE_MENU: &[MenuEntry] = &[
     item("编码…", None, MenuCommand::Encoding),
     item("保存", Some("Ctrl+S"), MenuCommand::Save),
     item("另存为…", Some("Ctrl+Shift+S"), MenuCommand::SaveAs),
+    item("导出为 HTML…", None, MenuCommand::ExportHtml),
     item_after_sep("关闭标签", Some("Ctrl+W"), MenuCommand::CloseTab),
     item("退出", Some("Ctrl+Q"), MenuCommand::Quit),
 ];
@@ -663,6 +665,7 @@ pub(super) fn execute(
                 root.start_save_as(id, false, cx);
             }
         }
+        MenuCommand::ExportHtml => root.export_active_html(cx),
         MenuCommand::CloseTab => root.close_active(window, cx),
         MenuCommand::Quit => root.quit(window, cx),
         // 编辑命令走与快捷键相同的动作派发链路（沿焦点路径冒泡到处理器），

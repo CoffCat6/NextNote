@@ -1680,6 +1680,47 @@ impl Root {
     // ---- 设置面板 ----
 
     /// 保存活动标签（全局 `Ctrl+S`：焦点不在编辑器里时也能保存）。
+    /// 「文件 → 导出为 HTML…」：把活动标签导出到同目录 `<name>.html`（原子写）。
+    fn export_active_html(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor() else {
+            return;
+        };
+        let (text, token, path) = {
+            let e = editor.read(cx);
+            (e.text(), e.meta().language.token, e.meta().path.clone())
+        };
+        let Some(path) = path else {
+            editor.update(cx, |editor, cx| {
+                editor.set_status("未命名文档无法导出：请先保存", cx)
+            });
+            return;
+        };
+        let html = nn_ui::export_html::export_html(&text, token, self.theme, true);
+        // 源文件本身是 .html 时避免覆盖：追加 .export.html。
+        let target = if path.extension().and_then(|e| e.to_str()) == Some("html") {
+            path.with_file_name(format!(
+                "{}.export.html",
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("export")
+            ))
+        } else {
+            path.with_extension("html")
+        };
+        let result = storage::save_atomic_bytes(&target, html.as_bytes());
+        let message = match result {
+            Ok(()) => {
+                tracing::info!(path = %target.display(), bytes = html.len(), "导出 HTML");
+                format!("已导出：{}", target.display())
+            }
+            Err(err) => {
+                tracing::warn!(path = %target.display(), error = %err, "导出 HTML 失败");
+                format!("导出失败：{err}")
+            }
+        };
+        editor.update(cx, |editor, cx| editor.set_status(message, cx));
+    }
+
     fn save_active(&mut self, cx: &mut Context<Self>) {
         // 分屏时保存焦点所在 pane 的标签；单 pane 即活动标签
         let id = match self.focused_pane {
