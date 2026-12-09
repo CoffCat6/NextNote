@@ -21,6 +21,7 @@ nn-core = { workspace = true }
 nn-engine = { workspace = true }
 nn-platform = { workspace = true }
 nn-tools = { workspace = true }
+nn-git = { workspace = true }
 nn-ui = { workspace = true }
 notify = "8"
 fd-lock = "4"
@@ -31,6 +32,7 @@ syntect = { version = "5", default-features = false, features = ["default-fancy"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
+chrono = "0.4"
 
 # deb 打包元数据（cargo deb，scripts/package-deb.sh）
 # 原生依赖与 .github/workflows/ci.yml 的 apt 清单一致（gpui 运行时库）

@@ -17,6 +17,8 @@
 
 mod editor_menu;
 mod encoding_picker;
+mod git_client;
+mod git_panel;
 mod global_search;
 mod goto_line;
 mod i18n;
@@ -73,6 +75,15 @@ actions!(
         QuickOpenCancel,
         ToggleSidebar,
         FocusSidebar,
+        ToggleGitPanel,
+        GitConfirmDiscard,
+        GitConfirmCancel,
+        GitHistoryUp,
+        GitHistoryDown,
+        GitHistoryOpen,
+        GitHistoryCancel,
+        GitToggleStage,
+        GitDiscardSelected,
         SidebarUp,
         SidebarDown,
         SidebarLeft,
@@ -114,6 +125,8 @@ struct Tab {
     autosave_task: Option<Task<()>>,
     /// 上次从磁盘加载 / 写盘时的文件戳，用于外部修改检测。
     stamp: Option<FileStamp>,
+    /// 非文件标签（如只读 diff）的展示名。
+    title: Option<String>,
 }
 
 /// 外部修改引发的冲突（本地有未保存改动，不能直接重载）。
@@ -147,6 +160,7 @@ struct PendingSaveAs {
 enum SidebarPane {
     Files,
     Outline,
+    Git,
 }
 
 /// 分屏方向。
@@ -224,6 +238,10 @@ struct Root {
     modal_focus: FocusHandle,
     /// 文件树侧栏的键盘焦点（方向键导航 / `Ctrl+Shift+E`）。
     sidebar_focus: FocusHandle,
+    /// Git 面板的键盘焦点（更改列表导航 / 暂存 / 丢弃）。
+    git_panel_focus: FocusHandle,
+    /// Git 列表焦点（键盘导航只在列表上生效，避免拦截过滤框空格）。
+    git_list_focus: FocusHandle,
     /// 设置面板是否打开。
     settings_open: bool,
     /// 设置面板当前分类（左侧导航选中项）。
@@ -252,6 +270,8 @@ struct Root {
     encoding_picker: Option<encoding_picker::EncodingPickerState>,
     /// 文件树侧栏（数据与展开状态）。
     sidebar: sidebar::SidebarState,
+    /// 右侧 Git 面板（状态 / 刷新 / 调宽）。
+    git_panel: git_panel::GitPanelState,
     /// 侧栏是否显示。
     sidebar_open: bool,
     /// 侧栏当前分区：文件树 / 大纲。
@@ -266,6 +286,8 @@ struct Root {
     sidebar_menu: Option<sidebar::SidebarMenuState>,
     /// 新建 / 重命名 / 删除对话框。
     sidebar_prompt: Option<sidebar::SidebarPromptState>,
+    /// Git 面板丢弃改动的确认弹窗。
+    git_confirm: Option<git_panel::GitConfirmState>,
     /// 本地有改动、磁盘又被外部修改的文件（浮动提示，不抢焦点）。
     conflicts: Vec<FileConflict>,
     /// 真实窗口自测模式：不写最近文件 / 会话（不污染用户数据）。
@@ -374,6 +396,10 @@ fn main() {
             .map(|session| session.sidebar_open)
             .unwrap_or(true);
         let sidebar_width = session.as_ref().and_then(|session| session.sidebar_width);
+        let git_panel_open = session
+            .as_ref()
+            .is_some_and(|session| session.git_panel_open)
+            || std::env::var_os("NN_GIT_PANEL").is_some();
 
         let root_settings = settings.clone();
         let root_prefs = prefs.clone();
@@ -409,6 +435,8 @@ fn main() {
                         },
                         modal_focus: cx.focus_handle(),
                         sidebar_focus: cx.focus_handle(),
+                        git_panel_focus: cx.focus_handle(),
+                        git_list_focus: cx.focus_handle(),
                         settings_open: false,
                         settings_category: settings_ui::SettingsCategory::default(),
                         open_menu: None,
@@ -423,20 +451,29 @@ fn main() {
                         toolbox: None,
                         encoding_picker: None,
                         sidebar: sidebar::SidebarState::new(workspace_root.clone(), sidebar_width),
+                        git_panel: git_panel::GitPanelState::new(),
                         sidebar_open,
-                        sidebar_pane: SidebarPane::Files,
+                        sidebar_pane: if git_panel_open {
+                            SidebarPane::Git
+                        } else {
+                            SidebarPane::Files
+                        },
                         outline: outline::OutlineState::default(),
                         outline_scroll: gpui::ScrollHandle::new(),
                         outline_filter: None,
                         sidebar_menu: None,
                         sidebar_prompt: None,
+                        git_confirm: None,
                         conflicts: Vec::new(),
                         selftest,
                     });
                     // Root 实体创建之后再建标签并订阅事件（§4.3：在实体构造
                     // 闭包里订阅会绑到尚不存在的实体上而静默失效）。
                     root.update(cx, |root, cx| {
-                        root.open_initial(initial_tabs, initial_active, cx)
+                        root.open_initial(initial_tabs, initial_active, cx);
+                        if git_panel::is_visible(root) {
+                            git_panel::refresh(root, cx);
+                        }
                     });
                     // 有待恢复内容时先把焦点从编辑器拿走，避免弹窗期间误输入
                     let modal_focus = root
@@ -649,6 +686,7 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-g", GoToLine, C),
         KeyBinding::new("secondary-shift-f", GlobalSearch, C),
         KeyBinding::new("secondary-shift-t", ToggleToolbox, C),
+        KeyBinding::new("secondary-shift-g", ToggleGitPanel, C),
         KeyBinding::new("secondary-enter", ToolboxRun, C),
         KeyBinding::new("secondary-b", ToggleSidebar, C),
         KeyBinding::new("secondary-shift-e", FocusSidebar, C),
@@ -662,6 +700,13 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", SidebarActivate, Some("Sidebar")),
         KeyBinding::new("escape", SidebarEscape, Some("Sidebar")),
         KeyBinding::new("escape", EditorMenuCancel, Some("EditorMenu")),
+        KeyBinding::new("escape", GitConfirmCancel, Some("GitConfirm")),
+        KeyBinding::new("up", GitHistoryUp, Some("GitList")),
+        KeyBinding::new("down", GitHistoryDown, Some("GitList")),
+        KeyBinding::new("enter", GitHistoryOpen, Some("GitList")),
+        KeyBinding::new("escape", GitHistoryCancel, Some("GitList")),
+        KeyBinding::new("space", GitToggleStage, Some("GitList")),
+        KeyBinding::new("delete", GitDiscardSelected, Some("GitList")),
         // 全局保存：焦点在查找框 / 状态栏时也能保存（编辑器内仍由 CodeEditor 处理）
         // 分屏：Ctrl+\ 拆分 / 取消，Ctrl+1 / Ctrl+2 切焦点
         // 注意：Linux 上 `\` 键产生的 key 是字面量 "\\"，不是 "backslash"
@@ -923,6 +968,7 @@ impl Root {
             editor,
             autosave_task: None,
             stamp,
+            title: None,
         }
     }
 
@@ -980,8 +1026,48 @@ impl Root {
         id
     }
 
+    /// 在编辑区打开一个只读 diff 标签（Git 提交 / 文件差异预览）。
+    pub(crate) fn open_diff_tab(
+        &mut self,
+        title: String,
+        content: String,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        // 同名 diff 标签已存在则直接聚焦，避免反复点同一提交堆出多个标签。
+        let existing = self
+            .tabs
+            .iter()
+            .position(|entry| entry.item.title.as_deref() == Some(title.as_str()));
+        if let Some(index) = existing {
+            self.tabs.activate(index);
+            let id = self.tabs.active_item().map(|tab| tab.id).unwrap_or(0);
+            self.tab_scroll.scroll_to_item(self.tabs.active_index());
+            return id;
+        }
+        let meta = DocumentMeta {
+            path: None,
+            encoding: EncodingId::Utf8,
+            eol: LineEnding::Lf,
+            language: detect_language("diff.patch", ""),
+        };
+        let loaded = LoadedFile {
+            doc: TextDocument::new(&content),
+            meta,
+            warning: None,
+        };
+        let mut tab = self.make_tab(loaded, cx);
+        tab.title = Some(title);
+        tab.editor
+            .update(cx, |editor, cx| editor.set_read_only(true, cx));
+        let id = tab.id;
+        self.tabs.push(None, tab);
+        self.tab_scroll.scroll_to_item(self.tabs.active_index());
+        cx.notify();
+        id
+    }
+
     /// 打开路径：已打开则聚焦；读盘失败只报状态，不建标签。
-    fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
         if let Some(index) = self.tabs.find_path(&path) {
             self.tabs.activate(index);
             return true;
@@ -1114,11 +1200,19 @@ impl Root {
     /// 切换侧栏分区（文件树 / 大纲），并顺带刷新大纲。
     fn set_sidebar_pane(&mut self, pane: SidebarPane, cx: &mut Context<Self>) {
         if self.sidebar_pane == pane {
+            self.sidebar_open = true;
+            cx.notify();
             return;
         }
         self.sidebar_pane = pane;
-        if pane == SidebarPane::Outline {
-            self.refresh_outline(cx);
+        match pane {
+            SidebarPane::Outline => self.refresh_outline(cx),
+            SidebarPane::Git => {
+                if self.git_panel.needs_refresh() {
+                    git_panel::refresh(self, cx);
+                }
+            }
+            SidebarPane::Files => {}
         }
         self.sidebar_open = true;
         cx.notify();
@@ -1375,7 +1469,9 @@ impl Root {
 
     fn window_title(&self, cx: &App) -> String {
         let title = match self.tabs.active() {
-            Some(entry) => tab_title(entry.path.as_deref(), entry.item.editor.read(cx).is_dirty()),
+            Some(entry) => entry.item.title.clone().unwrap_or_else(|| {
+                tab_title(entry.path.as_deref(), entry.item.editor.read(cx).is_dirty())
+            }),
             None => "新文件".to_string(),
         };
         format!("NextNote · {title}")
@@ -1389,7 +1485,11 @@ impl Root {
                 self.schedule_autosave(tab_id, cx);
                 cx.notify(); // 标签栏的脏标记 / 标题
             }
-            EditorEvent::Save => self.save_tab(tab_id, cx),
+            EditorEvent::Save => {
+                self.save_tab(tab_id, cx);
+                // Git 面板打开时，保存后刷新一次状态（工作区内容可能刚变化）。
+                git_panel::refresh_if_open(self, cx);
+            }
         }
     }
 
@@ -1932,13 +2032,20 @@ impl Root {
             .iter()
             .filter_map(|entry| entry.item.editor.read(cx).meta().path.clone())
             .collect();
-        let dirs = if self.sidebar_open {
+        let mut dirs = if self.sidebar_open {
             self.sidebar.expanded_dirs()
         } else {
             Vec::new()
         };
+        if git_panel::is_visible(self) {
+            dirs.extend(git_panel::watch_dirs(self));
+        }
         watcher::retarget_watches(&paths, &dirs);
 
+        if refresh_tree && git_panel::is_visible(self) {
+            // 外部 git 操作（终端 commit / 切分支 / stash）后自动刷新面板。
+            git_panel::refresh(self, cx);
+        }
         if refresh_tree && self.sidebar_open {
             self.sidebar.refresh();
             cx.notify();
@@ -2395,6 +2502,7 @@ impl Root {
         }
         session.sidebar_open = self.sidebar_open;
         session.sidebar_width = Some(self.sidebar.width());
+        session.git_panel_open = self.sidebar_pane == SidebarPane::Git;
         session.workspace_root = Some(self.sidebar.root().to_path_buf());
         session.window = width
             .zip(height)
@@ -2422,7 +2530,10 @@ impl Root {
         let entry = self.tabs.get(index)?;
         let dirty = entry.item.editor.read(cx).is_dirty();
         let pinned = entry.pinned;
-        let title = tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty);
+        let title =
+            entry.item.title.clone().unwrap_or_else(|| {
+                tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty)
+            });
         let tab_id = entry.item.id;
 
         Some(
@@ -2578,7 +2689,10 @@ impl Root {
         };
         let dirty = entry.item.editor.read(cx).is_dirty();
         let pinned = entry.pinned;
-        let title = tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty);
+        let title =
+            entry.item.title.clone().unwrap_or_else(|| {
+                tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty)
+            });
         let tab_id = entry.item.id;
         gpui::div()
             .flex()
@@ -2665,7 +2779,9 @@ impl Root {
             let is_active = index == active;
             let pinned = entry.pinned;
             let dirty = entry.item.editor.read(cx).is_dirty();
-            let title = tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty);
+            let title = entry.item.title.clone().unwrap_or_else(|| {
+                tab_title(entry.item.editor.read(cx).meta().path.as_deref(), dirty)
+            });
             let tab_id = entry.item.id;
             items.push(
                 gpui::div()
@@ -3243,20 +3359,34 @@ impl gpui::Render for Root {
         let dropdown = menu_bar::dropdown(self, cx);
         let modal = self
             .render_recovery_modal(cx)
-            .or_else(|| settings_ui::render(self, cx));
+            .or_else(|| settings_ui::render(self, cx))
+            .or_else(|| git_panel::render_confirm(self, cx));
         // 侧栏 = 活动栏（竖排图标导航，固定宽度）+ 内容区（文件树 / 大纲）
         let sidebar = self.sidebar_open.then(|| {
-            let content = if self.sidebar_pane == SidebarPane::Outline {
-                self.refresh_outline(cx);
-                outline::render(self, cx)
-            } else {
-                sidebar::render(self, cx)
+            let content = match self.sidebar_pane {
+                SidebarPane::Outline => {
+                    self.refresh_outline(cx);
+                    outline::render(self, cx).into_any_element()
+                }
+                SidebarPane::Git => git_panel::render(self, cx),
+                SidebarPane::Files => sidebar::render(self, cx).into_any_element(),
             };
+            let width = self.sidebar.width();
             gpui::div()
                 .flex()
                 .h_full()
                 .child(sidebar::activity_bar(self, cx))
-                .child(content)
+                .child(
+                    gpui::div()
+                        .w(px(width))
+                        .h_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .bg(rgb(self.theme.surface))
+                        .child(content),
+                )
+                .child(sidebar::render_divider(self, cx))
         });
         let drop_root = cx.entity().downgrade();
         gpui::div()
@@ -3295,6 +3425,14 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_focus_split_pane))
             .on_action(cx.listener(Self::on_toolbox_run))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_git_panel))
+            .on_action(cx.listener(Self::on_git_confirm_cancel))
+            .on_action(cx.listener(Self::on_git_history_up))
+            .on_action(cx.listener(Self::on_git_history_down))
+            .on_action(cx.listener(Self::on_git_history_open))
+            .on_action(cx.listener(Self::on_git_history_cancel))
+            .on_action(cx.listener(Self::on_git_toggle_stage))
+            .on_action(cx.listener(Self::on_git_discard_selected))
             .on_action(cx.listener(Self::on_focus_sidebar))
             .on_action(cx.listener(Self::on_sidebar_up))
             .on_action(cx.listener(Self::on_sidebar_down))
@@ -3374,6 +3512,128 @@ impl Root {
             || self.toolbox.is_some()
             || self.encoding_picker.is_some()
             || self.sidebar_prompt.is_some()
+            || self.git_confirm.is_some()
+    }
+
+    fn on_toggle_git_panel(
+        &mut self,
+        _: &ToggleGitPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        git_panel::toggle(self, cx);
+        if git_panel::is_visible(self) {
+            window.focus(&self.git_list_focus);
+        } else {
+            self.focus_active(window, cx);
+        }
+    }
+
+    fn on_git_history_up(&mut self, _: &GitHistoryUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_pane != SidebarPane::Git
+            || self.git_panel.diff.is_some()
+            || self.git_panel.commit_detail.is_some()
+        {
+            return;
+        }
+        if self.git_panel.view == git_panel::GitView::Changes {
+            git_panel::navigate_changes(self, -1, cx);
+            return;
+        }
+        let count = git_panel::filtered_log(self, cx).len();
+        self.git_panel.history_selected = Some(match self.git_panel.history_selected {
+            Some(index) if index > 0 => index - 1,
+            _ => count.saturating_sub(1),
+        });
+        cx.notify();
+    }
+
+    fn on_git_history_down(&mut self, _: &GitHistoryDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_pane != SidebarPane::Git
+            || self.git_panel.diff.is_some()
+            || self.git_panel.commit_detail.is_some()
+        {
+            return;
+        }
+        if self.git_panel.view == git_panel::GitView::Changes {
+            git_panel::navigate_changes(self, 1, cx);
+            return;
+        }
+        let count = git_panel::filtered_log(self, cx).len();
+        self.git_panel.history_selected = Some(match self.git_panel.history_selected {
+            Some(index) if index + 1 < count => index + 1,
+            _ => 0,
+        });
+        cx.notify();
+    }
+
+    fn on_git_history_open(&mut self, _: &GitHistoryOpen, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_pane != SidebarPane::Git
+            || self.git_panel.diff.is_some()
+            || self.git_panel.commit_detail.is_some()
+        {
+            return;
+        }
+        if self.git_panel.view == git_panel::GitView::Changes {
+            git_panel::open_selected_change(self, cx);
+            return;
+        }
+        let entries = git_panel::filtered_log(self, cx);
+        let index = self.git_panel.history_selected.unwrap_or(0);
+        if let Some(entry) = entries.get(index) {
+            self.git_panel.history_selected = Some(index);
+            git_panel::open_commit_diff(self, entry.id.clone(), entry.short_id.clone(), cx);
+        }
+    }
+
+    fn on_git_history_cancel(
+        &mut self,
+        _: &GitHistoryCancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_pane != SidebarPane::Git {
+            return;
+        }
+        git_panel::escape(self, window, cx);
+    }
+
+    fn on_git_toggle_stage(&mut self, _: &GitToggleStage, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_pane != SidebarPane::Git
+            || self.git_panel.view != git_panel::GitView::Changes
+            || self.git_panel.diff.is_some()
+        {
+            return;
+        }
+        git_panel::toggle_selected_stage(self, cx);
+    }
+
+    fn on_git_discard_selected(
+        &mut self,
+        _: &GitDiscardSelected,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_pane != SidebarPane::Git
+            || self.git_panel.view != git_panel::GitView::Changes
+            || self.git_panel.diff.is_some()
+        {
+            return;
+        }
+        git_panel::discard_selected_change(self, cx);
+    }
+
+    fn on_git_confirm_cancel(
+        &mut self,
+        _: &GitConfirmCancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git_confirm.is_some() {
+            self.git_confirm = None;
+            self.focus_active(window, cx);
+            cx.notify();
+        }
     }
 
     fn on_toggle_outline(
@@ -3700,6 +3960,7 @@ impl Root {
         match self.sidebar_pane {
             SidebarPane::Files => 0,
             SidebarPane::Outline => 1,
+            SidebarPane::Git => 2,
         }
     }
 

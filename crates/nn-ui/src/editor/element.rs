@@ -9,9 +9,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Element, ElementId, ElementInputHandler, Entity, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, Pixels, ShapedLine, Style, TextAlign, TextRun, Window, fill,
-    point, prelude::*, px, relative, rgb, rgba,
+    App, Bounds, ContentMask, Element, ElementId, ElementInputHandler, Entity, GlobalElementId,
+    Hsla, InspectorElementId, LayoutId, Pixels, ShapedLine, Style, TextAlign, TextRun, Window,
+    fill, point, prelude::*, px, relative, rgb, rgba,
 };
 
 use super::{CodeEditor, LineLayout};
@@ -104,6 +104,13 @@ impl Element for EditorElement {
             )
         };
 
+        // 横向滚动只在关闭软换行时生效：正文整体左移，gutter 固定。
+        let scroll_x = if wrap_enabled {
+            0.0
+        } else {
+            self.editor.read(cx).scroll.offset_x()
+        };
+
         // gutter 宽度：按行号位数用等宽 "0" 的实测宽度
         let digits = format!("{}", line_count.max(1)).len();
         let mono = font.clone();
@@ -130,7 +137,7 @@ impl Element for EditorElement {
             px(18.)
         };
 
-        let text_x = bounds.origin.x + gutter_w;
+        let text_x = bounds.origin.x + gutter_w - px(scroll_x);
         let text_width = (f32::from(bounds.size.width - gutter_w)).max(1.0);
         let view_h = f32::from(bounds.size.height).max(line_height);
 
@@ -175,6 +182,8 @@ impl Element for EditorElement {
 
         let mut lines = Vec::with_capacity(last_line - first_line + 1);
         let mut layouts: Vec<Rc<LineLayout>> = Vec::with_capacity(last_line - first_line + 1);
+        // 可见行的最大文本宽度（用于横向滚动上限；关闭软换行时才有意义）。
+        let mut content_width = 0.0f32;
 
         for line in first_line..=last_line {
             // 被折叠的正文行不绘制（起始行仍可见）
@@ -227,6 +236,12 @@ impl Element for EditorElement {
             let Some(wrapped) = wrapped else {
                 continue;
             };
+            // 关闭软换行时一条逻辑行只有一个视觉行，末位置 x 即整行宽度。
+            if !wrap_enabled
+                && let Some(end) = wrapped.position_for_index(wrapped.len(), px(line_height))
+            {
+                content_width = content_width.max(f32::from(end.x));
+            }
 
             let rows = wrapped.wrap_boundaries().len() + 1;
             let top = {
@@ -288,6 +303,18 @@ impl Element for EditorElement {
             editor.element_bounds.set(Some(bounds));
             editor.gutter_width.set(f32::from(gutter_w));
             editor.char_width.set(char_width);
+            // 横向滚动上限：正文宽度超出文本区（视口宽 - gutter）的部分。
+            // 软换行时正文不横向溢出，上限与位置都归零。
+            if wrap_enabled {
+                editor.scroll.set_max_x(0.0);
+                editor.scroll.set_offset_x(0.0);
+            } else {
+                let text_width = (f32::from(bounds.size.width) - f32::from(gutter_w)).max(1.0);
+                let max_x = (content_width - text_width).max(0.0);
+                editor.scroll.set_max_x(max_x);
+                let clamped = editor.scroll.offset_x().min(max_x);
+                editor.scroll.set_offset_x(clamped);
+            }
             *editor.layout.borrow_mut() = Some(Rc::new(layouts));
         });
 
@@ -358,27 +385,24 @@ impl Element for EditorElement {
 
         window.paint_quad(fill(bounds, rgb(theme.body_bg)));
 
-        // 长行标尺：在指定字符列画一条贯穿视口的竖参考线。
-        if show_ruler && ruler_column > 0 {
-            let text_x = bounds.origin.x + px(self.editor.read(cx).gutter_width.get());
-            let ruler_x = text_x + px(ruler_column as f32 * char_width);
-            if ruler_x < bounds.origin.x + bounds.size.width {
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(ruler_x, bounds.origin.y),
-                        gpui::size(px(1.), bounds.size.height),
-                    ),
-                    rgb(theme.overlay),
-                ));
-            }
-        }
+        // 横向滚动：正文整体左移，行号 gutter 固定不动。
+        // 正文绘制裁剪到文本区，避免滚动后的文字盖住行号。
+        let scroll_x = self.editor.read(cx).scroll.offset_x();
+        let gutter_w = self.editor.read(cx).gutter_width.get();
+        let text_left = bounds.origin.x + px(gutter_w);
+        let text_area = Bounds::new(
+            point(text_left, bounds.origin.y),
+            gpui::size(
+                px((f32::from(bounds.size.width) - gutter_w).max(1.0)),
+                bounds.size.height,
+            ),
+        );
 
+        // 第一遍：gutter 固定元素（当前行高亮、行号、折叠标记、书签圆点）。
         for line in &prepaint.lines {
             let layout = &line.layout;
             let top = layout.origin.y;
-            let text_x = layout.origin.x;
             let rows = layout.row_count();
-            let line_height_px = px(line_height);
             let total_height = px(rows as f32 * line_height);
             if top + total_height < bounds.origin.y || top > bounds.origin.y + bounds.size.height {
                 continue;
@@ -398,63 +422,12 @@ impl Element for EditorElement {
                 window.paint_quad(band);
             }
 
-            // 缩进参考线：前导空格的每个缩进级别画一条弱化竖线
-            {
-                let content = self
-                    .editor
-                    .read(cx)
-                    .doc
-                    .text_slice(layout.start..layout.end);
-                let level = indent_level(&content, tab_width);
-                if level > 0 {
-                    let char_w = f32::from(layout.x_for_offset(1, 0, line_height).max(px(0.)));
-                    for depth in 0..level {
-                        let x = text_x + px(char_w * ((depth + 1) as f32) * tab_width as f32);
-                        if f32::from(x) > f32::from(bounds.origin.x + bounds.size.width) {
-                            break;
-                        }
-                        let mut guide = fill(
-                            Bounds::new(point(x, top), gpui::size(px(1.), total_height)),
-                            rgb(theme.overlay),
-                        );
-                        guide.corner_radii = px(0.).into();
-                        window.paint_quad(guide);
-                    }
-                }
-            }
-
-            // 括号匹配高亮（配对双方各一个方框）
-            if let Some(range) = &bracket_range {
-                for offset in [range.start, range.end.saturating_sub(1)] {
-                    if offset < layout.start || offset >= layout.end {
-                        continue;
-                    }
-                    let local = offset - layout.start;
-                    let row = layout.row_for_offset(local);
-                    let x0 = layout.x_for_offset(local, row, line_height);
-                    let char_w = layout
-                        .x_for_offset(local + 1, row, line_height)
-                        .max(x0 + px(line_height * 0.5))
-                        - x0;
-                    let y = top + px(row as f32 * line_height);
-                    let mut quad = fill(
-                        Bounds::new(
-                            point(text_x + x0, y + px(1.)),
-                            gpui::size(char_w.max(px(2.)), px(line_height - 2.)),
-                        ),
-                        rgba(theme.selection),
-                    );
-                    quad.corner_radii = px(2.).into();
-                    window.paint_quad(quad);
-                }
-            }
-
             // 行号只画在逻辑行第一个视觉行
             if show_line_numbers {
                 line.number
                     .paint(
                         point(bounds.origin.x + px(16.), top),
-                        line_height_px,
+                        px(line_height),
                         window,
                         cx,
                     )
@@ -465,7 +438,7 @@ impl Element for EditorElement {
                 marker
                     .paint(
                         point(bounds.origin.x + px(2.), top),
-                        line_height_px,
+                        px(line_height),
                         window,
                         cx,
                     )
@@ -487,150 +460,218 @@ impl Element for EditorElement {
                 quad.corner_radii = px(dot * 0.5).into();
                 window.paint_quad(quad);
             }
+        }
 
-            // 查找匹配：全部匹配淡色，当前匹配亮色；跨视觉行时按行切片
-            if search.open {
-                for (index, m) in search.matches.iter().enumerate() {
-                    let seg_start = m.start.max(layout.start);
-                    let seg_end = m.end.min(layout.end);
-                    if seg_end <= seg_start {
-                        continue;
+        // 第二遍：正文与覆盖层，整体裁剪在文本区内并随横向滚动平移。
+        window.with_content_mask(Some(ContentMask { bounds: text_area }), |window| {
+            // 长行标尺：在指定字符列画一条贯穿视口的竖参考线（随正文平移）。
+            if show_ruler && ruler_column > 0 {
+                let ruler_x = text_left - px(scroll_x) + px(ruler_column as f32 * char_width);
+                if ruler_x >= text_left && ruler_x < text_left + text_area.size.width {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(ruler_x, bounds.origin.y),
+                            gpui::size(px(1.), bounds.size.height),
+                        ),
+                        rgb(theme.overlay),
+                    ));
+                }
+            }
+
+            for line in &prepaint.lines {
+                let layout = &line.layout;
+                let top = layout.origin.y;
+                let text_x = layout.origin.x;
+                let rows = layout.row_count();
+                let line_height_px = px(line_height);
+                let total_height = px(rows as f32 * line_height);
+                if top + total_height < bounds.origin.y
+                    || top > bounds.origin.y + bounds.size.height
+                {
+                    continue;
+                }
+
+                // 缩进参考线：前导空格的每个缩进级别画一条弱化竖线
+                {
+                    let content = self
+                        .editor
+                        .read(cx)
+                        .doc
+                        .text_slice(layout.start..layout.end);
+                    let level = indent_level(&content, tab_width);
+                    if level > 0 {
+                        let char_w = f32::from(layout.x_for_offset(1, 0, line_height).max(px(0.)));
+                        for depth in 0..level {
+                            let x = text_x + px(char_w * ((depth + 1) as f32) * tab_width as f32);
+                            if f32::from(x) > f32::from(bounds.origin.x + bounds.size.width) {
+                                break;
+                            }
+                            let mut guide = fill(
+                                Bounds::new(point(x, top), gpui::size(px(1.), total_height)),
+                                rgb(theme.overlay),
+                            );
+                            guide.corner_radii = px(0.).into();
+                            window.paint_quad(guide);
+                        }
                     }
-                    let (bg, _fg) = if index == search.current {
-                        (theme.blue, theme.bg)
-                    } else {
-                        (theme.muted, theme.fg)
-                    };
-                    for (row, range) in layout.rows.iter().enumerate() {
-                        let a = seg_start.max(layout.start + range.start);
-                        let b = seg_end.min(layout.start + range.end);
-                        if b <= a {
+                }
+
+                // 括号匹配高亮（配对双方各一个方框）
+                if let Some(range) = &bracket_range {
+                    for offset in [range.start, range.end.saturating_sub(1)] {
+                        if offset < layout.start || offset >= layout.end {
                             continue;
                         }
-                        let x0 = layout.x_for_offset(a - layout.start, row, line_height);
-                        let x1 = layout.x_for_offset(b - layout.start, row, line_height);
+                        let local = offset - layout.start;
+                        let row = layout.row_for_offset(local);
+                        let x0 = layout.x_for_offset(local, row, line_height);
+                        let char_w = layout
+                            .x_for_offset(local + 1, row, line_height)
+                            .max(x0 + px(line_height * 0.5))
+                            - x0;
                         let y = top + px(row as f32 * line_height);
                         let mut quad = fill(
                             Bounds::new(
-                                point(text_x + x0, y + px(line_height * 0.15)),
-                                gpui::size((x1 - x0).max(px(2.)), px(line_height * 0.7)),
+                                point(text_x + x0, y + px(1.)),
+                                gpui::size(char_w.max(px(2.)), px(line_height - 2.)),
                             ),
-                            rgb(bg),
+                            rgba(theme.selection),
                         );
                         quad.corner_radii = px(2.).into();
                         window.paint_quad(quad);
                     }
                 }
-            }
 
-            // 选区：按视觉行切片；跨行选区在行尾额外补半格宽
-            // 附加光标的选区（主选区随后统一画）
-            for extra in &extra_cursors {
-                let sel = extra.range();
-                if sel.end <= sel.start {
-                    continue;
-                }
-                let is = sel.start.max(layout.start);
-                let ie = sel.end.min(layout.end);
-                if ie > is {
-                    for (row, range) in layout.rows.iter().enumerate() {
-                        let a = is.max(layout.start + range.start);
-                        let b = ie.min(layout.start + range.end);
-                        if b <= a {
+                // 查找匹配：全部匹配淡色，当前匹配亮色；跨视觉行时按行切片
+                if search.open {
+                    for (index, m) in search.matches.iter().enumerate() {
+                        let seg_start = m.start.max(layout.start);
+                        let seg_end = m.end.min(layout.end);
+                        if seg_end <= seg_start {
                             continue;
                         }
-                        let x0 = layout.x_for_offset(a - layout.start, row, line_height);
-                        let x1 = layout.x_for_offset(b - layout.start, row, line_height);
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(text_x + x0, top + px(row as f32 * line_height)),
-                                gpui::size((x1 - x0).max(px(1.)), line_height_px),
-                            ),
-                            rgba(theme.selection),
-                        ));
+                        let (bg, _fg) = if index == search.current {
+                            (theme.blue, theme.bg)
+                        } else {
+                            (theme.muted, theme.fg)
+                        };
+                        for (row, range) in layout.rows.iter().enumerate() {
+                            let a = seg_start.max(layout.start + range.start);
+                            let b = seg_end.min(layout.start + range.end);
+                            if b <= a {
+                                continue;
+                            }
+                            let x0 = layout.x_for_offset(a - layout.start, row, line_height);
+                            let x1 = layout.x_for_offset(b - layout.start, row, line_height);
+                            let y = top + px(row as f32 * line_height);
+                            let mut quad = fill(
+                                Bounds::new(
+                                    point(text_x + x0, y + px(line_height * 0.15)),
+                                    gpui::size((x1 - x0).max(px(2.)), px(line_height * 0.7)),
+                                ),
+                                rgb(bg),
+                            );
+                            quad.corner_radii = px(2.).into();
+                            window.paint_quad(quad);
+                        }
                     }
                 }
-            }
-            if sel.end > sel.start {
-                let is = sel.start.max(layout.start);
-                let ie = sel.end.min(layout.end);
-                if ie > is {
-                    for (row, range) in layout.rows.iter().enumerate() {
-                        let a = is.max(layout.start + range.start);
-                        let b = ie.min(layout.start + range.end);
-                        if b <= a {
-                            continue;
-                        }
-                        let x0 = layout.x_for_offset(a - layout.start, row, line_height);
-                        let x1 = layout.x_for_offset(b - layout.start, row, line_height);
-                        let mut w = x1 - x0;
-                        // 选区延伸到行尾之外（跨逻辑行）：把换行符位置也算进去
-                        let last_row = row + 1 == layout.row_count();
-                        if last_row && sel.end > layout.end {
-                            w += px(line_height * 0.5);
-                        }
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(text_x + x0, top + px(row as f32 * line_height)),
-                                gpui::size(w.max(px(1.)), line_height_px),
-                            ),
-                            rgba(theme.selection),
-                        ));
-                    }
-                }
-            }
 
-            // 空白字符点 / Tab 箭头（在文字之下绘制，正好落在空格位）
-            if show_whitespace {
-                paint_whitespace_marks(window, layout, text_x, top, line_height, theme.muted);
-            }
-            // 行尾空白标记：行末空白覆盖一层很淡的底色（红色低透明度，不刺眼）
-            if show_trailing_whitespace {
-                paint_trailing_whitespace(
-                    window,
-                    layout,
-                    text_x,
-                    top,
-                    line_height,
-                    (theme.red << 8) | 0x26,
-                );
-            }
-
-            // 行文本：悬挂缩进的多视觉行用自绘（续行右移），其余走 WrappedLine::paint
-            if layout.rows.len() > 1 && layout.continuation_indent > 0.0 {
-                paint_indented_text(window, layout, &line.color_runs, line_height);
-            } else {
-                layout
-                    .wrapped
-                    .paint(
-                        layout.origin,
-                        line_height_px,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    )
-                    .ok();
-            }
-
-            // 光标（主光标 + 附加光标）
-            if focused {
-                let doc_line = self.editor.read(cx).doc.line_of(head);
-                if sel.is_empty() && layout.line == doc_line {
-                    let local = head - layout.start;
-                    let row = layout.row_for_offset(local);
-                    let cursor_x = layout.x_for_offset(local, row, line_height);
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(text_x + cursor_x, top + px(row as f32 * line_height)),
-                            gpui::size(px(2.), line_height_px),
-                        ),
-                        rgb(theme.blue),
-                    ));
-                }
+                // 选区：按视觉行切片；跨行选区在行尾额外补半格宽
+                // 附加光标的选区（主选区随后统一画）
                 for extra in &extra_cursors {
-                    if extra.is_empty() && extra.head >= layout.start && extra.head <= layout.end {
-                        let local = extra.head - layout.start;
+                    let sel = extra.range();
+                    if sel.end <= sel.start {
+                        continue;
+                    }
+                    let is = sel.start.max(layout.start);
+                    let ie = sel.end.min(layout.end);
+                    if ie > is {
+                        for (row, range) in layout.rows.iter().enumerate() {
+                            let a = is.max(layout.start + range.start);
+                            let b = ie.min(layout.start + range.end);
+                            if b <= a {
+                                continue;
+                            }
+                            let x0 = layout.x_for_offset(a - layout.start, row, line_height);
+                            let x1 = layout.x_for_offset(b - layout.start, row, line_height);
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(text_x + x0, top + px(row as f32 * line_height)),
+                                    gpui::size((x1 - x0).max(px(1.)), line_height_px),
+                                ),
+                                rgba(theme.selection),
+                            ));
+                        }
+                    }
+                }
+                if sel.end > sel.start {
+                    let is = sel.start.max(layout.start);
+                    let ie = sel.end.min(layout.end);
+                    if ie > is {
+                        for (row, range) in layout.rows.iter().enumerate() {
+                            let a = is.max(layout.start + range.start);
+                            let b = ie.min(layout.start + range.end);
+                            if b <= a {
+                                continue;
+                            }
+                            let x0 = layout.x_for_offset(a - layout.start, row, line_height);
+                            let x1 = layout.x_for_offset(b - layout.start, row, line_height);
+                            let mut w = x1 - x0;
+                            // 选区延伸到行尾之外（跨逻辑行）：把换行符位置也算进去
+                            let last_row = row + 1 == layout.row_count();
+                            if last_row && sel.end > layout.end {
+                                w += px(line_height * 0.5);
+                            }
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(text_x + x0, top + px(row as f32 * line_height)),
+                                    gpui::size(w.max(px(1.)), line_height_px),
+                                ),
+                                rgba(theme.selection),
+                            ));
+                        }
+                    }
+                }
+
+                // 空白字符点 / Tab 箭头（在文字之下绘制，正好落在空格位）
+                if show_whitespace {
+                    paint_whitespace_marks(window, layout, text_x, top, line_height, theme.muted);
+                }
+                // 行尾空白标记：行末空白覆盖一层很淡的底色（红色低透明度，不刺眼）
+                if show_trailing_whitespace {
+                    paint_trailing_whitespace(
+                        window,
+                        layout,
+                        text_x,
+                        top,
+                        line_height,
+                        (theme.red << 8) | 0x26,
+                    );
+                }
+
+                // 行文本：悬挂缩进的多视觉行用自绘（续行右移），其余走 WrappedLine::paint
+                if layout.rows.len() > 1 && layout.continuation_indent > 0.0 {
+                    paint_indented_text(window, layout, &line.color_runs, line_height);
+                } else {
+                    layout
+                        .wrapped
+                        .paint(
+                            layout.origin,
+                            line_height_px,
+                            TextAlign::Left,
+                            None,
+                            window,
+                            cx,
+                        )
+                        .ok();
+                }
+
+                // 光标（主光标 + 附加光标）
+                if focused {
+                    let doc_line = self.editor.read(cx).doc.line_of(head);
+                    if sel.is_empty() && layout.line == doc_line {
+                        let local = head - layout.start;
                         let row = layout.row_for_offset(local);
                         let cursor_x = layout.x_for_offset(local, row, line_height);
                         window.paint_quad(fill(
@@ -641,14 +682,31 @@ impl Element for EditorElement {
                             rgb(theme.blue),
                         ));
                     }
+                    for extra in &extra_cursors {
+                        if extra.is_empty()
+                            && extra.head >= layout.start
+                            && extra.head <= layout.end
+                        {
+                            let local = extra.head - layout.start;
+                            let row = layout.row_for_offset(local);
+                            let cursor_x = layout.x_for_offset(local, row, line_height);
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(text_x + cursor_x, top + px(row as f32 * line_height)),
+                                    gpui::size(px(2.), line_height_px),
+                                ),
+                                rgb(theme.blue),
+                            ));
+                        }
+                    }
+                }
+
+                // IME 组词下划线（按视觉行切片）
+                if let Some(marked) = &marked {
+                    paint_marked(window, marked, layout, text_x, top, line_height, theme.blue);
                 }
             }
-
-            // IME 组词下划线（按视觉行切片）
-            if let Some(marked) = &marked {
-                paint_marked(window, marked, layout, text_x, top, line_height, theme.blue);
-            }
-        }
+        });
     }
 }
 

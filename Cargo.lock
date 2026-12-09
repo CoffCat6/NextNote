@@ -3657,10 +3657,12 @@ dependencies = [
 name = "nn-app"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "fd-lock",
  "gpui",
  "nn-core",
  "nn-engine",
+ "nn-git",
  "nn-platform",
  "nn-tools",
  "nn-ui",
@@ -3693,6 +3695,10 @@ dependencies = [
  "regex",
  "unicode-segmentation",
 ]
+
+[[package]]
+name = "nn-git"
+version = "0.1.0"
 
 [[package]]
 name = "nn-platform"

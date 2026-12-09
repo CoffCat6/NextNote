@@ -366,6 +366,48 @@ fn remap_child(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 }
 
 /// 侧栏渲染（Root::render 调用）。
+/// 侧栏右侧拖拽调宽分隔条（三个分区共用；宽度存 SidebarState）。
+pub(super) fn render_divider(
+    root: &mut Root,
+    cx: &mut gpui::Context<Root>,
+) -> gpui::Stateful<gpui::Div> {
+    let theme = root.theme;
+    gpui::div()
+        .id("sidebar-resize")
+        .w(px(5.))
+        .h_full()
+        .flex_shrink_0()
+        .cursor(CursorStyle::ResizeLeftRight)
+        // 静止时与侧栏同色（透明会露出窗口默认底色，看着像一直高亮）；
+        // 只有指针移上来才换成 overlay。
+        .bg(rgb(theme.surface))
+        .hover(|style| style.bg(rgb(theme.overlay)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|root, event: &MouseDownEvent, _, _| {
+                root.sidebar.drag_start_x.set(f32::from(event.position.x));
+                root.sidebar.drag_start_width.set(root.sidebar.width());
+            }),
+        )
+        .on_drag(SidebarDrag, |_, _, _, cx| cx.new(|_| DragGhost))
+        .on_drag_move(
+            cx.listener(|root, event: &DragMoveEvent<SidebarDrag>, window, cx| {
+                let start_x = root.sidebar.drag_start_x.get();
+                if start_x <= 0.0 {
+                    return;
+                }
+                let delta = f32::from(event.event.position.x) - start_x;
+                if root
+                    .sidebar
+                    .set_width(root.sidebar.drag_start_width.get() + delta)
+                {
+                    cx.notify();
+                }
+                cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
+            }),
+        )
+}
+
 pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div {
     let theme = root.theme;
     let active = root
@@ -377,7 +419,6 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| root.sidebar.root().display().to_string());
-    let width = root.sidebar.width();
     let rows = root.sidebar.visible();
     let scroll = root.sidebar.scroll.clone();
     let focus = root.sidebar_focus.clone();
@@ -487,38 +528,6 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
     }
     list = list.children(row_elements);
 
-    let divider = gpui::div()
-        .id("sidebar-resize")
-        .w(px(5.))
-        .h_full()
-        .flex_shrink_0()
-        .cursor(CursorStyle::ResizeLeftRight)
-        .hover(|style| style.bg(rgb(theme.overlay)))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|root, event: &MouseDownEvent, _, _| {
-                root.sidebar.drag_start_x.set(f32::from(event.position.x));
-                root.sidebar.drag_start_width.set(root.sidebar.width());
-            }),
-        )
-        .on_drag(SidebarDrag, |_, _, _, cx| cx.new(|_| DragGhost))
-        .on_drag_move(
-            cx.listener(|root, event: &DragMoveEvent<SidebarDrag>, window, cx| {
-                let start_x = root.sidebar.drag_start_x.get();
-                if start_x <= 0.0 {
-                    return;
-                }
-                let delta = f32::from(event.event.position.x) - start_x;
-                if root
-                    .sidebar
-                    .set_width(root.sidebar.drag_start_width.get() + delta)
-                {
-                    cx.notify();
-                }
-                cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
-            }),
-        );
-
     let content = gpui::div()
         .flex()
         .flex_col()
@@ -528,15 +537,13 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .child(list);
 
     gpui::div()
-        .w(px(width))
-        .h_full()
-        .flex_shrink_0()
         .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
         .bg(rgb(theme.surface))
-        .border_r_1()
-        .border_color(rgb(theme.overlay))
         .child(content)
-        .child(divider)
 }
 
 /// 侧栏分区切换按钮（「文件」/「大纲」）。
@@ -639,6 +646,16 @@ pub(super) fn activity_bar(root: &Root, cx: &mut gpui::Context<Root>) -> gpui::A
                 root.set_sidebar_pane(crate::SidebarPane::Outline, cx);
             }),
             outline_icon,
+        ))
+        .child(activity_button(
+            theme,
+            "activity-git",
+            "⎇",
+            "Git",
+            current == crate::SidebarPane::Git,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.set_sidebar_pane(crate::SidebarPane::Git, cx);
+            }),
         ))
         // 撑开剩余高度，把底部两个按钮压到底
         .child(gpui::div().flex_1())

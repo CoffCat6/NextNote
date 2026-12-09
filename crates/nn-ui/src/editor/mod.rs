@@ -387,6 +387,8 @@ pub struct CodeEditor {
     pub(crate) extra_cursors: Vec<Selection>,
     /// 紧凑模式（工具箱内嵌输入）：隐藏行号槽与底部状态栏，只保留文本区。
     pub(crate) compact: bool,
+    /// 只读（Git diff 等预览标签）：所有文本变更入口短路，光标移动 / 选择仍可用。
+    pub(crate) read_only: bool,
     /// 最近一次 minimap 实际绘制的条数（自测断言用）。
     pub(crate) minimap_painted: std::cell::Cell<usize>,
     /// Minimap 行数据缓存：(文档修订号, 每行字符数)。
@@ -440,6 +442,7 @@ impl CodeEditor {
             search_inputs: None,
             extra_cursors: Vec::new(),
             compact: false,
+            read_only: false,
             minimap_painted: std::cell::Cell::new(0),
             minimap_cache: std::cell::RefCell::new(None),
         }
@@ -521,6 +524,21 @@ impl CodeEditor {
             font.fallbacks = Some(FontFallbacks::from_fonts(self.prefs.font_fallbacks.clone()));
         }
         font
+    }
+
+    /// 设置只读（预览标签用；不影响光标移动与选择）。
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only != read_only {
+            self.read_only = read_only;
+            if read_only {
+                self.marked_range = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
     }
 
     pub fn set_show_line_numbers(&mut self, show: bool, cx: &mut Context<Self>) {
@@ -1288,7 +1306,45 @@ impl CodeEditor {
             scroll = line_bottom - view_h;
         }
         let scroll = scroll.clamp(0.0, (self.content_height() - view_h).max(0.0));
+        if scroll != self.scroll.offset() {
+            self.scrollbar.note_activity();
+        }
         self.scroll.set_offset(scroll);
+        self.ensure_cursor_visible_x(bounds);
+    }
+
+    /// 让光标在横向也保持可见（仅关闭软换行时；软换行下正文不横向溢出）。
+    fn ensure_cursor_visible_x(&self, bounds: gpui::Bounds<Pixels>) {
+        if self.prefs.word_wrap {
+            return;
+        }
+        let head = self.sel.head.min(self.doc.len_bytes());
+        let line = self.doc.line_of(head);
+        let line_start = self.doc.line_start(line);
+        let Some(entry) = self
+            .layout
+            .borrow()
+            .as_ref()
+            .and_then(|layout| layout.iter().find(|entry| entry.line == line).cloned())
+        else {
+            return;
+        };
+        let local = head.saturating_sub(line_start);
+        let row = entry.row_for_offset(local);
+        let cursor_x = f32::from(entry.x_for_offset(local, row, self.line_height));
+        let text_width = (f32::from(bounds.size.width) - self.gutter_width.get()).max(1.0);
+        let caret = self.char_width.get().max(1.0);
+        let mut scroll_x = self.scroll.offset_x();
+        if cursor_x < scroll_x {
+            scroll_x = cursor_x;
+        } else if cursor_x + caret > scroll_x + text_width {
+            scroll_x = cursor_x + caret - text_width;
+        }
+        let scroll_x = scroll_x.clamp(0.0, self.scroll.max_x());
+        if scroll_x != self.scroll.offset_x() {
+            self.scrollbar.note_activity();
+        }
+        self.scroll.set_offset_x(scroll_x);
     }
 
     // ---- 鼠标 ----
@@ -1468,17 +1524,34 @@ impl CodeEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let delta = match event.delta {
-            ScrollDelta::Lines(lines) => lines.y * self.line_height * 3.0,
-            ScrollDelta::Pixels(pixels) => f32::from(pixels.y),
+        let (mut dx, mut dy) = match event.delta {
+            ScrollDelta::Lines(lines) => (
+                lines.x * self.line_height * 3.0,
+                lines.y * self.line_height * 3.0,
+            ),
+            ScrollDelta::Pixels(pixels) => (f32::from(pixels.x), f32::from(pixels.y)),
         };
+        // Shift + 滚轮切换成横向滚动。注意：部分窗口管理器已经把 shift+滚轮
+        // 翻译成横向 delta（x≠0）并同时上报 shift——此时不能覆盖 dx，否则横向
+        // 滚动会被清成 0。
+        if event.modifiers.shift && dx.abs() < f32::EPSILON {
+            dx = dy;
+            dy = 0.0;
+        }
         let viewport = self
             .element_bounds
             .get()
             .map_or(0.0, |b| f32::from(b.size.height));
         let max_scroll = (self.content_height() - viewport).max(0.0);
-        let scroll = (self.scroll.offset() - delta).clamp(0.0, max_scroll);
+        let scroll = (self.scroll.offset() - dy).clamp(0.0, max_scroll);
         self.scroll.set_offset(scroll);
+        if dx.abs() > f32::EPSILON && !self.prefs.word_wrap {
+            let scroll_x = (self.scroll.offset_x() - dx).clamp(0.0, self.scroll.max_x());
+            self.scroll.set_offset_x(scroll_x);
+        }
+        if dy.abs() > f32::EPSILON || (dx.abs() > f32::EPSILON && !self.prefs.word_wrap) {
+            self.scrollbar.note_activity();
+        }
         cx.notify();
     }
 
@@ -1745,11 +1818,23 @@ impl Render for CodeEditor {
                     // gpui 默认 overflow=Visible 不裁剪，便溢出到上方的标签栏。
                     // 这里显式 overflow_hidden，让绘制被 content_mask 夹在本行内。
                     .overflow_hidden()
-                    .child(div().flex_1().min_w(px(0.)).min_h(px(0.)).child(
-                        element::EditorElement {
-                            editor: cx.entity(),
-                        },
-                    ))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .min_h(px(0.))
+                            .child(element::EditorElement {
+                                editor: cx.entity(),
+                            })
+                            // 横向滚动条：与纵向一样是覆盖式，仅在正文超宽时显示。
+                            // 放在不含 minimap 的包装层上，避免横条压到缩略图。
+                            .child(crate::scrollbar::Scrollbar::horizontal(
+                                self.scroll.clone(),
+                                self.scrollbar.clone(),
+                                &theme,
+                            )),
+                    )
                     .children(minimap)
                     .child(crate::scrollbar::Scrollbar::vertical(
                         self.scroll.clone(),
@@ -1867,6 +1952,9 @@ impl CodeEditor {
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut TextDocument, &mut Selection, &mut History),
     ) {
+        if self.read_only {
+            return;
+        }
         run(&mut self.doc, &mut self.sel, &mut self.history);
         self.dirty = true;
         self.invalidate_from_edit_log();
@@ -1880,6 +1968,9 @@ impl CodeEditor {
         cx: &mut Context<Self>,
         run: impl FnOnce(&mut TextDocument, &mut Selection, &mut History) -> bool,
     ) -> bool {
+        if self.read_only {
+            return false;
+        }
         let changed = run(&mut self.doc, &mut self.sel, &mut self.history);
         if changed {
             self.dirty = true;
@@ -1898,6 +1989,9 @@ impl CodeEditor {
         cx: &mut Context<Self>,
         mut run: impl FnMut(&mut TextDocument, &mut Selection, &mut History),
     ) {
+        if self.read_only {
+            return;
+        }
         if self.extra_cursors.is_empty() {
             self.edit(cx, run);
             return;
@@ -2419,6 +2513,9 @@ impl CodeEditor {
     }
 
     fn on_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
@@ -2476,6 +2573,9 @@ impl CodeEditor {
     }
 
     fn on_undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         // 引擎返回撤销/重做后的光标锚点，必须回写选区——否则光标停在
         // 旧偏移上，后续按文档长度取值会越界
         if let Some(anchor) = self.history.undo(&mut self.doc) {
@@ -2490,6 +2590,9 @@ impl CodeEditor {
     }
 
     fn on_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         // 引擎返回撤销/重做后的光标锚点，必须回写选区——否则光标停在
         // 旧偏移上，后续按文档长度取值会越界
         if let Some(anchor) = self.history.redo(&mut self.doc) {

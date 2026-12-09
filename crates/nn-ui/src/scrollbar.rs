@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
@@ -65,15 +66,18 @@ pub struct ScrollState {
 struct ScrollStateInner {
     offset: Cell<f32>,
     max: Cell<f32>,
+    /// 横向滚动位置与上限（纵向滚动量在 `offset` / `max`）。
+    offset_x: Cell<f32>,
+    max_x: Cell<f32>,
 }
 
 impl ScrollState {
-    /// 当前滚动位置（px，>= 0）。
+    /// 当前纵向滚动位置（px，>= 0）。
     pub fn offset(&self) -> f32 {
         self.inner.offset.get()
     }
 
-    /// 当前可滚动上限（px，>= 0），由渲染层按内容高度与视口写入。
+    /// 当前纵向可滚动上限（px，>= 0），由渲染层按内容高度与视口写入。
     pub fn max(&self) -> f32 {
         self.inner.max.get()
     }
@@ -85,33 +89,85 @@ impl ScrollState {
     pub fn set_max(&self, value: f32) {
         self.inner.max.set(value.max(0.0));
     }
+
+    /// 当前横向滚动位置（px，>= 0）。
+    pub fn offset_x(&self) -> f32 {
+        self.inner.offset_x.get()
+    }
+
+    /// 当前横向可滚动上限（px，>= 0），由渲染层按内容宽度与视口写入。
+    pub fn max_x(&self) -> f32 {
+        self.inner.max_x.get()
+    }
+
+    pub fn set_offset_x(&self, value: f32) {
+        self.inner.offset_x.set(value.max(0.0));
+    }
+
+    pub fn set_max_x(&self, value: f32) {
+        self.inner.max_x.set(value.max(0.0));
+    }
 }
 
 impl ScrollModel for ScrollState {
-    fn scroll_offset(&self, _axis: ScrollbarAxis) -> f32 {
-        self.offset()
+    fn scroll_offset(&self, axis: ScrollbarAxis) -> f32 {
+        match axis {
+            ScrollbarAxis::Vertical => self.offset(),
+            ScrollbarAxis::Horizontal => self.offset_x(),
+        }
     }
 
-    fn scroll_max(&self, _axis: ScrollbarAxis) -> f32 {
-        self.max()
+    fn scroll_max(&self, axis: ScrollbarAxis) -> f32 {
+        match axis {
+            ScrollbarAxis::Vertical => self.max(),
+            ScrollbarAxis::Horizontal => self.max_x(),
+        }
     }
 
-    fn scroll_to(&self, _axis: ScrollbarAxis, value: f32) {
-        self.set_offset(value);
+    fn scroll_to(&self, axis: ScrollbarAxis, value: f32) {
         // 拖拽时 `Scrollbar` 会 window.refresh()，这里只需钳到上限
-        self.inner.offset.set(self.offset().min(self.max()));
+        match axis {
+            ScrollbarAxis::Vertical => {
+                self.set_offset(value);
+                self.inner.offset.set(self.offset().min(self.max()));
+            }
+            ScrollbarAxis::Horizontal => {
+                self.set_offset_x(value);
+                self.inner.offset_x.set(self.offset_x().min(self.max_x()));
+            }
+        }
     }
 }
+
+/// 滚动条闲置多久后自动隐藏（毫秒）。滚动 / 拖拽期间持续显示。
+const SCROLLBAR_AUTOHIDE_IDLE_MS: f32 = 700.0;
 
 /// 跨帧持久化的滚动条拖拽状态（轻量 `Rc<Cell>`，避免向各视图侵入额外事件处理）。
 #[derive(Clone, Default)]
 pub struct ScrollbarState {
     drag_grab_offset: Rc<Cell<Option<f32>>>,
+    last_activity: Rc<Cell<Option<Instant>>>,
 }
 
 impl ScrollbarState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// 记录一次滚动活动（滚轮 / 拖拽 / 光标跟随），让滚动条显示并续期隐藏计时。
+    pub fn note_activity(&self) {
+        self.last_activity.set(Some(Instant::now()));
+    }
+
+    /// 滚动条是否应显示：刚发生过滚动活动，或正在拖拽中。
+    pub fn is_active(&self) -> bool {
+        if self.drag_grab_offset.get().is_some() {
+            return true;
+        }
+        let Some(last) = self.last_activity.get() else {
+            return false;
+        };
+        last.elapsed().as_secs_f32() * 1000.0 < SCROLLBAR_AUTOHIDE_IDLE_MS
     }
 }
 
@@ -257,13 +313,15 @@ impl<M: ScrollModel> Element for Scrollbar<M> {
             ScrollbarAxis::Vertical => {
                 style.inset.top = px(0.).into();
                 style.inset.bottom = px(0.).into();
-                style.inset.right = px(0.).into();
+                // 与编辑区右侧留间隙，悬浮感更整洁。
+                style.inset.right = px(4.).into();
                 style.size.width = px(12.).into();
             }
             ScrollbarAxis::Horizontal => {
                 style.inset.left = px(0.).into();
                 style.inset.right = px(0.).into();
-                style.inset.bottom = px(0.).into();
+                // 与编辑区底部留间隙。
+                style.inset.bottom = px(4.).into();
                 style.size.height = px(8.).into();
             }
         }
@@ -280,7 +338,9 @@ impl<M: ScrollModel> Element for Scrollbar<M> {
         _cx: &mut App,
     ) -> Self::PrepaintState {
         let max_scroll = self.model.scroll_max(self.axis);
-        if max_scroll <= 1.0 && self.state.drag_grab_offset.get().is_none() {
+        // 命中区始终存在（内容溢出时），否则隐藏态无法拖拽 / 悬停唤出；
+        // 绘制层按活动状态决定是否真的画出来。
+        if max_scroll <= 1.0 {
             return None;
         }
         Some(window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll))
@@ -296,59 +356,62 @@ impl<M: ScrollModel> Element for Scrollbar<M> {
         window: &mut Window,
         _cx: &mut App,
     ) {
+        // 自动隐藏：没有滚动活动且未被悬停时不绘制，但命中区仍在（可唤出 / 拖拽）。
         let Some((pad, track_len, max_scroll, thumb_pos, thumb_len)) = self.axis_metrics(bounds)
         else {
             return;
         };
         let is_dragging = self.state.drag_grab_offset.get().is_some();
         let is_hovered = prepaint.as_ref().is_some_and(|h| h.is_hovered(window));
-        let active_visual = is_hovered || is_dragging;
+        let active_visual = is_hovered || is_dragging || self.state.is_active();
+        // 自动隐藏：无滚动活动、未悬停、未拖拽时不绘制（命中区仍保留，可唤出 / 拖拽）。
+        if active_visual {
+            window.paint_quad(fill(
+                bounds,
+                if active_visual {
+                    self.track_hover
+                } else {
+                    self.track_rest
+                },
+            ));
 
-        window.paint_quad(fill(
-            bounds,
-            if active_visual {
-                self.track_hover
+            let thumb_color = if is_dragging {
+                self.thumb_active
+            } else if is_hovered {
+                self.thumb_hover
             } else {
-                self.track_rest
-            },
-        ));
+                self.thumb_rest
+            };
 
-        let thumb_color = if is_dragging {
-            self.thumb_active
-        } else if is_hovered {
-            self.thumb_hover
-        } else {
-            self.thumb_rest
-        };
-
-        let thumb_bounds = match self.axis {
-            ScrollbarAxis::Vertical => {
-                let thickness = if active_visual { 8.0 } else { 6.5 };
-                let x = f32::from(bounds.right()) - thickness - 2.0;
-                let y = f32::from(bounds.top()) + pad + thumb_pos;
-                Bounds::new(point(px(x), px(y)), size(px(thickness), px(thumb_len)))
-            }
-            ScrollbarAxis::Horizontal => {
-                let thickness = if active_visual { 5.5 } else { 4.5 };
-                let x = f32::from(bounds.left()) + pad + thumb_pos;
-                let y = f32::from(bounds.bottom()) - thickness - 1.5;
-                Bounds::new(point(px(x), px(y)), size(px(thumb_len), px(thickness)))
-            }
-        };
-        let mut thumb_quad = fill(thumb_bounds, thumb_color);
-        // 圆角取短边一半：999px 的半径在 gpui 0.2.2 的 SDF 里会退化，整个滑块画不出来
-        let radius = match self.axis {
-            ScrollbarAxis::Vertical => f32::from(thumb_bounds.size.width) * 0.5,
-            ScrollbarAxis::Horizontal => f32::from(thumb_bounds.size.height) * 0.5,
-        };
-        thumb_quad.corner_radii = px(radius).into();
-        thumb_quad.border_widths = gpui::Edges::all(px(1.0));
-        thumb_quad.border_color = if active_visual {
-            thumb_color
-        } else {
-            self.thumb_border
-        };
-        window.paint_quad(thumb_quad);
+            let thumb_bounds = match self.axis {
+                ScrollbarAxis::Vertical => {
+                    let thickness = if active_visual { 8.0 } else { 6.5 };
+                    let x = f32::from(bounds.right()) - thickness - 2.0;
+                    let y = f32::from(bounds.top()) + pad + thumb_pos;
+                    Bounds::new(point(px(x), px(y)), size(px(thickness), px(thumb_len)))
+                }
+                ScrollbarAxis::Horizontal => {
+                    let thickness = if active_visual { 5.5 } else { 4.5 };
+                    let x = f32::from(bounds.left()) + pad + thumb_pos;
+                    let y = f32::from(bounds.bottom()) - thickness - 1.5;
+                    Bounds::new(point(px(x), px(y)), size(px(thumb_len), px(thickness)))
+                }
+            };
+            let mut thumb_quad = fill(thumb_bounds, thumb_color);
+            // 圆角取短边一半：999px 的半径在 gpui 0.2.2 的 SDF 里会退化，整个滑块画不出来
+            let radius = match self.axis {
+                ScrollbarAxis::Vertical => f32::from(thumb_bounds.size.width) * 0.5,
+                ScrollbarAxis::Horizontal => f32::from(thumb_bounds.size.height) * 0.5,
+            };
+            thumb_quad.corner_radii = px(radius).into();
+            thumb_quad.border_widths = gpui::Edges::all(px(1.0));
+            thumb_quad.border_color = if active_visual {
+                thumb_color
+            } else {
+                self.thumb_border
+            };
+            window.paint_quad(thumb_quad);
+        }
 
         let axis = self.axis;
         let origin_axis = match axis {
@@ -365,6 +428,7 @@ impl<M: ScrollModel> Element for Scrollbar<M> {
         let hitbox = prepaint.clone();
         let model_down = self.model.clone();
         let drag_down = self.state.drag_grab_offset.clone();
+        let state_down = self.state.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
                 || event.button != MouseButton::Left
@@ -383,12 +447,14 @@ impl<M: ScrollModel> Element for Scrollbar<M> {
                 centered
             };
             drag_down.set(Some(grab));
+            state_down.note_activity();
             cx.stop_propagation();
             window.refresh();
         });
 
         let model_move = self.model.clone();
         let drag_move = self.state.drag_grab_offset.clone();
+        let state_move = self.state.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _cx| {
             if phase != DispatchPhase::Capture {
                 return;
@@ -397,6 +463,7 @@ impl<M: ScrollModel> Element for Scrollbar<M> {
                 let rel = pointer_axis(event.position);
                 let new_pos = scroll_pos_from_pointer(rel, grab, track_len, thumb_len, max_scroll);
                 Self::apply_scroll_pos(&model_move, axis, new_pos);
+                state_move.note_activity();
                 window.refresh();
             }
         });
@@ -443,6 +510,32 @@ mod tests {
         state.set_max(0.0);
         state.scroll_to(ScrollbarAxis::Vertical, 80.0);
         assert_eq!(state.offset(), 0.0);
+    }
+
+    #[test]
+    fn scrollbar_hides_when_idle_and_shows_on_activity() {
+        let state = ScrollbarState::new();
+        assert!(!state.is_active(), "没有滚动活动时滚动条应隐藏（自动隐藏）");
+        state.note_activity();
+        assert!(state.is_active(), "刚滚动过应显示");
+    }
+
+    #[test]
+    fn scroll_state_keeps_axes_independent() {
+        let state = ScrollState::default();
+        state.set_max(100.0);
+        state.set_max_x(400.0);
+        state.scroll_to(ScrollbarAxis::Vertical, 80.0);
+        state.scroll_to(ScrollbarAxis::Horizontal, 250.0);
+        assert_eq!(state.offset(), 80.0, "横向滚动不应影响纵向位置");
+        assert_eq!(state.offset_x(), 250.0);
+        // 两个方向各自钳到自己的上限
+        state.scroll_to(ScrollbarAxis::Vertical, 999.0);
+        state.scroll_to(ScrollbarAxis::Horizontal, 999.0);
+        assert_eq!(state.offset(), 100.0);
+        assert_eq!(state.offset_x(), 400.0);
+        state.set_offset_x(-20.0);
+        assert_eq!(state.offset_x(), 0.0, "负横向偏移归零");
     }
 
     #[test]

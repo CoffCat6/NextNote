@@ -519,6 +519,9 @@ pub struct SessionState {
     /// 侧边栏宽度（像素，旧文件为 None，由侧栏钳制到允许范围）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<f32>,
+    /// 右侧 Git 面板是否展开（默认收起）。
+    #[serde(default)]
+    pub git_panel_open: bool,
 }
 
 fn default_sidebar_open() -> bool {
@@ -594,6 +597,7 @@ impl SessionState {
             sidebar_open: default_sidebar_open(),
             workspace_root: None,
             sidebar_width: None,
+            git_panel_open: false,
         }
     }
 
@@ -935,6 +939,7 @@ mod tests {
             sidebar_open: true,
             workspace_root: None,
             sidebar_width: None,
+            git_panel_open: false,
         };
         save_session_in(&dir, &state).unwrap();
         let loaded = load_session_in(&dir).unwrap();
@@ -1114,6 +1119,7 @@ mod tests {
             sidebar_open: true,
             workspace_root: Some(PathBuf::from("/tmp/项目")),
             sidebar_width: Some(312.0),
+            git_panel_open: true,
         };
         save_session_in(&dir, &state).unwrap();
         let raw = fs::read_to_string(dir.join(SESSION_FILE)).unwrap();

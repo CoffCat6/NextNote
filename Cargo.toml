@@ -4,7 +4,8 @@ members = [
     "crates/nn-core",
     "crates/nn-engine",
     "crates/nn-platform",
-    "crates/nn-tools",
+    "crates/nn-tools", 
+    "crates/nn-git",
     "crates/nn-ui",
     "crates/nn-app",
 ]
@@ -21,6 +22,7 @@ nn-core = { path = "crates/nn-core" }
 nn-engine = { path = "crates/nn-engine" }
 nn-platform = { path = "crates/nn-platform" }
 nn-tools = { path = "crates/nn-tools" }
+nn-git = { path = "crates/nn-git" }
 nn-ui = { path = "crates/nn-ui" }
 
 [patch.crates-io]

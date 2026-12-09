@@ -62,6 +62,21 @@ async fn open(
 }
 
 #[gpui::test]
+async fn read_only_editor_ignores_text_input(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "base").await;
+    editor.update(&mut cx, |editor, cx| editor.set_read_only(true, cx));
+    cx.simulate_input("xyz");
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "base",
+        "只读标签不应改变内容"
+    );
+    assert!(!editor.read_with(&cx, |e, _| e.is_dirty()));
+}
+
+#[gpui::test]
 async fn typing_text_through_real_key_dispatch(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "").await;
     cx.simulate_input("hello");
@@ -1618,4 +1633,124 @@ async fn bookmarks_toggle_and_navigate_with_wrap(cx: &mut TestAppContext) {
         editor.read_with(&cx, |e, _| e.bookmark_lines().to_vec()),
         vec![3]
     );
+}
+
+// ---------------------------------------------------------------------------
+// 横向滚动：超长行 / Shift+滚轮 / 光标跟随 / 软换行禁用
+// ---------------------------------------------------------------------------
+
+fn long_line_text() -> String {
+    "0123456789".repeat(60)
+}
+
+#[gpui::test]
+async fn horizontal_wheel_scrolls_long_line(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase};
+    let text = long_line_text();
+    let (mut cx, editor) = open(cx, &text).await;
+    let (max_x, bounds) = editor.read_with(&cx, |e, _| {
+        (e.scroll.max_x(), e.element_bounds.get().expect("首帧边界"))
+    });
+    assert!(max_x > 0.0, "超长行应有横向可滚动空间：{max_x}");
+
+    cx.simulate_event(ScrollWheelEvent {
+        position: bounds.origin + point(px(40.), px(40.)),
+        delta: ScrollDelta::Lines(point(-2., 0.)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Started,
+    });
+    let (scroll_x, max_x) = editor.read_with(&cx, |e, _| (e.scroll.offset_x(), e.scroll.max_x()));
+    assert!(scroll_x > 0.0, "横向滚轮应向右滚动：{scroll_x}");
+    assert!(scroll_x <= max_x, "横向位置不能超过上限");
+}
+
+#[gpui::test]
+async fn shift_wheel_scrolls_horizontally(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase};
+    let text = long_line_text();
+    let (mut cx, editor) = open(cx, &text).await;
+    let bounds = editor
+        .read_with(&cx, |e, _| e.element_bounds.get())
+        .expect("首帧边界");
+    cx.simulate_event(ScrollWheelEvent {
+        position: bounds.origin + point(px(40.), px(40.)),
+        delta: ScrollDelta::Lines(point(0., -3.)),
+        modifiers: Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        touch_phase: TouchPhase::Started,
+    });
+    let (scroll_x, scroll_y) =
+        editor.read_with(&cx, |e, _| (e.scroll.offset_x(), e.scroll.offset()));
+    assert!(scroll_x > 0.0, "Shift+滚轮应横向滚动：{scroll_x}");
+    assert_eq!(scroll_y, 0.0, "Shift+滚轮不应同时纵向滚动");
+}
+
+#[gpui::test]
+async fn horizontal_scroll_clamps_to_content_width(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase};
+    let text = long_line_text();
+    let (mut cx, editor) = open(cx, &text).await;
+    let bounds = editor
+        .read_with(&cx, |e, _| e.element_bounds.get())
+        .expect("首帧边界");
+    cx.simulate_event(ScrollWheelEvent {
+        position: bounds.origin + point(px(40.), px(40.)),
+        delta: ScrollDelta::Lines(point(-100_000., 0.)),
+        modifiers: Modifiers::default(),
+        touch_phase: TouchPhase::Started,
+    });
+    let (scroll_x, max_x) = editor.read_with(&cx, |e, _| (e.scroll.offset_x(), e.scroll.max_x()));
+    assert_eq!(scroll_x, max_x, "超量横向滚动应钳到上限");
+}
+
+#[gpui::test]
+async fn cursor_to_line_end_scrolls_horizontally(cx: &mut TestAppContext) {
+    let text = long_line_text();
+    let (mut cx, editor) = open(cx, &text).await;
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.scroll.offset_x()),
+        0.0,
+        "初始应在最左侧"
+    );
+    cx.simulate_keystrokes("end");
+    let (scroll_x, max_x) = editor.read_with(&cx, |e, _| (e.scroll.offset_x(), e.scroll.max_x()));
+    assert!(scroll_x > 0.0, "光标移到超长行末尾应横向滚动：{scroll_x}");
+    assert!(scroll_x <= max_x, "光标跟随不能超过上限");
+}
+
+#[gpui::test]
+async fn shift_wheel_keeps_existing_horizontal_delta(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase};
+    let text = long_line_text();
+    let (mut cx, editor) = open(cx, &text).await;
+    let bounds = editor
+        .read_with(&cx, |e, _| e.element_bounds.get())
+        .expect("首帧边界");
+    // 平台已把 shift+滚轮翻译成横向 delta 且仍上报 shift：不能被覆盖成 0。
+    cx.simulate_event(ScrollWheelEvent {
+        position: bounds.origin + point(px(40.), px(40.)),
+        delta: ScrollDelta::Lines(point(-2., 0.)),
+        modifiers: Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        touch_phase: TouchPhase::Started,
+    });
+    let scroll_x = editor.read_with(&cx, |e, _| e.scroll.offset_x());
+    assert!(
+        scroll_x > 0.0,
+        "Shift + 已有横向 delta 应横向滚动：{scroll_x}"
+    );
+}
+
+#[gpui::test]
+async fn word_wrap_disables_horizontal_scroll(cx: &mut TestAppContext) {
+    let text = long_line_text();
+    let (mut cx, editor) = open(cx, &text).await;
+    enable_wrap(&mut cx, &editor);
+    let (offset_x, max_x) = editor.read_with(&cx, |e, _| (e.scroll.offset_x(), e.scroll.max_x()));
+    assert_eq!(max_x, 0.0, "软换行下没有横向滚动空间");
+    assert_eq!(offset_x, 0.0, "软换行下横向偏移应归零");
 }

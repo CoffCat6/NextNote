@@ -105,6 +105,7 @@ pub(super) enum MenuCommand {
     PrevBookmark,
     ToggleSidebar,
     FocusSidebar,
+    ToggleGitPanel,
     Fold,
     Unfold,
     FoldAll,
@@ -153,6 +154,7 @@ enum Check {
     Outline,
     HangingIndent,
     Sidebar,
+    GitPanel,
     Theme(&'static str),
     Eol(&'static str),
 }
@@ -289,6 +291,12 @@ const VIEW_MENU: &[MenuEntry] = &[
         false,
     ),
     check_item("侧边栏", MenuCommand::ToggleSidebar, Check::Sidebar, false),
+    check_item(
+        "Git 面板",
+        MenuCommand::ToggleGitPanel,
+        Check::GitPanel,
+        false,
+    ),
     check_item("大纲", MenuCommand::ToggleOutline, Check::Outline, false),
     check_item("左右分屏", MenuCommand::ToggleSplit, Check::Split, true),
     check_item(
@@ -505,6 +513,7 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
             Check::Outline => root.sidebar_open && root.sidebar_pane == crate::SidebarPane::Outline,
             Check::HangingIndent => settings.wrap_hanging_indent,
             Check::Sidebar => root.sidebar_open,
+            Check::GitPanel => root.sidebar_open && root.sidebar_pane == crate::SidebarPane::Git,
             Check::Theme(mode) => settings.theme_mode == mode,
             Check::Eol(id) => root
                 .active_editor()
@@ -724,6 +733,7 @@ pub(super) fn execute(
             window.dispatch_action(Box::new(nn_ui::editor::PrevBookmark), cx)
         }
         MenuCommand::ToggleSidebar => root.toggle_sidebar(window, cx),
+        MenuCommand::ToggleGitPanel => window.dispatch_action(Box::new(crate::ToggleGitPanel), cx),
         MenuCommand::ToggleSplit => window.dispatch_action(Box::new(crate::ToggleSplit), cx),
         MenuCommand::ToggleSplitVertical => {
             window.dispatch_action(Box::new(crate::ToggleSplitVertical), cx)

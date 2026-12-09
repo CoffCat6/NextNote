@@ -1,0 +1,8 @@
+[package]
+name = "nn-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NextNote Git 领域纯逻辑：porcelain v2 / diff / log 解析与命令构造，headless 可测"
+
+[dependencies]

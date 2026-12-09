@@ -151,6 +151,9 @@ impl EntityInputHandler for CodeEditor {
         window: &mut Window,
         cx: &mut gpui::Context<Self>,
     ) {
+        if self.read_only {
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
