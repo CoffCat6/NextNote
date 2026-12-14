@@ -214,6 +214,9 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         self.is_selecting = true;
+        // 聚焦后阻止事件继续冒泡：否则外层列表 / 面板的 on_mouse_down 会把焦点再次夺走，
+        // 导致输入框点了却无法输入（Git 过滤框、提交框等）。
+        cx.stop_propagation();
         window.focus(&self.focus_handle.clone());
         if event.modifiers.shift {
             self.select_to(self.index_for_mouse_position(event.position), cx);

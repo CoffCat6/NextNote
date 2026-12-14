@@ -295,6 +295,10 @@ struct Root {
     git_prompt: Option<git_panel::GitPromptState>,
     /// Git 更改列表行的右键上下文菜单。
     git_row_menu: Option<git_panel::GitRowMenuState>,
+    /// Git 历史提交行的右键上下文菜单。
+    git_commit_menu: Option<git_panel::GitCommitMenuState>,
+    /// Git 贮藏行的「⋯」菜单。
+    git_stash_menu: Option<git_panel::GitStashMenuState>,
     /// 本地有改动、磁盘又被外部修改的文件（浮动提示，不抢焦点）。
     conflicts: Vec<FileConflict>,
     /// 真实窗口自测模式：不写最近文件 / 会话（不污染用户数据）。
@@ -343,6 +347,7 @@ fn main() {
         cx.bind_keys(sidebar_prompt_keybindings());
         cx.bind_keys(goto_line_keybindings());
         cx.bind_keys(global_search_keybindings());
+        cx.bind_keys(text_input_keybindings());
 
         let session = (!selftest && settings.restore_session)
             .then(storage::load_session)
@@ -473,6 +478,8 @@ fn main() {
                         git_confirm: None,
                         git_prompt: None,
                         git_row_menu: None,
+                        git_commit_menu: None,
+                        git_stash_menu: None,
                         conflicts: Vec::new(),
                         selftest,
                     });
@@ -762,6 +769,32 @@ fn global_search_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("delete", ti::Delete, C),
         KeyBinding::new("left", ti::Left, C),
         KeyBinding::new("right", ti::Right, C),
+        KeyBinding::new("secondary-a", ti::SelectAll, C),
+        KeyBinding::new("secondary-c", ti::Copy, C),
+        KeyBinding::new("secondary-x", ti::Cut, C),
+        KeyBinding::new("secondary-v", ti::Paste, C),
+    ]
+}
+
+/// 通用 `TextInput` 键位：让任何面板里的单行输入框都能退格 / 删除 / 移动光标 / 复制粘贴。
+///
+/// `TextInput` 上下文比外层 `GitList` / `GitPanel` 更深，输入框聚焦时会覆盖列表导航键
+/// （如 Delete=丢弃改动）；列表自身聚焦时不含 `TextInput`，导航键不受影响。
+/// 不绑定 Enter / Esc，避免盖掉各面板自己的提交 / 关闭语义（GlobalSearch 等）。
+fn text_input_keybindings() -> Vec<KeyBinding> {
+    const C: Option<&str> = Some("TextInput");
+    use nn_ui::text_input as ti;
+    vec![
+        KeyBinding::new("backspace", ti::Backspace, C),
+        KeyBinding::new("delete", ti::Delete, C),
+        KeyBinding::new("left", ti::Left, C),
+        KeyBinding::new("right", ti::Right, C),
+        KeyBinding::new("up", ti::Up, C),
+        KeyBinding::new("down", ti::Down, C),
+        KeyBinding::new("shift-left", ti::SelectLeft, C),
+        KeyBinding::new("shift-right", ti::SelectRight, C),
+        KeyBinding::new("home", ti::Home, C),
+        KeyBinding::new("end", ti::End, C),
         KeyBinding::new("secondary-a", ti::SelectAll, C),
         KeyBinding::new("secondary-c", ti::Copy, C),
         KeyBinding::new("secondary-x", ti::Cut, C),
@@ -1996,6 +2029,13 @@ impl Root {
                 editor.set_theme(theme, cx);
             });
         }
+        // 设置里切换主题同样要同步 Git 面板的提交框 / 过滤框等输入组件。
+        git_panel::apply_theme(self, theme, cx);
+        if let Some(prompt) = &self.git_prompt {
+            prompt
+                .input
+                .update(cx, |input, cx| input.set_theme(theme, cx));
+        }
         if self.settings.save().is_err()
             && let Some(editor) = self.active_editor()
         {
@@ -2032,6 +2072,13 @@ impl Root {
             entry.item.editor.update(cx, |editor, cx| {
                 editor.set_theme(theme, cx);
             });
+        }
+        // Git 面板内的提交框 / 过滤框等输入组件也需要跟随主题，否则会保留旧（浅色）底色。
+        git_panel::apply_theme(self, theme, cx);
+        if let Some(prompt) = &self.git_prompt {
+            prompt
+                .input
+                .update(cx, |input, cx| input.set_theme(theme, cx));
         }
         cx.notify();
     }
@@ -3370,6 +3417,8 @@ impl gpui::Render for Root {
         let encoding_picker = encoding_picker::render(self, cx);
         let sidebar_menu = sidebar::render_menu(self, cx);
         let git_row_menu = git_panel::render_row_menu(self, cx);
+        let git_commit_menu = git_panel::render_commit_menu(self, cx);
+        let git_stash_menu = git_panel::render_stash_menu(self, cx);
         let sidebar_prompt = sidebar::render_prompt(self, cx);
         let backdrop = menu_bar::backdrop(self, cx);
         let dropdown = menu_bar::dropdown(self, cx);
@@ -3388,13 +3437,9 @@ impl gpui::Render for Root {
                 SidebarPane::Git => git_panel::render(self, cx),
                 SidebarPane::Files => sidebar::render(self, cx).into_any_element(),
             };
-            // Git 视图需要比文件树更宽才能放下「主题 + 元信息」；给分区单独下限，
-            // 避免用户把侧栏拖窄后 Git 内容不可读。
-            let width = if self.sidebar_pane == SidebarPane::Git {
-                self.sidebar.width().max(360.0)
-            } else {
-                self.sidebar.width()
-            };
+            // Git 分区与其它分区一致，最小宽度沿用全局 MIN_WIDTH（220px）；
+            // 窄栏下由标题/主题省略号与滚动条保证可读，不再强制 360px。
+            let width = self.sidebar.width();
             gpui::div()
                 .flex()
                 .h_full()
@@ -3415,6 +3460,9 @@ impl gpui::Render for Root {
         gpui::div()
             .relative()
             .size_full()
+            // 根容器铺主题底色：否则未被各分区覆盖的条带（如底部状态栏）会露出
+            // gpui 窗口默认的深色清屏色，在浅色主题下表现为一条深色底。
+            .bg(rgb(self.theme.bg))
             .flex()
             .flex_col()
             .key_context("Root")
@@ -3518,6 +3566,8 @@ impl gpui::Render for Root {
             .children(encoding_picker)
             .children(sidebar_menu)
             .children(git_row_menu)
+            .children(git_commit_menu)
+            .children(git_stash_menu)
             .children(sidebar_prompt)
             .children(backdrop)
             .children(dropdown)
@@ -3536,6 +3586,7 @@ impl gpui::Render for Root {
                         gpui::div()
                             .h(px(24.))
                             .px_2()
+                            .bg(rgb(theme.surface))
                             .flex()
                             .items_center()
                             .gap_3()
@@ -3617,6 +3668,9 @@ impl Root {
             Some(index) if index > 0 => index - 1,
             _ => count.saturating_sub(1),
         });
+        if let Some(ix) = git_panel::history_selected_child_index(self, cx) {
+            self.git_panel.history_scroll.scroll_to_item(ix);
+        }
         cx.notify();
     }
 
@@ -3636,6 +3690,9 @@ impl Root {
             Some(index) if index + 1 < count => index + 1,
             _ => 0,
         });
+        if let Some(ix) = git_panel::history_selected_child_index(self, cx) {
+            self.git_panel.history_scroll.scroll_to_item(ix);
+        }
         cx.notify();
     }
 
@@ -3686,7 +3743,7 @@ impl Root {
         let index = self.git_panel.history_selected.unwrap_or(0);
         if let Some(entry) = entries.get(index) {
             self.git_panel.history_selected = Some(index);
-            git_panel::open_commit_diff(self, entry.id.clone(), entry.short_id.clone(), cx);
+            git_panel::open_commit_detail(self, entry.clone(), cx);
         }
     }
 

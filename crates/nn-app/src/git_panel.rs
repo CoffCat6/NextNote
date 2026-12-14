@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, ClipboardItem, CursorStyle, ElementId, MouseButton, MouseDownEvent, Pixels, Point,
-    ScrollHandle, Subscription, Task, Window, prelude::*, px, rgb,
+    AnyElement, ClipboardItem, CursorStyle, ElementId, FontWeight, MouseButton, MouseDownEvent,
+    Pixels, Point, ScrollHandle, Subscription, Task, Window, prelude::*, px, rgb,
 };
 use nn_core::{EncodingId, LineEnding, TextDocument, detect_language};
 use nn_ui::text_input::TextInput;
@@ -48,6 +48,14 @@ pub(super) enum GitView {
     Changes,
     History,
     Stash,
+}
+
+/// 底部提示语义（成功 / 失败 / 普通信息），用于配色与自动消退。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FooterKind {
+    Info,
+    Ok,
+    Err,
 }
 
 /// 提交详情：作者 / 时间 / 改动文件列表。
@@ -89,6 +97,10 @@ pub(super) struct GitPanelState {
     /// diff 视图内「暂存所选行」的区间：file_idx, hunk_idx, start_line, end_line。
     selected_lines: Option<(usize, usize, usize, usize)>,
     scroll: ScrollHandle,
+    /// 历史列表独立滚动位置（避免与「更改 / 暂存」互相串位）。
+    pub(super) history_scroll: ScrollHandle,
+    /// 暂存列表独立滚动位置。
+    stash_scroll: ScrollHandle,
     /// 请求代次：旧结果 `generation != 当前` 时丢弃。
     generation: u64,
     client: Arc<dyn GitClient>,
@@ -97,6 +109,8 @@ pub(super) struct GitPanelState {
     commit_input: Option<gpui::Entity<CodeEditor>>,
     /// 最近一次操作的提示（错误或成功文案）。
     footer: Option<String>,
+    /// 提示语义（决定颜色与是否自动消退）。
+    footer_kind: FooterKind,
     busy: bool,
     task: Option<Task<()>>,
     /// 浏览类请求各自的轮询任务，互不取消（避免切换视图把加载中的结果丢掉）。
@@ -136,6 +150,8 @@ pub(super) struct GitPanelState {
     stash_include_untracked: bool,
     /// diff 视图是否忽略空白。
     diff_ignore_whitespace: bool,
+    /// diff 视图是否自动换行长行（窄栏下比横向滚动更好用）。
+    diff_wrap: bool,
     /// 最近一次面板 diff 请求（空白开关重取用）。
     diff_kind: DiffKind,
     diff_title: String,
@@ -159,12 +175,15 @@ impl GitPanelState {
             selection_anchor: None,
             selected_lines: None,
             scroll: ScrollHandle::new(),
+            history_scroll: ScrollHandle::new(),
+            stash_scroll: ScrollHandle::new(),
             generation: 0,
             client: Arc::new(CliGitClient),
             writer: Arc::new(CliGitClient),
             browser: Arc::new(CliGitClient),
             commit_input: None,
             footer: None,
+            footer_kind: FooterKind::Info,
             busy: false,
             task: None,
             diff_task: None,
@@ -193,6 +212,7 @@ impl GitPanelState {
             stashes_task: None,
             stash_include_untracked: false,
             diff_ignore_whitespace: false,
+            diff_wrap: false,
             diff_kind: DiffKind::Worktree,
             diff_title: String::new(),
             diff_paths: Vec::new(),
@@ -356,6 +376,11 @@ pub(super) fn watch_dirs(root: &Root) -> Vec<std::path::PathBuf> {
 
 /// Esc：关闭提交详情 / 从历史回更改 / 从更改把焦点还给编辑器。
 pub(super) fn escape(root: &mut Root, window: &mut Window, cx: &mut gpui::Context<Root>) {
+    if root.git_commit_menu.is_some() {
+        root.git_commit_menu = None;
+        cx.notify();
+        return;
+    }
     if root.git_panel.selected_lines.is_some() {
         root.git_panel.selected_lines = None;
         cx.notify();
@@ -372,9 +397,30 @@ pub(super) fn escape(root: &mut Root, window: &mut Window, cx: &mut gpui::Contex
     cx.notify();
 }
 
+/// 主题切换时同步 Git 面板内的输入组件（提交框 / 过滤框 / 分支输入框）。
+///
+/// 这些实体在创建时捕获当时主题，若不随切换更新，深色主题下会保留浅色（近白）底。
+pub(super) fn apply_theme(root: &mut Root, theme: nn_ui::Theme, cx: &mut gpui::Context<Root>) {
+    if let Some(editor) = root.git_panel.commit_input.clone() {
+        editor.update(cx, |editor, cx| editor.set_theme(theme, cx));
+    }
+    for input in [
+        root.git_panel.history_filter.clone(),
+        root.git_panel.changes_filter.clone(),
+        root.git_panel.branch_input.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        input.update(cx, |input, cx| input.set_theme(theme, cx));
+    }
+}
+
 pub(super) fn toggle(root: &mut Root, cx: &mut gpui::Context<Root>) {
     if is_visible(root) {
         root.sidebar_open = false;
+        root.git_commit_menu = None;
+        root.git_stash_menu = None;
         root.git_panel.task = None;
         root.git_panel.diff_task = None;
         root.git_panel.log_task = None;
@@ -567,6 +613,10 @@ pub(super) enum GitConfirmKind {
     BranchSwitch(String),
     BranchDelete(String),
     TagDelete(String),
+    /// 摘取提交（破坏性：会改动当前分支历史，需二次确认）。
+    CherryPick(String),
+    /// 还原提交（破坏性：生成反向提交，需二次确认）。
+    Revert(String),
 }
 
 /// 写操作前的确认弹窗状态。
@@ -596,6 +646,21 @@ pub(super) struct GitRowMenuState {
     pub staged: bool,
     pub untracked: bool,
     pub index: usize,
+}
+
+/// 历史提交行的右键菜单：记录目标提交与屏幕坐标（按 id 定位，滚动后仍指向同一提交）。
+pub(super) struct GitCommitMenuState {
+    pub position: Point<Pixels>,
+    /// 完整提交哈希。
+    pub id: String,
+    /// 提交主题（复制用）。
+    pub subject: String,
+}
+
+/// 贮藏行的「⋯」菜单：预览 / 恢复 / 删除（应用作为常驻主操作留在行内）。
+pub(super) struct GitStashMenuState {
+    pub position: Point<Pixels>,
+    pub selector: String,
 }
 
 /// 打开「重命名分支」提示弹窗，输入框预填当前分支名。
@@ -701,6 +766,14 @@ pub(super) fn run_action(root: &mut Root, action: GitAction, cx: &mut gpui::Cont
     );
     // 标签增删：菜单保持打开，重新拉取分支 + 标签列表以即时反映。
     let refreshes_tags = matches!(action, GitAction::CreateTag(_) | GitAction::DeleteTag(_));
+    // 会新增/改写提交的操作：成功后历史缓存必须失效（否则「最近提交」看不到刚提交的那一条）。
+    let refreshes_log = matches!(
+        action,
+        GitAction::Commit(_)
+            | GitAction::AmendCommit(_)
+            | GitAction::CherryPick(_)
+            | GitAction::Revert(_)
+    );
     // 部分暂存会改变索引 → 完成后需要重取当前 diff 视图并清除行选择。
     let is_apply_hunk = matches!(action, GitAction::ApplyHunk { .. });
     let action_for_thread = action.clone();
@@ -757,6 +830,8 @@ pub(super) fn run_action(root: &mut Root, action: GitAction, cx: &mut gpui::Cont
         loop {
             match rx.try_recv() {
                 Ok((op, snapshot, staged, unstaged)) => {
+                    let mut refetch_log = false;
+                    let mut footer_ok = false;
                     let _ = this.update(cx, |root, cx| {
                         let panel = &mut root.git_panel;
                         if panel.accept(generation, snapshot) {
@@ -779,7 +854,19 @@ pub(super) fn run_action(root: &mut Root, action: GitAction, cx: &mut gpui::Cont
                                 panel.log_seq = panel.log_seq.wrapping_add(1);
                                 panel.log_loading = false;
                             }
+                            if refreshes_log {
+                                // 提交 / 修补 / 拣选 / 还原后历史已变：清缓存并重拉。
+                                panel.log.clear();
+                                panel.log_seq = panel.log_seq.wrapping_add(1);
+                                panel.log_loading = false;
+                                // 旧选中索引可能指向别的提交，直接清空避免错位高亮。
+                                panel.history_selected = None;
+                            }
+                            // 仅在正停留在历史视图时才需要立刻重拉；其它视图切回时靠 set_view 懒加载。
+                            refetch_log = (closes_branch_menu || refreshes_log)
+                                && panel.view == GitView::History;
                             // 提交失败（如 pre-commit hook 拒绝）时保留消息，供修正后重试。
+                            let op_ok = op.is_ok();
                             panel.footer = Some(match op {
                                 Ok(()) => {
                                     if matches!(
@@ -793,9 +880,18 @@ pub(super) fn run_action(root: &mut Root, action: GitAction, cx: &mut gpui::Cont
                                 }
                                 Err(err) => err.to_string(),
                             });
+                            panel.footer_kind = if op_ok {
+                                FooterKind::Ok
+                            } else {
+                                FooterKind::Err
+                            };
+                            footer_ok = op_ok;
                             cx.notify();
                         }
                     });
+                    if refetch_log {
+                        let _ = this.update(cx, fetch_log);
+                    }
                     if is_stash_action {
                         let _ = this.update(cx, fetch_stashes);
                     }
@@ -804,6 +900,19 @@ pub(super) fn run_action(root: &mut Root, action: GitAction, cx: &mut gpui::Cont
                     }
                     if is_apply_hunk {
                         let _ = this.update(cx, reload_open_diff);
+                    }
+                    if footer_ok {
+                        // 成功提示 4s 后自动消退（若代次已变则不动，避免清掉新消息）。
+                        cx.background_executor().timer(Duration::from_secs(4)).await;
+                        let _ = this.update(cx, |root, cx| {
+                            if root.git_panel.generation == generation
+                                && root.git_panel.footer_kind == FooterKind::Ok
+                            {
+                                root.git_panel.footer = None;
+                                root.git_panel.footer_kind = FooterKind::Info;
+                                cx.notify();
+                            }
+                        });
                     }
                     return;
                 }
@@ -826,7 +935,9 @@ pub(super) fn ensure_commit_input(root: &mut Root, cx: &mut gpui::Context<Root>)
         return;
     }
     let theme = root.theme;
-    let prefs = root.prefs.clone();
+    let mut prefs = root.prefs.clone();
+    // 提交框窄小，右侧 minimap 缩略图纯属干扰，单独关掉（不影响主编辑器）。
+    prefs.show_minimap = false;
     let doc = TextDocument::new("");
     let meta = DocumentMeta {
         path: None,
@@ -891,6 +1002,8 @@ pub(super) fn has_dirty_tabs_under_repo(root: &Root, cx: &mut gpui::Context<Root
 pub(super) fn set_view(root: &mut Root, view: GitView, cx: &mut gpui::Context<Root>) {
     root.git_panel.view = view;
     root.git_panel.diff = None;
+    root.git_commit_menu = None;
+    root.git_stash_menu = None;
     if view == GitView::History && root.git_panel.log.is_empty() && !root.git_panel.log_loading {
         fetch_log(root, cx);
     }
@@ -1200,6 +1313,7 @@ pub(super) fn open_commit_detail(root: &mut Root, entry: LogEntry, cx: &mut gpui
     let Some(repo) = root.git_panel.repo_root.clone() else {
         return;
     };
+    root.git_commit_menu = None;
     let hash = entry.id.clone();
     let short = entry.short_id.clone();
     root.git_panel.commit_detail = Some(CommitDetailState {
@@ -1463,34 +1577,6 @@ pub(super) fn branch_input_text(root: &Root, cx: &mut gpui::Context<Root>) -> St
         .as_ref()
         .map(|input| input.read(cx).content())
         .unwrap_or_default()
-}
-
-/// 面板里的紧凑动作按钮（暂存 / 取消暂存 / 丢弃）。
-fn action_button(
-    theme: nn_ui::Theme,
-    label: &'static str,
-    color: u32,
-    cx: &mut gpui::Context<Root>,
-    on_click: impl Fn(&mut Root, &MouseDownEvent, &mut Window, &mut gpui::Context<Root>) + 'static,
-) -> gpui::Div {
-    gpui::div()
-        .px_1()
-        .py_1()
-        .rounded(px(3.))
-        .border_1()
-        .border_color(rgb(color))
-        .text_size(px(10.))
-        .text_color(rgb(color))
-        .cursor(CursorStyle::PointingHand)
-        .hover(|style| style.bg(rgb(theme.body_bg)))
-        .child(label)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |root, event, window, cx| {
-                cx.stop_propagation();
-                on_click(root, event, window, cx);
-            }),
-        )
 }
 
 /// 更改视图当前可见的行（有过滤时只保留匹配的文件行）。
@@ -1813,12 +1899,26 @@ fn file_row(
     }
 }
 
+/// 次要文字色：深色主题下把 muted 向 fg 提亮约 45%，避免 10-11px 小字在暗底上发灰、
+/// 对比不足；浅色主题保持原 muted，不破坏浅色下的层级。
+fn secondary_text(theme: nn_ui::Theme) -> u32 {
+    if !theme.is_dark() {
+        return theme.muted;
+    }
+    let mix = |shift: u32| {
+        let m = ((theme.muted >> shift) & 0xff) as f32;
+        let f = ((theme.fg >> shift) & 0xff) as f32;
+        ((m * 0.55 + f * 0.45).round() as u32) & 0xff
+    };
+    (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
 fn status_color(letter: char, theme: nn_ui::Theme) -> u32 {
     match letter {
         'A' => theme.green,
         'D' | 'U' => theme.red,
         'M' | 'T' | 'R' | 'C' => theme.blue,
-        '?' | '!' => theme.muted,
+        '?' | '!' => secondary_text(theme),
         _ => theme.fg,
     }
 }
@@ -1844,6 +1944,12 @@ fn branch_label(branch: &BranchStatus) -> String {
         label.push_str(&format!(" ↑{} ↓{}", branch.ahead, branch.behind));
     }
     label
+}
+
+/// 切换 diff 行是否自动换行（窄栏下比横向滚动更好用）。
+pub(super) fn toggle_diff_wrap(root: &mut Root, cx: &mut gpui::Context<Root>) {
+    root.git_panel.diff_wrap = !root.git_panel.diff_wrap;
+    cx.notify();
 }
 
 /// 切换「忽略空白」并重取当前 diff。
@@ -1897,6 +2003,9 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> AnyElemen
         .min_w(px(0.))
         .h_full()
         .bg(rgb(theme.surface))
+        // 默认前景色兜底：任何漏设 text_color 的文本都会继承主题 fg，
+        // 而不是落到 gpui 的默认黑色（深色主题下会看不见）。
+        .text_color(rgb(theme.fg))
         .track_focus(&root.git_panel_focus)
         .key_context("GitPanel")
         .on_mouse_down(
@@ -1926,6 +2035,7 @@ fn render_header(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div {
 
     let mut left = gpui::div()
         .flex()
+        .flex_1()
         .items_center()
         .gap_2()
         .min_w(px(0.))
@@ -1938,6 +2048,7 @@ fn render_header(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div {
         left = left.child(
             gpui::div()
                 .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(theme.fg))
                 .child("Git"),
         );
@@ -1946,16 +2057,18 @@ fn render_header(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div {
         gpui::div()
             .id("git-branch-chip")
             .px_1()
-            .rounded(px(3.))
+            .min_w(px(0.))
+            .rounded(px(4.))
             .bg(rgb(theme.body_bg))
             .text_size(px(11.))
-            .text_color(rgb(theme.muted))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(theme.fg))
             .whitespace_nowrap()
             .overflow_hidden()
             .text_ellipsis()
             .cursor(CursorStyle::PointingHand)
-            .hover(|style| style.text_color(rgb(theme.fg)))
-            .child(branch)
+            .hover(|style| style.bg(rgb(theme.control_bg)))
+            .child(format!("{branch} ▾"))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|root, _: &MouseDownEvent, window, cx| {
@@ -2009,12 +2122,38 @@ fn render_header(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div {
             right = right.child(
                 gpui::div()
                     .id(id)
-                    .px_1()
+                    .relative()
+                    .h(px(24.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
                     .text_size(px(11.))
-                    .text_color(rgb(if active { theme.fg } else { theme.muted }))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(rgb(if active {
+                        theme.fg
+                    } else {
+                        secondary_text(theme)
+                    }))
                     .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.text_color(rgb(theme.fg)))
+                    .hover(move |style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)))
                     .child(label)
+                    .when(active, |d| {
+                        d.child(
+                            gpui::div()
+                                .absolute()
+                                .left(px(6.))
+                                .right(px(6.))
+                                .bottom(px(-5.))
+                                .h(px(2.))
+                                .rounded(px(1.))
+                                .bg(rgb(theme.blue)),
+                        )
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |root, _: &MouseDownEvent, _, cx| {
@@ -2041,6 +2180,8 @@ fn render_header(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div {
             cx,
             |root, _, cx| {
                 root.sidebar_open = false;
+                root.git_commit_menu = None;
+                root.git_stash_menu = None;
                 root.git_panel.task = None;
                 root.git_panel.diff_task = None;
                 root.git_panel.log_task = None;
@@ -2055,6 +2196,8 @@ fn render_header(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div {
         .flex()
         .items_center()
         .justify_between()
+        .min_w(px(0.))
+        .overflow_hidden()
         .h(px(34.))
         .px_2()
         .bg(rgb(theme.surface))
@@ -2074,9 +2217,14 @@ fn icon_button(
 ) -> gpui::Stateful<gpui::Div> {
     gpui::div()
         .id(id)
-        .px_1()
+        .w(px(22.))
+        .h(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
         .cursor(CursorStyle::PointingHand)
-        .text_color(rgb(theme.muted))
+        .text_color(rgb(secondary_text(theme)))
         .hover(|style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)))
         .child(label)
         .on_mouse_down(
@@ -2164,14 +2312,14 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
         menu = menu.child(
             gpui::div()
                 .text_size(px(11.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .child("读取分支…"),
         );
     } else if branches.is_empty() {
         menu = menu.child(
             gpui::div()
                 .text_size(px(11.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .child("没有本地分支"),
         );
     } else {
@@ -2192,7 +2340,7 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
                         ))
                         .px_1()
                         .text_size(px(10.))
-                        .text_color(rgb(theme.muted))
+                        .text_color(rgb(secondary_text(theme)))
                         .cursor(CursorStyle::PointingHand)
                         .hover(|style| style.text_color(rgb(theme.red)))
                         .child("✕")
@@ -2217,7 +2365,7 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
                 ))
                 .px_1()
                 .text_size(px(10.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .cursor(CursorStyle::PointingHand)
                 .hover(|style| style.text_color(rgb(theme.fg)))
                 .child("✎")
@@ -2242,7 +2390,7 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
                     .text_color(rgb(if branch_current {
                         theme.fg
                     } else {
-                        theme.muted
+                        secondary_text(theme)
                     }))
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(rgb(theme.surface)))
@@ -2275,7 +2423,7 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
             .items_center()
             .justify_between()
             .text_size(px(9.))
-            .text_color(rgb(theme.muted))
+            .text_color(rgb(secondary_text(theme)))
             .child("标签")
             .child(
                 gpui::div()
@@ -2300,7 +2448,7 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
                 .px_1()
                 .py_1()
                 .text_size(px(9.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .child("（无标签）"),
         );
     } else {
@@ -2316,7 +2464,7 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
                     .px_1()
                     .py_1()
                     .text_size(px(11.))
-                    .text_color(rgb(theme.muted))
+                    .text_color(rgb(secondary_text(theme)))
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.bg(rgb(theme.surface)))
                     .child(" ")
@@ -2328,7 +2476,7 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
                             ))
                             .px_1()
                             .text_size(px(10.))
-                            .text_color(rgb(theme.muted))
+                            .text_color(rgb(secondary_text(theme)))
                             .cursor(CursorStyle::PointingHand)
                             .hover(|style| style.text_color(rgb(theme.red)))
                             .child("✕")
@@ -2427,7 +2575,11 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
                         theme.overlay
                     }))
                     .text_size(px(10.))
-                    .text_color(rgb(if can_create { theme.bg } else { theme.muted }))
+                    .text_color(rgb(if can_create {
+                        theme.bg
+                    } else {
+                        secondary_text(theme)
+                    }))
                     .cursor(if can_create {
                         CursorStyle::PointingHand
                     } else {
@@ -2499,6 +2651,89 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
     let can_amend = !message.trim().is_empty() && !root.git_panel.busy && !conflicts;
     let dirty = has_dirty_tabs_under_repo(root, cx);
 
+    // 多选（>1 个已跟踪文件）时浮出批量操作条。
+    let batch_paths: Vec<String> = if root.git_panel.selected.len() > 1 {
+        selected_files(root, cx)
+            .into_iter()
+            .filter_map(|(_, row)| match row {
+                GitRow::File {
+                    display, untracked, ..
+                } if !untracked => Some(display),
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let batch_bar = (batch_paths.len() > 1).then(|| {
+        let count = batch_paths.len();
+        let stage_paths = batch_paths.clone();
+        let discard_paths = batch_paths.clone();
+        gpui::div()
+            .flex_shrink_0()
+            .px_2()
+            .py_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .bg(gpui::rgba(theme.blue << 8 | 0x20))
+            .border_b_1()
+            .border_color(rgb(theme.overlay))
+            .child(
+                gpui::div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.fg))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(format!("已选 {count} 个文件")),
+            )
+            .child(
+                gpui::div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        gpui::div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.blue))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|s| s.text_color(rgb(theme.fg)))
+                            .child("全部暂存")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    run_action(root, GitAction::Stage(stage_paths.clone()), cx);
+                                }),
+                            ),
+                    )
+                    .child(
+                        gpui::div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.red))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|s| s.text_color(rgb(theme.fg)))
+                            .child("丢弃")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    root.git_confirm = Some(GitConfirmState {
+                                        kind: GitConfirmKind::Discard(discard_paths.clone()),
+                                    });
+                                    window.focus(&root.modal_focus);
+                                    cx.notify();
+                                }),
+                            ),
+                    ),
+            )
+    });
+
     let mut staged_paths: Vec<String> = Vec::new();
     let mut unstaged_paths: Vec<String> = Vec::new();
     let mut untracked_paths: Vec<String> = Vec::new();
@@ -2529,18 +2764,59 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
         .border_color(rgb(theme.overlay))
         .child(
             gpui::div()
-                .text_size(px(11.))
-                .text_color(rgb(theme.muted))
-                .child(if staged_count == 0 {
-                    "提交消息（先把要提交的文件加入暂存区）".to_string()
-                } else {
-                    format!(
-                        "已暂存 {staged_count} 个文件 · +{} −{}，填写提交消息",
-                        staged_total.0, staged_total.1
-                    )
-                }),
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .min_w(px(0.))
+                .child(
+                    gpui::div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(11.))
+                        .text_color(rgb(secondary_text(theme)))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(if staged_count == 0 {
+                            "提交消息（先把要提交的文件加入暂存区）".to_string()
+                        } else {
+                            format!(
+                                "已暂存 {staged_count} 个文件 · +{} −{}",
+                                staged_total.0, staged_total.1
+                            )
+                        }),
+                )
+                .child(
+                    gpui::div()
+                        .flex_none()
+                        .text_size(px(10.))
+                        .text_color(rgb(secondary_text(theme)))
+                        .child("⌘⏎ 提交"),
+                ),
         )
-        .children(root.git_panel.commit_input.clone())
+        .child(
+            gpui::div()
+                // 固定高度 + 圆角边框：提交框是可编辑的多行 CodeEditor（根元素 size_full），
+                // 若外层不给高度会塌成 0 高、既看不见也点不到；点一下同时聚焦编辑器。
+                .h(px(76.))
+                .w_full()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(theme.overlay))
+                .bg(rgb(theme.code_bg))
+                .overflow_hidden()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if let Some(editor) = root.git_panel.commit_input.clone() {
+                            editor.read(cx).focus(window);
+                        }
+                    }),
+                )
+                .children(root.git_panel.commit_input.clone()),
+        )
         .child(
             gpui::div()
                 .flex()
@@ -2555,13 +2831,18 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                         .rounded(px(4.))
                         .border_1()
                         .border_color(rgb(theme.overlay))
-                        .text_color(rgb(if can_amend { theme.fg } else { theme.muted }))
+                        .text_color(rgb(if can_amend {
+                            theme.fg
+                        } else {
+                            secondary_text(theme)
+                        }))
                         .cursor(if can_amend {
                             CursorStyle::PointingHand
                         } else {
                             CursorStyle::Arrow
                         })
                         .when(!can_amend, |style| style.opacity(0.6))
+                        .when(can_amend, |style| style.hover(|h| h.bg(rgb(theme.body_bg))))
                         .child("修补上次")
                         .on_mouse_down(
                             MouseButton::Left,
@@ -2585,13 +2866,20 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                         } else {
                             rgb(theme.overlay)
                         })
-                        .text_color(rgb(if can_commit { theme.bg } else { theme.muted }))
+                        .text_color(rgb(if can_commit {
+                            theme.bg
+                        } else {
+                            secondary_text(theme)
+                        }))
                         .cursor(if can_commit {
                             CursorStyle::PointingHand
                         } else {
                             CursorStyle::Arrow
                         })
                         .when(!can_commit, |style| style.opacity(0.6))
+                        .when(can_commit, |style| {
+                            style.hover(|h| h.bg(gpui::rgba(theme.blue << 8 | 0xE6)))
+                        })
                         .child("提交")
                         .on_mouse_down(
                             MouseButton::Left,
@@ -2635,7 +2923,7 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
             .px_2()
             .py_1()
             .text_size(px(11.))
-            .text_color(rgb(theme.muted))
+            .text_color(rgb(secondary_text(theme)))
             .bg(rgb(theme.surface))
             .child("有未保存的编辑：Git 将使用磁盘内容。")
     });
@@ -2670,17 +2958,35 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
             gpui::div()
                 .p_3()
                 .text_size(px(11.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .child("读取中…"),
         );
     } else if rows.is_empty() {
-        list = list.child(
-            gpui::div()
-                .p_3()
-                .text_size(px(11.))
-                .text_color(rgb(theme.muted))
-                .child("工作区干净"),
-        );
+        // 过滤生效且无匹配时不能误报「工作区干净」。
+        let filtering = root
+            .git_panel
+            .changes_filter
+            .as_ref()
+            .is_some_and(|input| !input.read(cx).content().trim().is_empty());
+        list = list.child(empty_state(
+            theme,
+            if filtering { "⌕" } else { "✓" },
+            if filtering {
+                secondary_text(theme)
+            } else {
+                theme.green
+            },
+            if filtering {
+                "没有匹配的文件"
+            } else {
+                "工作区干净"
+            },
+            if filtering {
+                "换个关键词，或清除过滤"
+            } else {
+                "没有未提交的改动"
+            },
+        ));
     } else {
         for (index, row) in rows.into_iter().enumerate() {
             match row {
@@ -2706,16 +3012,28 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                             .pt_2()
                             .pb_1()
                             .text_size(px(11.))
-                            .text_color(rgb(theme.muted))
-                            .bg(rgb(theme.surface))
+                            .text_color(rgb(secondary_text(theme)))
+                            .border_b_1()
+                            .border_color(rgb(theme.overlay))
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_between()
                             .min_w(px(0.))
                             .overflow_hidden()
-                            .child(label)
+                            .child(
+                                gpui::div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(label),
+                            )
                             .child({
-                                let mut acts = gpui::div().flex_none().items_center().gap_1();
+                                let mut acts =
+                                    gpui::div().flex().flex_none().items_center().gap_1();
                                 let stage_paths = paths.clone();
                                 acts = acts.child(
                                     gpui::div()
@@ -2788,12 +3106,15 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                         gpui::div()
                             .id(row_id)
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
                             .gap_1()
                             .min_w(px(0.))
                             .overflow_hidden()
                             .px_2()
                             .py(px(4.))
+                            .border_b_1()
+                            .border_color(rgb(theme.overlay))
                             .cursor(CursorStyle::PointingHand)
                             .bg(if selected {
                                 gpui::rgba(theme.blue << 8 | 0x2e)
@@ -2801,119 +3122,146 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                 rgb(theme.surface)
                             })
                             .hover(|style| style.bg(rgb(theme.body_bg)))
+                            .group("git-row")
                             .child(
                                 gpui::div()
                                     .w(px(14.))
                                     .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(color))
                                     .child(letter.to_string()),
                             )
                             .child(
                                 gpui::div()
-                                    .flex()
-                                    .flex_col()
+                                    .id(ElementId::Name(
+                                        format!("git-row-path-{index}").into(),
+                                    ))
                                     .flex_1()
                                     .min_w(px(0.))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme.fg))
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .tooltip(nn_ui::simple_tooltip(text.clone(), theme))
+                                    .child(text),
+                            )
+                            .children(stats.map(|(added, removed)| {
+                                gpui::div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_none()
+                                    .text_size(px(10.))
                                     .child(
                                         gpui::div()
-                                            .id(ElementId::Name(
-                                                format!("git-row-path-{index}").into(),
-                                            ))
-                                            .text_size(px(12.))
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .tooltip(nn_ui::simple_tooltip(text.clone(), theme))
-                                            .child(text),
+                                            .text_color(rgb(theme.green))
+                                            .child(format!("+{added}")),
                                     )
-                                    .children(
-                                        // 行数/已暂存下移到第二行，主行留给「路径 + 操作」。
-                                        (staged || stats.is_some()).then(|| {
-                                            gpui::div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .min_w(px(0.))
-                                                .overflow_hidden()
-                                                .children(staged.then(|| {
-                                                    gpui::div()
-                                                        .flex_none()
-                                                        .text_size(px(9.))
-                                                        .text_color(rgb(theme.muted))
-                                                        .child("已暂存")
-                                                }))
-                                                .children(stats.map(|(added, removed)| {
-                                                    gpui::div()
-                                                        .flex_none()
-                                                        .text_size(px(9.))
-                                                        .text_color(rgb(theme.muted))
-                                                        .child(format!("+{added} −{removed}"))
-                                                }))
-                                        }),
-                                    ),
-                            )
+                                    .child(
+                                        gpui::div()
+                                            .text_color(rgb(theme.red))
+                                            .child(format!("−{removed}")),
+                                    )
+                            }))
                             .child({
-                                // 快捷暂存 / 取消暂存（紧凑单按钮，其余操作收进 ⋯ 菜单）
+                                // 行尾操作区：固定 46px 宽，默认半透明，悬停整行时变实（不回流）。
                                 let path = path_for_diff.clone();
-                                let (label, color) = if staged {
-                                    ("取消", theme.muted)
-                                } else {
-                                    ("暂存", theme.blue)
-                                };
-                                action_button(
-                                    theme,
-                                    label,
-                                    color,
-                                    cx,
-                                    move |root, _, _window, cx| {
-                                        let action = if staged {
-                                            GitAction::Unstage(vec![path.clone()])
-                                        } else {
-                                            GitAction::Stage(vec![path.clone()])
-                                        };
-                                        run_action(root, action, cx);
-                                    },
-                                )
-                            })
-                            .child({
-                                // ⋯ 更多：打开该行右键菜单（丢弃/忽略/预览/打开/复制）
+                                let stage_label = if staged { "取消暂存" } else { "暂存" };
+                                let stage_glyph = if staged { "−" } else { "＋" };
+                                let stage_color = if staged { secondary_text(theme) } else { theme.blue };
                                 let menu_display = path_for_diff.clone();
                                 let menu_abs = abs.clone();
                                 let menu_staged = staged;
                                 let menu_untracked = untracked;
                                 let menu_index = index;
                                 gpui::div()
-                                    .id(ElementId::Name(format!("git-row-more-{index}").into()))
-                                    .px_1()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme.muted))
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(|style| style.text_color(rgb(theme.fg)))
-                                    .child("⋯")
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(
-                                            move |root, event: &MouseDownEvent, window, cx| {
-                                                cx.stop_propagation();
-                                                select_row(root, menu_index, false, false, cx);
-                                                open_git_row_menu(
-                                                    root,
-                                                    event.position,
-                                                    menu_display.clone(),
-                                                    menu_abs.clone(),
-                                                    menu_staged,
-                                                    menu_untracked,
-                                                    menu_index,
-                                                    window,
-                                                    cx,
-                                                );
-                                            },
-                                        ),
+                                    .flex_none()
+                                    .w(px(46.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap_1()
+                                    .opacity(0.4)
+                                    .group_hover("git-row", |s| s.opacity(1.0))
+                                    .child(
+                                        gpui::div()
+                                            .id(ElementId::Name(format!(
+                                                "git-row-stage-{index}"
+                                            )
+                                            .into()))
+                                            .w(px(20.))
+                                            .h(px(20.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(3.))
+                                            .text_size(px(12.))
+                                            .text_color(rgb(stage_color))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .hover(|s| s.bg(rgb(theme.body_bg)))
+                                            .tooltip(nn_ui::simple_tooltip(stage_label, theme))
+                                            .child(stage_glyph)
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |root, _: &MouseDownEvent, _window, cx| {
+                                                        cx.stop_propagation();
+                                                        let action = if staged {
+                                                            GitAction::Unstage(vec![path.clone()])
+                                                        } else {
+                                                            GitAction::Stage(vec![path.clone()])
+                                                        };
+                                                        run_action(root, action, cx);
+                                                    },
+                                                ),
+                                            ),
+                                    )
+                                    .child(
+                                        gpui::div()
+                                            .id(ElementId::Name(format!(
+                                                "git-row-more-{index}"
+                                            )
+                                            .into()))
+                                            .w(px(20.))
+                                            .h(px(20.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(3.))
+                                            .text_size(px(12.))
+                                            .text_color(rgb(secondary_text(theme)))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .hover(|s| s.text_color(rgb(theme.fg)))
+                                            .tooltip(nn_ui::simple_tooltip("更多操作", theme))
+                                            .child("⋯")
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |root, event: &MouseDownEvent, window, cx| {
+                                                        cx.stop_propagation();
+                                                        select_row(root, menu_index, false, false, cx);
+                                                        open_git_row_menu(
+                                                            root,
+                                                            event.position,
+                                                            menu_display.clone(),
+                                                            menu_abs.clone(),
+                                                            menu_staged,
+                                                            menu_untracked,
+                                                            menu_index,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ),
+                                            ),
                                     )
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |root, event: &MouseDownEvent, _, cx| {
+                                    // 按住 Ctrl / Shift 时只更新多选，不打开 diff（否则无法框选批量操作）。
+                                    let multi = event.modifiers.shift || event.modifiers.control;
                                     select_row(
                                         root,
                                         index,
@@ -2921,6 +3269,9 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                         event.modifiers.control,
                                         cx,
                                     );
+                                    if multi {
+                                        return;
+                                    }
                                     if untracked {
                                         // 未跟踪文件没有 HEAD 差异：直接在编辑区打开。
                                         let _ = root.open_path(abs_for_open.clone(), cx);
@@ -2968,39 +3319,8 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
         .children(filter_bar)
         .children(conflict_bar)
         .children(dirty_bar)
+        .children(batch_bar)
         .child(list)
-        .children(Some({
-            let staged = root
-                .git_panel
-                .status
-                .as_ref()
-                .map(|status| status.staged_count())
-                .unwrap_or(0);
-            let unstaged = root
-                .git_panel
-                .status
-                .as_ref()
-                .map(|status| status.unstaged_count())
-                .unwrap_or(0);
-            let untracked = root
-                .git_panel
-                .status
-                .as_ref()
-                .map(|status| status.untracked_count())
-                .unwrap_or(0);
-            gpui::div()
-                .h(px(20.))
-                .px_2()
-                .flex()
-                .items_center()
-                .gap_3()
-                .text_size(px(9.))
-                .text_color(rgb(theme.muted))
-                .child(format!("已暂存 {staged}"))
-                .child(format!("更改 {unstaged}"))
-                .child(format!("未跟踪 {untracked}"))
-                .child("M 修改 · A 新增 · D 删除 · ? 未跟踪")
-        }))
         .into_any_element()
 }
 
@@ -3029,6 +3349,47 @@ pub(super) fn filtered_log(root: &Root, cx: &mut gpui::Context<Root>) -> Vec<Log
         .collect()
 }
 
+/// 计算某条历史在滚动容器里的**子元素下标**（`ScrollHandle::scroll_to_item` 按直接子元素计）。
+///
+/// 列表直接子元素顺序 = [过滤框(可选)] + 每条记录前的「日期分组头」(按需) + 记录行本身，
+/// 末尾可能还有「加载更多」按钮（不影响前面下标）。这里用与渲染循环**同一份**数据
+/// （过滤后的 entries + `day_label`）复算，避免映射与渲染漂移。
+fn history_row_child_index(
+    entries: &[LogEntry],
+    filter_present: bool,
+    selected: usize,
+) -> Option<usize> {
+    if selected >= entries.len() {
+        return None;
+    }
+    let mut child = if filter_present { 1 } else { 0 };
+    let mut last_day: Option<String> = None;
+    for (i, entry) in entries.iter().enumerate() {
+        let day = day_label(&entry.author_date_iso);
+        if last_day.as_deref() != Some(day.as_str()) {
+            last_day = Some(day);
+            child += 1; // 日期分组头
+        }
+        if i == selected {
+            return Some(child);
+        }
+        child += 1; // 记录行
+    }
+    None
+}
+
+/// 当前选中历史行在滚动容器里的子元素下标（供键盘上下滚动入视野用）。
+pub(super) fn history_selected_child_index(
+    root: &Root,
+    cx: &mut gpui::Context<Root>,
+) -> Option<usize> {
+    let selected = root.git_panel.history_selected?;
+    let entries = filtered_log(root, cx);
+    // 过滤框存在当且仅当：过滤词输入框已创建，或列表非空（渲染时会补建）。
+    let filter_present = root.git_panel.history_filter.is_some() || !root.git_panel.log.is_empty();
+    history_row_child_index(&entries, filter_present, selected)
+}
+
 fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElement {
     if root.git_panel.commit_detail.is_some() {
         return render_commit_detail(root, cx);
@@ -3050,7 +3411,7 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
-        .track_scroll(&root.git_panel.scroll)
+        .track_scroll(&root.git_panel.history_scroll)
         .track_focus(&root.git_list_focus)
         .key_context("GitList")
         .on_mouse_down(
@@ -3075,9 +3436,9 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
         );
         root.git_panel.history_filter = Some(filter.clone());
         root.git_panel.filter_subs.push(sub);
-        list = list.child(gpui::div().px_2().pt_2().child(filter));
+        list = list.child(gpui::div().flex_shrink_0().px_2().pt_2().child(filter));
     } else if let Some(filter) = root.git_panel.history_filter.clone() {
-        list = list.child(gpui::div().px_2().pt_2().child(filter));
+        list = list.child(gpui::div().flex_shrink_0().px_2().pt_2().child(filter));
     }
 
     if loading && all.is_empty() {
@@ -3085,21 +3446,25 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
             gpui::div()
                 .p_3()
                 .text_size(px(11.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .child("读取历史…"),
         );
     } else if entries.is_empty() {
-        list = list.child(
-            gpui::div()
-                .p_3()
-                .text_size(px(11.))
-                .text_color(rgb(theme.muted))
-                .child(if all.is_empty() {
-                    "暂无提交"
-                } else {
-                    "没有匹配的提交"
-                }),
-        );
+        list = list.child(empty_state(
+            theme,
+            "○",
+            secondary_text(theme),
+            if all.is_empty() {
+                "暂无提交"
+            } else {
+                "没有匹配的提交"
+            },
+            if all.is_empty() {
+                "这个仓库还没有历史记录"
+            } else {
+                "换个关键词试试"
+            },
+        ));
     } else {
         let mut last_day: Option<String> = None;
         for (index, entry) in entries.iter().enumerate() {
@@ -3108,12 +3473,15 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                 last_day = Some(day.clone());
                 list = list.child(
                     gpui::div()
+                        .flex_shrink_0()
                         .px_2()
                         .pt_2()
                         .pb_1()
-                        .text_size(px(10.))
-                        .text_color(rgb(theme.muted))
-                        .bg(rgb(theme.surface))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(secondary_text(theme)))
+                        .border_b_1()
+                        .border_color(rgb(theme.overlay))
                         .child(day),
                 );
             }
@@ -3121,44 +3489,109 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                 .git_panel
                 .history_selected
                 .is_some_and(|sel| sel == index);
-            let hash_for_copy = entry.id.clone();
-            let hash_cp = entry.id.clone();
-            let hash_rev = entry.id.clone();
             let entry_for_detail = entry.clone();
             let subject = entry.subject.clone();
+            let subject_for_menu = entry.subject.clone();
+            let id_for_menu = entry.id.clone();
             let refs = entry.refs.clone();
-            let dt = format_datetime(&entry.author_date_iso);
+            // 主题行前缀：最多两枚 ref 徽章，其余收进「+N」。
+            let mut chips = gpui::div().flex().items_start().gap_1().flex_none();
+            for r in refs.iter().take(2) {
+                let (label, is_head, is_tag) = ref_display(r);
+                let color = if is_head {
+                    theme.blue
+                } else if is_tag {
+                    theme.green
+                } else {
+                    secondary_text(theme)
+                };
+                chips = chips.child(
+                    gpui::div()
+                        .flex_none()
+                        .max_w(px(84.))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .px_1()
+                        .rounded(px(3.))
+                        .text_size(px(10.))
+                        .bg(rgb(theme.body_bg))
+                        .text_color(rgb(color))
+                        .child(label.to_string()),
+                );
+            }
+            if refs.len() > 2 {
+                chips = chips.child(
+                    gpui::div()
+                        .flex_none()
+                        .text_size(px(10.))
+                        .text_color(rgb(secondary_text(theme)))
+                        .child(format!("+{}", refs.len() - 2)),
+                );
+            }
+            // 悬浮提示：全文主题 + 作者 + 完整时间 + 全部 ref + 右键操作指引（可发现性兜底）。
+            let mut tip = format!(
+                "{} · {}",
+                entry.author_name,
+                format_datetime(&entry.author_date_iso)
+            );
+            if !refs.is_empty() {
+                tip.push('\n');
+                tip.push_str(&refs.join("  "));
+            }
+            tip.push_str("\n右键查看操作菜单");
             list = list.child(
                 gpui::div()
                     .id(ElementId::Name(format!("git-log-{}", entry.id).into()))
                     .flex()
                     .flex_col()
+                    .flex_shrink_0()
                     .gap(px(2.))
                     .min_w(px(0.))
                     .overflow_hidden()
                     .px_2()
                     .py(px(4.))
+                    .border_b_1()
+                    .border_color(rgb(theme.overlay))
                     .cursor(CursorStyle::PointingHand)
                     .bg(if selected {
                         gpui::rgba(theme.blue << 8 | 0x33)
                     } else {
                         rgb(theme.surface)
                     })
-                    .hover(|style| style.bg(rgb(theme.body_bg)))
-                    // 主题独占一行并允许换行：窄侧栏下也能看全。
+                    // 选中行悬停时保留蓝色选中底，避免「一悬停选中态就消失」。
+                    .hover(move |style| {
+                        style.bg(if selected {
+                            gpui::rgba(theme.blue << 8 | 0x4d)
+                        } else {
+                            rgb(theme.body_bg)
+                        })
+                    })
+                    // 第一行：ref 徽章前缀 + 提交主题（两行封顶、超长省略号，绝不字中截断）。
                     .child(
                         gpui::div()
-                            .id(ElementId::Name(
-                                format!("git-log-subject-{}", entry.id).into(),
-                            ))
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.fg))
-                            .max_h(px(32.))
+                            .flex()
+                            .items_start()
+                            .gap_1()
+                            .min_w(px(0.))
                             .overflow_hidden()
-                            .tooltip(nn_ui::simple_tooltip(subject.clone(), theme))
-                            .child(subject),
+                            .child(chips)
+                            .child(
+                                gpui::div()
+                                    .id(ElementId::Name(
+                                        format!("git-log-subject-{}", entry.id).into(),
+                                    ))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(13.))
+                                    .text_color(rgb(theme.fg))
+                                    .line_clamp(2)
+                                    .text_ellipsis()
+                                    .tooltip(nn_ui::simple_tooltip(tip, theme))
+                                    .child(subject),
+                            ),
                     )
-                    // 信息行：哈希 · 作者/时间 [ref] +N−M [操作]
+                    // 第二行：短哈希 · 作者/时间 + 行数增减（作者·时间为唯一可伸缩项）。
                     .child(
                         gpui::div()
                             .flex()
@@ -3172,8 +3605,8 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                         format!("git-log-hash-{}", entry.id).into(),
                                     ))
                                     .flex_none()
-                                    .text_size(px(9.))
-                                    .text_color(rgb(theme.muted))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(secondary_text(theme)))
                                     .whitespace_nowrap()
                                     .tooltip(nn_ui::simple_tooltip(entry.short_id.clone(), theme))
                                     .child(entry.short_id.clone()),
@@ -3182,111 +3615,51 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                 gpui::div()
                                     .flex_1()
                                     .min_w(px(0.))
-                                    .text_size(px(9.))
-                                    .text_color(rgb(theme.muted))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(secondary_text(theme)))
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .child(format!("{} · {}", entry.author_name, dt)),
+                                    .child(format!(
+                                        "{} · {}",
+                                        entry.author_name,
+                                        short_time(&entry.author_date_iso)
+                                    )),
                             )
-                            .children(refs.first().map(|first| {
+                            .children((entry.added > 0).then(|| {
                                 gpui::div()
                                     .flex_none()
-                                    .max_w(px(56.))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .px_1()
-                                    .rounded(px(3.))
-                                    .text_size(px(9.))
-                                    .bg(rgb(theme.body_bg))
-                                    .text_color(rgb(theme.muted))
-                                    .child(first.clone())
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.green))
+                                    .child(format!("+{}", entry.added))
                             }))
-                            .children((entry.added + entry.removed > 0).then(|| {
+                            .children((entry.removed > 0).then(|| {
                                 gpui::div()
                                     .flex_none()
-                                    .text_size(px(9.))
-                                    .text_color(rgb(if entry.added > 0 {
-                                        theme.green
-                                    } else {
-                                        theme.red
-                                    }))
-                                    .child(format!("+{} −{}", entry.added, entry.removed))
-                            }))
-                            .child(
-                                gpui::div().flex_none().items_center().gap_1().children([
-                                    gpui::div()
-                                        .id(ElementId::Name(
-                                            format!("git-copy-hash-{}", entry.id).into(),
-                                        ))
-                                        .text_size(px(10.))
-                                        .text_color(rgb(theme.muted))
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(|style| style.text_color(rgb(theme.fg)))
-                                        .child("⧉")
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    hash_for_copy.clone(),
-                                                ));
-                                                root.git_panel.footer =
-                                                    Some("已复制提交哈希".into());
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    gpui::div()
-                                        .id(ElementId::Name(
-                                            format!("git-cherry-pick-{}", entry.id).into(),
-                                        ))
-                                        .text_size(px(10.))
-                                        .text_color(rgb(theme.blue))
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(|style| style.text_color(rgb(theme.fg)))
-                                        .child("⤴")
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                root.git_panel.history_selected = Some(index);
-                                                run_action(
-                                                    root,
-                                                    GitAction::CherryPick(hash_cp.clone()),
-                                                    cx,
-                                                );
-                                            }),
-                                        ),
-                                    gpui::div()
-                                        .id(ElementId::Name(
-                                            format!("git-revert-{}", entry.id).into(),
-                                        ))
-                                        .text_size(px(10.))
-                                        .text_color(rgb(theme.red))
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(|style| style.text_color(rgb(theme.fg)))
-                                        .child("↺")
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                root.git_panel.history_selected = Some(index);
-                                                run_action(
-                                                    root,
-                                                    GitAction::Revert(hash_rev.clone()),
-                                                    cx,
-                                                );
-                                            }),
-                                        ),
-                                ]),
-                            ),
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.red))
+                                    .child(format!("−{}", entry.removed))
+                            })),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |root, _: &MouseDownEvent, _, cx| {
                             root.git_panel.history_selected = Some(index);
                             open_commit_detail(root, entry_for_detail.clone(), cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |root, event: &MouseDownEvent, window, cx| {
+                            root.git_panel.history_selected = Some(index);
+                            open_commit_menu(
+                                root,
+                                event.position,
+                                id_for_menu.clone(),
+                                subject_for_menu.clone(),
+                                window,
+                                cx,
+                            );
                         }),
                     ),
             );
@@ -3297,26 +3670,32 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
     let limit = root.git_panel.log_limit;
     if !loading && total >= limit && limit < 500 {
         list = list.child(
-            gpui::div().px_2().py_2().flex().justify_center().child(
-                gpui::div()
-                    .id("git-load-more")
-                    .px_2()
-                    .py_1()
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(rgb(theme.overlay))
-                    .text_size(px(11.))
-                    .text_color(rgb(theme.muted))
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|style| style.text_color(rgb(theme.fg)))
-                    .child(format!("加载更多（已显示 {total}）"))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|root, _: &MouseDownEvent, _, cx| {
-                            load_more_history(root, cx);
-                        }),
-                    ),
-            ),
+            gpui::div()
+                .flex_shrink_0()
+                .px_2()
+                .py_2()
+                .flex()
+                .justify_center()
+                .child(
+                    gpui::div()
+                        .id("git-load-more")
+                        .px_2()
+                        .py_1()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(rgb(theme.overlay))
+                        .text_size(px(11.))
+                        .text_color(rgb(secondary_text(theme)))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.text_color(rgb(theme.fg)))
+                        .child(format!("加载更多（已显示 {total}）"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                                load_more_history(root, cx);
+                            }),
+                        ),
+                ),
         );
     }
 
@@ -3334,11 +3713,17 @@ fn render_stash(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEleme
         .flex_1()
         .min_h(px(0.))
         .overflow_y_scroll()
-        .track_scroll(&root.git_panel.scroll);
+        .track_scroll(&root.git_panel.stash_scroll);
 
     let include_untracked = root.git_panel.stash_include_untracked;
+    let clean = root
+        .git_panel
+        .status
+        .as_ref()
+        .is_some_and(|s| s.staged_count() + s.unstaged_count() + s.untracked_count() == 0);
     list = list.child(
         gpui::div()
+            .flex_shrink_0()
             .p_2()
             .border_b_1()
             .border_color(rgb(theme.overlay))
@@ -3351,16 +3736,38 @@ fn render_stash(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEleme
                     .px_2()
                     .py_1()
                     .rounded(px(4.))
-                    .bg(rgb(theme.blue))
+                    .bg(if clean {
+                        rgb(theme.overlay)
+                    } else {
+                        rgb(theme.blue)
+                    })
                     .text_size(px(11.))
-                    .text_color(rgb(theme.bg))
-                    .cursor(CursorStyle::PointingHand)
+                    .text_color(rgb(if clean {
+                        secondary_text(theme)
+                    } else {
+                        theme.bg
+                    }))
+                    .cursor(if clean {
+                        CursorStyle::Arrow
+                    } else {
+                        CursorStyle::PointingHand
+                    })
+                    .when(!clean, |s| {
+                        s.hover(|h| h.bg(gpui::rgba(theme.blue << 8 | 0xE6)))
+                    })
                     .flex()
                     .justify_center()
-                    .child("保存当前改动到 stash")
+                    .child(if clean {
+                        "工作区干净，无需保存"
+                    } else {
+                        "保存当前改动到 stash"
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                            if clean {
+                                return;
+                            }
                             run_action(
                                 root,
                                 GitAction::StashPush {
@@ -3379,7 +3786,7 @@ fn render_stash(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEleme
                     .items_center()
                     .gap_1()
                     .text_size(px(10.))
-                    .text_color(rgb(theme.muted))
+                    .text_color(rgb(secondary_text(theme)))
                     .cursor(CursorStyle::PointingHand)
                     .child(if include_untracked { "☑" } else { "☐" })
                     .child("含未跟踪文件（-u）")
@@ -3395,132 +3802,127 @@ fn render_stash(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEleme
     );
 
     if stashes.is_empty() {
-        list = list.child(
-            gpui::div()
-                .p_3()
-                .text_size(px(11.))
-                .text_color(rgb(theme.muted))
-                .child("没有 stash 记录"),
-        );
+        list = list.child(empty_state(
+            theme,
+            "⌥",
+            secondary_text(theme),
+            "没有 stash 记录",
+            "把当前改动保存到 stash 以便稍后恢复",
+        ));
     } else {
         for entry in stashes {
             let selector = entry.selector.clone();
-            let selector_for_delete = selector.clone();
             let selector_apply = selector.clone();
-            let selector_preview = selector.clone();
+            let message = entry.message.clone();
+            let message_for_tip = message.clone();
             list = list.child(
                 gpui::div()
                     .id(ElementId::Name(
                         format!("git-stash-{}", entry.selector).into(),
                     ))
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .gap(px(4.))
                     .px_2()
-                    .py_1()
+                    .py(px(5.))
                     .border_b_1()
                     .border_color(rgb(theme.overlay))
+                    // 第一行：stash 消息独占整行，四个操作不再挤压它。
+                    .child(
+                        gpui::div()
+                            .id(ElementId::Name(
+                                format!("git-stash-msg-{}", entry.selector).into(),
+                            ))
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.fg))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .tooltip(nn_ui::simple_tooltip(message_for_tip, theme))
+                            .child(message),
+                    )
+                    // 第二行：selector · 相对时间（左，可伸缩）+ 操作按钮（右，紧凑）。
                     .child(
                         gpui::div()
                             .flex()
-                            .flex_col()
-                            .flex_1()
+                            .items_center()
+                            .gap_1()
                             .min_w(px(0.))
+                            .overflow_hidden()
                             .child(
                                 gpui::div()
-                                    .text_size(px(11.))
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(10.))
+                                    .text_color(rgb(secondary_text(theme)))
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .child(entry.message.clone()),
+                                    .child(format!("{} · {}", entry.selector, entry.relative_time)),
                             )
                             .child(
                                 gpui::div()
-                                    .text_size(px(9.))
-                                    .text_color(rgb(theme.muted))
-                                    .child(format!("{} · {}", entry.selector, entry.relative_time)),
-                            ),
-                    )
-                    .child(
-                        gpui::div()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(rgb(theme.overlay))
-                            .text_size(px(10.))
-                            .text_color(rgb(theme.blue))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.bg(rgb(theme.body_bg)))
-                            .child("应用")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                    run_action(
-                                        root,
-                                        GitAction::StashApply(selector_apply.clone()),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                    )
-                    .child(
-                        gpui::div()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(3.))
-                            .text_size(px(10.))
-                            .text_color(rgb(theme.blue))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.bg(rgb(theme.body_bg)))
-                            .child("预览")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                    open_stash_preview(root, selector_preview.clone(), cx);
-                                }),
-                            ),
-                    )
-                    .child(
-                        gpui::div()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(3.))
-                            .border_1()
-                            .border_color(rgb(theme.overlay))
-                            .text_size(px(10.))
-                            .text_color(rgb(theme.blue))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.bg(rgb(theme.body_bg)))
-                            .child("恢复")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                    run_action(root, GitAction::StashPop(selector.clone()), cx);
-                                }),
-                            ),
-                    )
-                    .child(
-                        gpui::div()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(3.))
-                            .text_size(px(10.))
-                            .text_color(rgb(theme.muted))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.text_color(rgb(theme.red)))
-                            .child("删除")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                    root.git_confirm = Some(GitConfirmState {
-                                        kind: GitConfirmKind::StashDrop(
-                                            selector_for_delete.clone(),
+                                    .flex_none()
+                                    .px_1()
+                                    .py(px(1.))
+                                    .rounded(px(3.))
+                                    .border_1()
+                                    .border_color(rgb(theme.overlay))
+                                    .text_size(px(10.))
+                                    .text_color(rgb(theme.blue))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|style| style.bg(rgb(theme.body_bg)))
+                                    .child("应用")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                            run_action(
+                                                root,
+                                                GitAction::StashApply(selector_apply.clone()),
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                            )
+                            .child({
+                                // ⋯：预览 / 恢复 / 删除 收进菜单，「应用」作为常驻主操作留在行内。
+                                let menu_selector = selector.clone();
+                                gpui::div()
+                                    .id(ElementId::Name(
+                                        format!("git-stash-more-{}", entry.selector).into(),
+                                    ))
+                                    .flex_none()
+                                    .w(px(20.))
+                                    .h(px(20.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(3.))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(secondary_text(theme)))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|style| {
+                                        style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg))
+                                    })
+                                    .tooltip(nn_ui::simple_tooltip("更多操作", theme))
+                                    .child("⋯")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(
+                                            move |root, event: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                open_stash_menu(
+                                                    root,
+                                                    event.position,
+                                                    menu_selector.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
                                         ),
-                                    });
-                                    cx.notify();
-                                }),
-                            ),
+                                    )
+                            }),
                     ),
             );
         }
@@ -3569,6 +3971,8 @@ fn render_commit_detail(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::
                 ))
                 .child(
                     gpui::div()
+                        .flex_1()
+                        .min_w(px(0.))
                         .text_size(px(12.))
                         .text_color(rgb(theme.fg))
                         .whitespace_nowrap()
@@ -3581,7 +3985,7 @@ fn render_commit_detail(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::
             gpui::div().flex().gap_1().children([
                 gpui::div()
                     .text_size(px(10.))
-                    .text_color(rgb(theme.muted))
+                    .text_color(rgb(secondary_text(theme)))
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.text_color(rgb(theme.fg)))
                     .child("⧉ 主题")
@@ -3597,7 +4001,7 @@ fn render_commit_detail(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::
                     ),
                 gpui::div()
                     .text_size(px(10.))
-                    .text_color(rgb(theme.muted))
+                    .text_color(rgb(secondary_text(theme)))
                     .cursor(CursorStyle::PointingHand)
                     .hover(|style| style.text_color(rgb(theme.fg)))
                     .child("⧉ 作者")
@@ -3628,7 +4032,10 @@ fn render_commit_detail(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::
         .child(
             gpui::div()
                 .text_size(px(10.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
                 .child(format!(
                     "{} · {} {} · +{} −{}",
                     entry.short_id,
@@ -3642,13 +4049,20 @@ fn render_commit_detail(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::
             gpui::div()
                 .flex()
                 .gap_1()
+                .min_w(px(0.))
+                .overflow_hidden()
                 .children(entry.refs.iter().map(|r| {
                     gpui::div()
+                        .flex_none()
+                        .max_w(px(160.))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .text_ellipsis()
                         .px_1()
                         .rounded(px(3.))
                         .bg(rgb(theme.surface))
                         .text_size(px(9.))
-                        .text_color(rgb(theme.muted))
+                        .text_color(rgb(secondary_text(theme)))
                         .child(r.clone())
                 }))
         }));
@@ -3675,7 +4089,7 @@ fn render_commit_detail(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::
             gpui::div()
                 .p_3()
                 .text_size(px(11.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .child("读取改动文件…"),
         );
     } else if let Some(error) = error {
@@ -3691,7 +4105,7 @@ fn render_commit_detail(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::
             gpui::div()
                 .p_3()
                 .text_size(px(11.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .child("该提交没有文本改动（可能是合并或二进制）"),
         );
     } else {
@@ -3709,6 +4123,7 @@ fn render_commit_detail(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::
                 gpui::div()
                     .id(ElementId::Name(format!("git-commit-file-{path}").into()))
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_2()
                     .px_2()
@@ -3720,6 +4135,7 @@ fn render_commit_detail(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::
                             .flex_1()
                             .min_w(px(0.))
                             .text_size(px(11.))
+                            .text_color(rgb(theme.fg))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
@@ -3728,7 +4144,7 @@ fn render_commit_detail(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::
                     .child(
                         gpui::div()
                             .text_size(px(10.))
-                            .text_color(rgb(theme.muted))
+                            .text_color(rgb(secondary_text(theme)))
                             .child(if binary {
                                 "二进制".to_string()
                             } else {
@@ -3788,6 +4204,7 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
         .track_scroll(&scroll);
 
     let ignore = root.git_panel.diff_ignore_whitespace;
+    let wrap = root.git_panel.diff_wrap;
     list = list.child(
         gpui::div()
             .px_2()
@@ -3796,10 +4213,12 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
             .items_center()
             .justify_between()
             .text_size(px(11.))
-            .text_color(rgb(theme.muted))
+            .text_color(rgb(secondary_text(theme)))
             .bg(rgb(theme.body_bg))
             .child(
                 gpui::div()
+                    .flex_1()
+                    .min_w(px(0.))
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
@@ -3812,27 +4231,63 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                     .gap_1()
                     .child(
                         gpui::div()
-                            .px_1()
-                            .py_1()
-                            .rounded(px(3.))
+                            .h(px(20.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(if wrap {
+                                rgb(theme.blue)
+                            } else {
+                                rgb(theme.overlay)
+                            })
+                            .bg(if wrap {
+                                gpui::rgba(theme.blue << 8 | 0x30)
+                            } else {
+                                rgb(theme.surface)
+                            })
+                            .text_size(px(11.))
+                            .text_color(if wrap {
+                                rgb(theme.blue)
+                            } else {
+                                rgb(secondary_text(theme))
+                            })
+                            .cursor(CursorStyle::PointingHand)
+                            .child("换行")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                                    toggle_diff_wrap(root, cx);
+                                }),
+                            ),
+                    )
+                    .child(
+                        gpui::div()
+                            .h(px(20.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
                             .border_1()
                             .border_color(if ignore {
                                 rgb(theme.blue)
                             } else {
                                 rgb(theme.overlay)
                             })
-                            .text_size(px(9.))
+                            .bg(if ignore {
+                                gpui::rgba(theme.blue << 8 | 0x30)
+                            } else {
+                                rgb(theme.surface)
+                            })
+                            .text_size(px(11.))
                             .text_color(if ignore {
                                 rgb(theme.blue)
                             } else {
-                                rgb(theme.muted)
+                                rgb(secondary_text(theme))
                             })
                             .cursor(CursorStyle::PointingHand)
-                            .child(if ignore {
-                                "忽略空白 ✓"
-                            } else {
-                                "忽略空白"
-                            })
+                            .child("忽略空白")
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|root, _: &MouseDownEvent, _, cx| {
@@ -3842,10 +4297,17 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                     )
                     .child(
                         gpui::div()
-                            .text_size(px(9.))
-                            .text_color(rgb(theme.muted))
+                            .h(px(20.))
+                            .px(px(8.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(rgb(theme.overlay))
+                            .text_size(px(11.))
+                            .text_color(rgb(secondary_text(theme)))
                             .cursor(CursorStyle::PointingHand)
-                            .hover(|style| style.text_color(rgb(theme.fg)))
+                            .hover(|style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)))
                             .child("⧉ 复制")
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -3876,7 +4338,7 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
             gpui::div()
                 .p_3()
                 .text_size(px(11.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .child("读取差异…"),
         );
     } else if let Some(error) = error {
@@ -3892,7 +4354,7 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
             gpui::div()
                 .p_3()
                 .text_size(px(11.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .child("没有可显示的差异（二进制或未改动）"),
         );
     } else {
@@ -3900,6 +4362,7 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
         'files: for (file_index, file) in files.iter().enumerate() {
             list = list.child(
                 gpui::div()
+                    .flex_shrink_0()
                     .px_2()
                     .py_1()
                     .text_size(px(11.))
@@ -3912,6 +4375,7 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
             for (hunk_index, hunk) in file.hunks.iter().enumerate() {
                 // hunk 头 + 逐块暂存 / 取消暂存（仅工作区 / 暂存区 diff）。
                 let mut hunk_header = gpui::div()
+                    .flex_shrink_0()
                     .px_2()
                     .py_1()
                     .flex()
@@ -3919,7 +4383,7 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                     .justify_between()
                     .bg(rgb(theme.body_bg))
                     .text_size(px(10.))
-                    .text_color(rgb(theme.muted))
+                    .text_color(rgb(secondary_text(theme)))
                     .child(format!(
                         "@@ -{},{} +{},{} @@",
                         hunk.old_start,
@@ -3997,6 +4461,7 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                                 .bg(rgb(theme.blue))
                                 .text_color(rgb(theme.bg))
                                 .cursor(CursorStyle::PointingHand)
+                                .hover(|style| style.bg(gpui::rgba(theme.blue << 8 | 0xE6)))
                                 .child(if reverse {
                                     "取消暂存所选行"
                                 } else {
@@ -4025,7 +4490,7 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                                 .px_2()
                                 .py_1()
                                 .text_size(px(10.))
-                                .text_color(rgb(theme.muted))
+                                .text_color(rgb(secondary_text(theme)))
                                 .child("…差异过长，已截断"),
                         );
                         break 'files;
@@ -4034,7 +4499,7 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                     let (sign, fg, bg) = match line.tag {
                         nn_git::DiffTag::Insert => ("+", theme.green, (theme.green << 8) | 0x1f),
                         nn_git::DiffTag::Delete => ("-", theme.red, (theme.red << 8) | 0x1f),
-                        nn_git::DiffTag::Binary => ("·", theme.muted, theme.body_bg),
+                        nn_git::DiffTag::Binary => ("·", secondary_text(theme), theme.body_bg),
                         nn_git::DiffTag::Equal => (" ", theme.fg, theme.surface),
                     };
                     let in_sel = sel_lines.is_some_and(|(sf, sh, s, e)| {
@@ -4043,7 +4508,9 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                     list = list.child(
                         gpui::div()
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
+                            .when(wrap, |style| style.items_start())
                             .gap_1()
                             .px_1()
                             .bg(gpui::rgba(if in_sel {
@@ -4057,7 +4524,8 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                             .child(
                                 gpui::div()
                                     .w(px(34.))
-                                    .text_color(rgb(theme.muted))
+                                    .text_align(gpui::TextAlign::Right)
+                                    .text_color(rgb(secondary_text(theme)))
                                     .text_size(px(10.))
                                     .child(
                                         line.old_line.map(|n| n.to_string()).unwrap_or_default(),
@@ -4066,23 +4534,26 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                             .child(
                                 gpui::div()
                                     .w(px(34.))
-                                    .text_color(rgb(theme.muted))
+                                    .text_align(gpui::TextAlign::Right)
+                                    .text_color(rgb(secondary_text(theme)))
                                     .text_size(px(10.))
                                     .child(
                                         line.new_line.map(|n| n.to_string()).unwrap_or_default(),
                                     ),
                             )
                             .child(gpui::div().w(px(10.)).text_color(rgb(fg)).child(sign))
-                            .child(
-                                gpui::div()
+                            .child({
+                                let text = gpui::div()
                                     .flex_1()
                                     .min_w(px(0.))
                                     .text_color(rgb(fg))
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(line.text.clone()),
-                            )
+                                    .child(line.text.clone());
+                                if wrap {
+                                    text.whitespace_normal()
+                                } else {
+                                    text.whitespace_nowrap().overflow_hidden().text_ellipsis()
+                                }
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |root, event: &MouseDownEvent, _, cx| {
@@ -4115,9 +4586,58 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
 }
 
 /// 底部：最近操作提示 + 仓库路径。
+/// 统一空态：居中图标 + 主句 + 引导句。
+fn empty_state(
+    theme: nn_ui::Theme,
+    glyph: &'static str,
+    glyph_color: u32,
+    title: &'static str,
+    hint: &'static str,
+) -> gpui::Div {
+    gpui::div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .py(px(28.))
+        .px_4()
+        .gap_1()
+        .min_w(px(0.))
+        .child(
+            gpui::div()
+                .text_size(px(20.))
+                .text_color(rgb(glyph_color))
+                .child(glyph),
+        )
+        .child(
+            gpui::div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.fg))
+                .child(title),
+        )
+        .child(
+            gpui::div()
+                .text_size(px(10.))
+                .text_color(rgb(secondary_text(theme)))
+                .child(hint),
+        )
+}
+
 fn render_footer(root: &Root) -> gpui::Div {
     let theme = root.theme;
     let footer = root.git_panel.footer.clone();
+    let (footer_text, footer_color) = match root.git_panel.footer_kind {
+        FooterKind::Ok => (
+            footer.map(|t| format!("✓ {t}")).unwrap_or_default(),
+            theme.green,
+        ),
+        FooterKind::Err => (
+            footer.map(|t| format!("⚠ {t}")).unwrap_or_default(),
+            theme.red,
+        ),
+        FooterKind::Info => (footer.unwrap_or_default(), secondary_text(theme)),
+    };
     let repo = root
         .git_panel
         .repo_root
@@ -4137,21 +4657,40 @@ fn render_footer(root: &Root) -> gpui::Div {
                 .flex_1()
                 .min_w(px(0.))
                 .text_size(px(11.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(footer_color))
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .text_ellipsis()
-                .child(footer.unwrap_or_default()),
+                .child(footer_text),
         )
-        .children((!repo.is_empty()).then(|| {
-            gpui::div()
-                .text_size(px(10.))
-                .text_color(rgb(theme.muted))
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(repo)
-        }))
+        .children({
+            // 更改视图右下角显示三态计数（吸收原底部图例），其它视图显示仓库路径。
+            let counts = if root.git_panel.view == GitView::Changes && root.git_panel.diff.is_none()
+            {
+                root.git_panel.status.as_ref().map(|s| {
+                    format!(
+                        "已暂存 {} · 更改 {} · 未跟踪 {}",
+                        s.staged_count(),
+                        s.unstaged_count(),
+                        s.untracked_count()
+                    )
+                })
+            } else if !repo.is_empty() {
+                Some(repo)
+            } else {
+                None
+            };
+            counts.map(|t| {
+                gpui::div()
+                    .flex_none()
+                    .text_size(px(10.))
+                    .text_color(rgb(secondary_text(theme)))
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(t)
+            })
+        })
 }
 
 /// 丢弃改动确认弹窗（破坏性操作前；模态遮罩）。
@@ -4188,6 +4727,22 @@ pub(super) fn render_confirm(root: &mut Root, cx: &mut gpui::Context<Root>) -> O
             "删除后该标签引用即消失，不影响任何提交内容。".to_string(),
             "删除".to_string(),
         ),
+        GitConfirmKind::CherryPick(hash) => (
+            format!("拣选提交 {}？", short_hash(hash)),
+            "将把该提交的改动应用到当前分支并创建新提交；如遇冲突需手动解决。".to_string(),
+            "拣选".to_string(),
+        ),
+        GitConfirmKind::Revert(hash) => (
+            format!("还原提交 {}？", short_hash(hash)),
+            "将创建一个反向提交来撤销该提交的改动；如遇冲突需手动解决。".to_string(),
+            "还原".to_string(),
+        ),
+    };
+    // 拣选用强调蓝，其余（丢弃/删除/还原等破坏性）用红。
+    let confirm_bg = if matches!(confirm.kind, GitConfirmKind::CherryPick(_)) {
+        theme.blue
+    } else {
+        theme.red
     };
     let card = gpui::div()
         .w(px(420.))
@@ -4209,7 +4764,7 @@ pub(super) fn render_confirm(root: &mut Root, cx: &mut gpui::Context<Root>) -> O
         .child(
             gpui::div()
                 .text_size(px(12.))
-                .text_color(rgb(theme.muted))
+                .text_color(rgb(secondary_text(theme)))
                 .child(message),
         )
         .child(
@@ -4243,7 +4798,7 @@ pub(super) fn render_confirm(root: &mut Root, cx: &mut gpui::Context<Root>) -> O
                         .px_3()
                         .py_1()
                         .rounded(px(4.))
-                        .bg(rgb(theme.red))
+                        .bg(rgb(confirm_bg))
                         .text_size(px(12.))
                         .text_color(rgb(theme.bg))
                         .cursor(CursorStyle::PointingHand)
@@ -4269,6 +4824,12 @@ pub(super) fn render_confirm(root: &mut Root, cx: &mut gpui::Context<Root>) -> O
                                     }
                                     GitConfirmKind::TagDelete(name) => {
                                         run_action(root, GitAction::DeleteTag(name), cx);
+                                    }
+                                    GitConfirmKind::CherryPick(hash) => {
+                                        run_action(root, GitAction::CherryPick(hash), cx);
+                                    }
+                                    GitConfirmKind::Revert(hash) => {
+                                        run_action(root, GitAction::Revert(hash), cx);
                                     }
                                 }
                             }),
@@ -4681,6 +5242,306 @@ pub(super) fn render_row_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> 
     )
 }
 
+/// 关闭历史提交行的右键菜单。
+fn close_git_commit_menu(root: &mut Root, cx: &mut gpui::Context<Root>) {
+    root.git_commit_menu = None;
+    cx.notify();
+}
+
+/// 打开历史提交行的右键菜单（坐标钳制到视口内；按 id 定位，滚动后仍指向同一提交）。
+pub(super) fn open_commit_menu(
+    root: &mut Root,
+    position: Point<Pixels>,
+    id: String,
+    subject: String,
+    window: &mut Window,
+    cx: &mut gpui::Context<Root>,
+) {
+    let viewport = window.viewport_size();
+    let x = f32::from(position.x)
+        .min(f32::from(viewport.width) - 220.)
+        .max(4.);
+    let y = f32::from(position.y)
+        .min(f32::from(viewport.height) - 260.)
+        .max(4.);
+    root.git_commit_menu = Some(GitCommitMenuState {
+        position: Point { x: px(x), y: px(y) },
+        id,
+        subject,
+    });
+    cx.notify();
+}
+
+/// 历史提交行右键菜单：复制 / 查看改动 / 拣选 / 还原 / 建分支。
+pub(super) fn render_commit_menu(
+    root: &mut Root,
+    cx: &mut gpui::Context<Root>,
+) -> Option<AnyElement> {
+    let menu = root.git_commit_menu.as_ref()?;
+    let theme = root.theme;
+    let position = menu.position;
+    let id = menu.id.clone();
+    let subject = menu.subject.clone();
+
+    let mut card = gpui::div()
+        .absolute()
+        .left(position.x)
+        .top(position.y)
+        .w(px(210.))
+        .p_1()
+        .rounded(px(6.))
+        .bg(rgb(theme.surface))
+        .border_1()
+        .border_color(rgb(theme.overlay))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        );
+
+    // 复制完整哈希。
+    let id_copy = id.clone();
+    card = card.child(row_menu_entry(
+        theme,
+        "gcm-copy-hash",
+        "复制哈希",
+        false,
+        cx,
+        move |root, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(id_copy.clone()));
+            root.git_panel.footer = Some("已复制完整哈希".into());
+            close_git_commit_menu(root, cx);
+        },
+    ));
+
+    // 复制提交主题。
+    let subject_copy = subject.clone();
+    card = card.child(row_menu_entry(
+        theme,
+        "gcm-copy-subject",
+        "复制提交主题",
+        false,
+        cx,
+        move |root, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(subject_copy.clone()));
+            root.git_panel.footer = Some("已复制提交主题".into());
+            close_git_commit_menu(root, cx);
+        },
+    ));
+
+    // 查看改动文件（进入提交详情：文件列表 + 只读 diff 标签）。
+    let id_detail = id.clone();
+    card = card.child(row_menu_entry(
+        theme,
+        "gcm-detail",
+        "查看改动文件",
+        false,
+        cx,
+        move |root, _, cx| {
+            close_git_commit_menu(root, cx);
+            if let Some(entry) = root
+                .git_panel
+                .log
+                .iter()
+                .find(|e| e.id == id_detail)
+                .cloned()
+            {
+                open_commit_detail(root, entry, cx);
+            }
+        },
+    ));
+
+    card = card.child(gpui::div().h(px(1.)).my_1().mx_1().bg(rgb(theme.overlay)));
+
+    // 拣选此提交（确认后执行）。
+    let id_cherry = id.clone();
+    card = card.child(row_menu_entry(
+        theme,
+        "gcm-cherry-pick",
+        "拣选此提交…",
+        false,
+        cx,
+        move |root, window, cx| {
+            close_git_commit_menu(root, cx);
+            root.git_confirm = Some(GitConfirmState {
+                kind: GitConfirmKind::CherryPick(id_cherry.clone()),
+            });
+            window.focus(&root.modal_focus);
+            cx.notify();
+        },
+    ));
+
+    // 还原此提交（确认后执行）。
+    let id_revert = id.clone();
+    card = card.child(row_menu_entry(
+        theme,
+        "gcm-revert",
+        "还原此提交…",
+        true,
+        cx,
+        move |root, window, cx| {
+            close_git_commit_menu(root, cx);
+            root.git_confirm = Some(GitConfirmState {
+                kind: GitConfirmKind::Revert(id_revert.clone()),
+            });
+            window.focus(&root.modal_focus);
+            cx.notify();
+        },
+    ));
+
+    // 从此提交新建分支。
+    let id_branch = id.clone();
+    card = card.child(row_menu_entry(
+        theme,
+        "gcm-branch",
+        "从此提交新建分支…",
+        false,
+        cx,
+        move |root, window, cx| {
+            close_git_commit_menu(root, cx);
+            open_create_branch_at_prompt(root, id_branch.clone(), window, cx);
+        },
+    ));
+
+    Some(
+        gpui::div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, _, cx| close_git_commit_menu(root, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|root, _: &MouseDownEvent, _, cx| close_git_commit_menu(root, cx)),
+            )
+            .child(card)
+            .into_any_element(),
+    )
+}
+
+/// 关闭贮藏行菜单。
+fn close_stash_menu(root: &mut Root, cx: &mut gpui::Context<Root>) {
+    root.git_stash_menu = None;
+    cx.notify();
+}
+
+/// 打开贮藏行菜单（坐标钳制到视口内）。
+pub(super) fn open_stash_menu(
+    root: &mut Root,
+    position: Point<Pixels>,
+    selector: String,
+    window: &mut Window,
+    cx: &mut gpui::Context<Root>,
+) {
+    let viewport = window.viewport_size();
+    let x = f32::from(position.x)
+        .min(f32::from(viewport.width) - 190.)
+        .max(4.);
+    let y = f32::from(position.y)
+        .min(f32::from(viewport.height) - 160.)
+        .max(4.);
+    root.git_stash_menu = Some(GitStashMenuState {
+        position: Point { x: px(x), y: px(y) },
+        selector,
+    });
+    cx.notify();
+}
+
+/// 贮藏行「⋯」菜单：预览 / 恢复 / 删除。
+pub(super) fn render_stash_menu(
+    root: &mut Root,
+    cx: &mut gpui::Context<Root>,
+) -> Option<AnyElement> {
+    let menu = root.git_stash_menu.as_ref()?;
+    let theme = root.theme;
+    let position = menu.position;
+    let selector = menu.selector.clone();
+
+    let mut card = gpui::div()
+        .absolute()
+        .left(position.x)
+        .top(position.y)
+        .w(px(180.))
+        .p_1()
+        .rounded(px(6.))
+        .bg(rgb(theme.surface))
+        .border_1()
+        .border_color(rgb(theme.overlay))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        );
+
+    let sel_preview = selector.clone();
+    card = card.child(row_menu_entry(
+        theme,
+        "gsm-preview",
+        "预览",
+        false,
+        cx,
+        move |root, _, cx| {
+            close_stash_menu(root, cx);
+            open_stash_preview(root, sel_preview.clone(), cx);
+        },
+    ));
+
+    let sel_pop = selector.clone();
+    card = card.child(row_menu_entry(
+        theme,
+        "gsm-pop",
+        "恢复（应用并删除）",
+        false,
+        cx,
+        move |root, _, cx| {
+            close_stash_menu(root, cx);
+            run_action(root, GitAction::StashPop(sel_pop.clone()), cx);
+        },
+    ));
+
+    let sel_drop = selector.clone();
+    card = card.child(row_menu_entry(
+        theme,
+        "gsm-drop",
+        "删除…",
+        true,
+        cx,
+        move |root, window, cx| {
+            close_stash_menu(root, cx);
+            root.git_confirm = Some(GitConfirmState {
+                kind: GitConfirmKind::StashDrop(sel_drop.clone()),
+            });
+            window.focus(&root.modal_focus);
+            cx.notify();
+        },
+    ));
+
+    Some(
+        gpui::div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, _, cx| close_stash_menu(root, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|root, _: &MouseDownEvent, _, cx| close_stash_menu(root, cx)),
+            )
+            .child(card)
+            .into_any_element(),
+    )
+}
+
 /// ISO8601 → 本地时间标签：今天 / 昨天 / MM-DD。
 fn day_label(iso: &str) -> String {
     use chrono::{DateTime, Local, NaiveDate};
@@ -4736,6 +5597,49 @@ fn format_datetime(iso: &str) -> String {
     };
     let local = dt.with_timezone(&Local);
     format!("{} {}", day_label(iso), local.format("%H:%M"))
+}
+
+/// 解析 ref 装饰，剥掉 `HEAD -> ` / `tag: ` 前缀，返回（展示文本, 是否为 HEAD 分支, 是否为 tag）。
+///
+/// `%D` 的输出形如 `HEAD -> main, tag: v1.2.3, origin/main`；这里只负责把单个
+/// ref 拆成「干净标签 + 语义标记」，颜色由调用方按标记决定。
+fn ref_display(raw: &str) -> (&str, bool, bool) {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix("HEAD -> ") {
+        (rest, true, false)
+    } else if let Some(rest) = s.strip_prefix("tag: ") {
+        (rest, false, true)
+    } else if s == "HEAD" {
+        ("HEAD", true, false)
+    } else {
+        (s, false, false)
+    }
+}
+
+/// 紧凑时间标签：今天 → `HH:MM`，昨天 → `昨天`，更早 → `MM-DD`。
+///
+/// 与 [`format_datetime`] 的差别是去掉年份、并把「今天」的日期信息省掉，
+/// 给窄栏元信息行省出宽度，让作者名不必被省略。
+fn short_time(iso: &str) -> String {
+    use chrono::{DateTime, Local};
+    let Ok(dt) = DateTime::parse_from_rfc3339(iso) else {
+        return iso.get(..10).unwrap_or("").to_string();
+    };
+    let local = dt.with_timezone(&Local);
+    let date = local.date_naive();
+    let today = Local::now().date_naive();
+    if date == today {
+        local.format("%H:%M").to_string()
+    } else if date + chrono::Duration::days(1) == today {
+        "昨天".into()
+    } else {
+        date.format("%m-%d").to_string()
+    }
+}
+
+/// 提交哈希的前 7 位（确认弹窗 / 提示用；不足 7 位则原样返回）。
+fn short_hash(hash: &str) -> &str {
+    &hash[..hash.len().min(7)]
 }
 
 #[cfg(test)]
@@ -4954,5 +5858,75 @@ mod tests {
         assert!(!super::is_valid_branch_name("~bad"));
         assert!(!super::is_valid_branch_name("-dash"));
         assert!(!super::is_valid_branch_name(""));
+    }
+
+    #[test]
+    fn ref_display_strips_prefixes() {
+        assert_eq!(super::ref_display("HEAD -> main"), ("main", true, false));
+        assert_eq!(super::ref_display("tag: v1.2.3"), ("v1.2.3", false, true));
+        assert_eq!(
+            super::ref_display("origin/main"),
+            ("origin/main", false, false)
+        );
+        assert_eq!(super::ref_display("HEAD"), ("HEAD", true, false));
+        assert_eq!(super::ref_display("  main  "), ("main", false, false));
+    }
+
+    #[test]
+    fn short_hash_takes_seven() {
+        assert_eq!(super::short_hash("0123456789abcdef"), "0123456");
+        assert_eq!(super::short_hash("abc"), "abc");
+        assert_eq!(super::short_hash(""), "");
+    }
+
+    #[test]
+    fn short_time_formats() {
+        use chrono::Local;
+        let now = Local::now();
+        assert_eq!(
+            super::short_time(&now.to_rfc3339()),
+            now.format("%H:%M").to_string(),
+            "今天应显示 HH:MM"
+        );
+        // 明显较早的日期：显示为 MM-DD（与该本地日期一致）。
+        let iso = "2001-02-03T12:00:00+00:00";
+        let local = chrono::DateTime::parse_from_rfc3339(iso)
+            .unwrap()
+            .with_timezone(&Local);
+        assert_eq!(super::short_time(iso), local.format("%m-%d").to_string());
+        // 无法解析：退回前 10 个字符。
+        assert_eq!(super::short_time("not-a-date"), "not-a-date");
+    }
+
+    fn log_entry_at(id: &str, iso: &str) -> nn_git::LogEntry {
+        nn_git::LogEntry {
+            id: id.to_string(),
+            short_id: id.chars().take(7).collect(),
+            author_name: "张三".to_string(),
+            author_email: String::new(),
+            author_date_iso: iso.to_string(),
+            subject: format!("提交 {id}"),
+            refs: Vec::new(),
+            added: 0,
+            removed: 0,
+        }
+    }
+
+    #[test]
+    fn row_child_index_accounts_for_day_headers_and_filter() {
+        // 三天两条：A,A,B → 子元素布局 [头A, 行0, 行1, 头B, 行2]。
+        let entries = vec![
+            log_entry_at("aaaaaaa1", "2000-01-01T10:00:00+00:00"),
+            log_entry_at("aaaaaaa2", "2000-01-01T11:00:00+00:00"),
+            log_entry_at("bbbbbbb3", "2000-01-02T10:00:00+00:00"),
+        ];
+        // 无过滤框（base 0）。
+        assert_eq!(super::history_row_child_index(&entries, false, 0), Some(1));
+        assert_eq!(super::history_row_child_index(&entries, false, 1), Some(2));
+        assert_eq!(super::history_row_child_index(&entries, false, 2), Some(4));
+        assert_eq!(super::history_row_child_index(&entries, false, 9), None);
+        // 有过滤框时整体右移一位。
+        assert_eq!(super::history_row_child_index(&entries, true, 0), Some(2));
+        assert_eq!(super::history_row_child_index(&entries, true, 2), Some(5));
     }
 }

@@ -397,11 +397,8 @@ pub(super) fn render_divider(
                     return;
                 }
                 let delta = f32::from(event.event.position.x) - start_x;
-                let mut target = root.sidebar.drag_start_width.get() + delta;
-                // Git 分区保持可读宽度，拖动不把它压到 360 以下。
-                if root.sidebar_pane == crate::SidebarPane::Git {
-                    target = target.max(360.0);
-                }
+                // 所有分区统一：拖动受全局 [MIN_WIDTH(220), MAX_WIDTH(720)] 约束。
+                let target = root.sidebar.drag_start_width.get() + delta;
                 if root.sidebar.set_width(target) {
                     cx.notify();
                 }

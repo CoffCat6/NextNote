@@ -391,6 +391,17 @@ pub(super) fn bar(root: &Root, cx: &mut gpui::Context<Root>) -> gpui::Div {
                 .text_color(rgb(if open { theme.fg } else { theme.muted }))
                 .bg(rgb(if open { theme.body_bg } else { theme.surface }))
                 .cursor(CursorStyle::PointingHand)
+                .hover(move |style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)))
+                // 菜单已打开时，鼠标移到别的菜单标题即切换过去（常规菜单栏行为）。
+                .on_mouse_move(cx.listener(move |root, _: &gpui::MouseMoveEvent, _, cx| {
+                    if !root.modal_open()
+                        && root.open_menu.is_some()
+                        && root.open_menu != Some(kind)
+                    {
+                        root.open_menu = Some(kind);
+                        cx.notify();
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |root, _: &MouseDownEvent, _, cx| {
@@ -457,9 +468,14 @@ pub(super) fn backdrop(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
             .right(px(0.))
             .bottom(px(0.))
             .bg(gpui::transparent_black())
+            // 菜单打开期间挡住下层元素的命中：既拦截点击，也让底层不再出现
+            // 「鼠标悬停高亮」的穿透反馈（BlockMouse 只挡鼠标交互，不影响滚动）。
+            .occlude()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                    // 关闭菜单的同时拦住这次点击，避免"点空白关菜单"顺手触发了底层内容。
+                    cx.stop_propagation();
                     root.open_menu = None;
                     cx.notify();
                 }),
@@ -485,7 +501,12 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
         .border_color(rgb(theme.overlay))
         .shadow_lg()
         .flex()
-        .flex_col();
+        .flex_col()
+        // 下拉面板自身也拦住点击：点在分隔线/空白/占位项上时不应穿透到底层。
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        );
 
     for (index, entry) in kind.entries().iter().enumerate() {
         // 「最近文件」占位项：展开成动态列表（含“清空最近记录”）。
@@ -560,9 +581,13 @@ fn menu_row(
         .text_size(px(12.))
         .text_color(rgb(theme.fg))
         .cursor(CursorStyle::PointingHand)
+        // 悬停高亮当前菜单项（快捷键/勾选等子项保留自身颜色）。
+        .hover(|style| style.bg(rgb(theme.body_bg)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                // 阻止穿透：否则点击落在侧栏上方时，底层侧栏行也会收到这次点击。
+                cx.stop_propagation();
                 execute(root, command, window, cx)
             }),
         )
