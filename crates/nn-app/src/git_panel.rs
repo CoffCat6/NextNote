@@ -3132,8 +3132,8 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                 gpui::div()
                     .id(ElementId::Name(format!("git-log-{}", entry.id).into()))
                     .flex()
-                    .items_center()
-                    .gap_1()
+                    .flex_col()
+                    .gap(px(2.))
                     .min_w(px(0.))
                     .overflow_hidden()
                     .px_2()
@@ -3145,140 +3145,142 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                         rgb(theme.surface)
                     })
                     .hover(|style| style.bg(rgb(theme.body_bg)))
+                    // 主题独占一行并允许换行：窄侧栏下也能看全。
                     .child(
                         gpui::div()
-                            .id(ElementId::Name(format!("git-log-hash-{}", entry.id).into()))
-                            .w(px(40.))
-                            .flex_none()
-                            .text_size(px(10.))
-                            .text_color(rgb(theme.muted))
-                            .whitespace_nowrap()
+                            .id(ElementId::Name(
+                                format!("git-log-subject-{}", entry.id).into(),
+                            ))
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.fg))
+                            .max_h(px(32.))
                             .overflow_hidden()
-                            .text_ellipsis()
-                            .tooltip(nn_ui::simple_tooltip(entry.short_id.clone(), theme))
-                            .child(entry.short_id.clone()),
+                            .tooltip(nn_ui::simple_tooltip(subject.clone(), theme))
+                            .child(subject),
                     )
+                    // 信息行：哈希 · 作者/时间 [ref] +N−M [操作]
                     .child(
                         gpui::div()
                             .flex()
-                            .flex_col()
-                            .flex_1()
+                            .items_center()
+                            .gap_1()
                             .min_w(px(0.))
+                            .overflow_hidden()
                             .child(
                                 gpui::div()
                                     .id(ElementId::Name(
-                                        format!("git-log-subject-{}", entry.id).into(),
+                                        format!("git-log-hash-{}", entry.id).into(),
                                     ))
-                                    .text_size(px(12.))
+                                    .flex_none()
+                                    .text_size(px(9.))
+                                    .text_color(rgb(theme.muted))
+                                    .whitespace_nowrap()
+                                    .tooltip(nn_ui::simple_tooltip(entry.short_id.clone(), theme))
+                                    .child(entry.short_id.clone()),
+                            )
+                            .child(
+                                gpui::div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .text_size(px(9.))
+                                    .text_color(rgb(theme.muted))
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .tooltip(nn_ui::simple_tooltip(subject.clone(), theme))
-                                    .child(subject),
+                                    .child(format!("{} · {}", entry.author_name, dt)),
                             )
-                            .child(
-                                // 次要信息下移到第二行，主行只留「哈希 + 主题」，
-                                // 避免窄侧栏下 ref / 行数 / 操作把主题挤成 0 宽。
+                            .children(refs.first().map(|first| {
                                 gpui::div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .min_w(px(0.))
+                                    .flex_none()
+                                    .max_w(px(56.))
                                     .overflow_hidden()
-                                    .child(
-                                        gpui::div()
-                                            .flex_1()
-                                            .min_w(px(0.))
-                                            .text_size(px(9.))
-                                            .text_color(rgb(theme.muted))
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(format!("{} · {}", entry.author_name, dt)),
-                                    )
-                                    .children(refs.first().map(|first| {
-                                        gpui::div()
-                                            .flex_none()
-                                            .max_w(px(60.))
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .px_1()
-                                            .rounded(px(3.))
-                                            .text_size(px(9.))
-                                            .bg(rgb(theme.body_bg))
-                                            .text_color(rgb(theme.muted))
-                                            .child(first.clone())
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .px_1()
+                                    .rounded(px(3.))
+                                    .text_size(px(9.))
+                                    .bg(rgb(theme.body_bg))
+                                    .text_color(rgb(theme.muted))
+                                    .child(first.clone())
+                            }))
+                            .children((entry.added + entry.removed > 0).then(|| {
+                                gpui::div()
+                                    .flex_none()
+                                    .text_size(px(9.))
+                                    .text_color(rgb(if entry.added > 0 {
+                                        theme.green
+                                    } else {
+                                        theme.red
                                     }))
-                                    .children((entry.added + entry.removed > 0).then(|| {
-                                        gpui::div()
-                                            .flex_none()
-                                            .text_size(px(9.))
-                                            .text_color(rgb(if entry.added > 0 {
-                                                theme.green
-                                            } else {
-                                                theme.red
-                                            }))
-                                            .child(format!("+{} −{}", entry.added, entry.removed))
-                                    })),
+                                    .child(format!("+{} −{}", entry.added, entry.removed))
+                            }))
+                            .child(
+                                gpui::div().flex_none().items_center().gap_1().children([
+                                    gpui::div()
+                                        .id(ElementId::Name(
+                                            format!("git-copy-hash-{}", entry.id).into(),
+                                        ))
+                                        .text_size(px(10.))
+                                        .text_color(rgb(theme.muted))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(|style| style.text_color(rgb(theme.fg)))
+                                        .child("⧉")
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    hash_for_copy.clone(),
+                                                ));
+                                                root.git_panel.footer =
+                                                    Some("已复制提交哈希".into());
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    gpui::div()
+                                        .id(ElementId::Name(
+                                            format!("git-cherry-pick-{}", entry.id).into(),
+                                        ))
+                                        .text_size(px(10.))
+                                        .text_color(rgb(theme.blue))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(|style| style.text_color(rgb(theme.fg)))
+                                        .child("⤴")
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                root.git_panel.history_selected = Some(index);
+                                                run_action(
+                                                    root,
+                                                    GitAction::CherryPick(hash_cp.clone()),
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    gpui::div()
+                                        .id(ElementId::Name(
+                                            format!("git-revert-{}", entry.id).into(),
+                                        ))
+                                        .text_size(px(10.))
+                                        .text_color(rgb(theme.red))
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(|style| style.text_color(rgb(theme.fg)))
+                                        .child("↺")
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                root.git_panel.history_selected = Some(index);
+                                                run_action(
+                                                    root,
+                                                    GitAction::Revert(hash_rev.clone()),
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                ]),
                             ),
-                    )
-                    .child(
-                        gpui::div().flex_none().items_center().gap_1().children([
-                            gpui::div()
-                                .id(ElementId::Name(
-                                    format!("git-copy-hash-{}", entry.id).into(),
-                                ))
-                                .text_size(px(10.))
-                                .text_color(rgb(theme.muted))
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(|style| style.text_color(rgb(theme.fg)))
-                                .child("⧉")
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            hash_for_copy.clone(),
-                                        ));
-                                        root.git_panel.footer = Some("已复制提交哈希".into());
-                                        cx.notify();
-                                    }),
-                                ),
-                            gpui::div()
-                                .id(ElementId::Name(
-                                    format!("git-cherry-pick-{}", entry.id).into(),
-                                ))
-                                .text_size(px(10.))
-                                .text_color(rgb(theme.blue))
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(|style| style.text_color(rgb(theme.fg)))
-                                .child("⤴")
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                        root.git_panel.history_selected = Some(index);
-                                        run_action(
-                                            root,
-                                            GitAction::CherryPick(hash_cp.clone()),
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                            gpui::div()
-                                .id(ElementId::Name(format!("git-revert-{}", entry.id).into()))
-                                .text_size(px(10.))
-                                .text_color(rgb(theme.red))
-                                .cursor(CursorStyle::PointingHand)
-                                .hover(|style| style.text_color(rgb(theme.fg)))
-                                .child("↺")
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |root, _: &MouseDownEvent, _, cx| {
-                                        root.git_panel.history_selected = Some(index);
-                                        run_action(root, GitAction::Revert(hash_rev.clone()), cx);
-                                    }),
-                                ),
-                        ]),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
