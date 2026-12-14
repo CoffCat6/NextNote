@@ -2711,9 +2711,11 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                             .flex()
                             .items_center()
                             .justify_between()
+                            .min_w(px(0.))
+                            .overflow_hidden()
                             .child(label)
                             .child({
-                                let mut acts = gpui::div().flex().items_center().gap_2();
+                                let mut acts = gpui::div().flex_none().items_center().gap_1();
                                 let stage_paths = paths.clone();
                                 acts = acts.child(
                                     gpui::div()
@@ -2787,7 +2789,9 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                             .id(row_id)
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1()
+                            .min_w(px(0.))
+                            .overflow_hidden()
                             .px_2()
                             .py_1()
                             .cursor(CursorStyle::PointingHand)
@@ -2827,130 +2831,69 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                             )
                             .children(stats.map(|(added, removed)| {
                                 gpui::div()
+                                    .flex_none()
                                     .text_size(px(10.))
                                     .text_color(rgb(theme.muted))
                                     .child(format!("+{added} −{removed}"))
                             }))
-                            .children(untracked.then(|| {
-                                gpui::div()
-                                    .text_size(px(9.))
-                                    .text_color(rgb(theme.muted))
-                                    .child("未跟踪")
-                            }))
-                            .children({
-                                let mut actions: Vec<gpui::AnyElement> = Vec::new();
-                                if staged {
-                                    let path = path_for_diff.clone();
-                                    actions.push(
-                                        action_button(
-                                            theme,
-                                            "取消暂存",
-                                            theme.muted,
-                                            cx,
-                                            move |root, _, _window, cx| {
-                                                run_action(
-                                                    root,
-                                                    GitAction::Unstage(vec![path.clone()]),
-                                                    cx,
-                                                );
-                                            },
-                                        )
-                                        .into_any_element(),
-                                    );
+                            .child({
+                                // 快捷暂存 / 取消暂存（紧凑单按钮，其余操作收进 ⋯ 菜单）
+                                let path = path_for_diff.clone();
+                                let (label, color) = if staged {
+                                    ("取消", theme.muted)
                                 } else {
-                                    let path = path_for_diff.clone();
-                                    actions.push(
-                                        action_button(
-                                            theme,
-                                            "暂存",
-                                            theme.blue,
-                                            cx,
-                                            move |root, _, _window, cx| {
-                                                run_action(
+                                    ("暂存", theme.blue)
+                                };
+                                action_button(
+                                    theme,
+                                    label,
+                                    color,
+                                    cx,
+                                    move |root, _, _window, cx| {
+                                        let action = if staged {
+                                            GitAction::Unstage(vec![path.clone()])
+                                        } else {
+                                            GitAction::Stage(vec![path.clone()])
+                                        };
+                                        run_action(root, action, cx);
+                                    },
+                                )
+                            })
+                            .child({
+                                // ⋯ 更多：打开该行右键菜单（丢弃/忽略/预览/打开/复制）
+                                let menu_display = path_for_diff.clone();
+                                let menu_abs = abs.clone();
+                                let menu_staged = staged;
+                                let menu_untracked = untracked;
+                                let menu_index = index;
+                                gpui::div()
+                                    .id(ElementId::Name(format!("git-row-more-{index}").into()))
+                                    .px_1()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme.muted))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|style| style.text_color(rgb(theme.fg)))
+                                    .child("⋯")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(
+                                            move |root, event: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                select_row(root, menu_index, false, false, cx);
+                                                open_git_row_menu(
                                                     root,
-                                                    GitAction::Stage(vec![path.clone()]),
+                                                    event.position,
+                                                    menu_display.clone(),
+                                                    menu_abs.clone(),
+                                                    menu_staged,
+                                                    menu_untracked,
+                                                    menu_index,
+                                                    window,
                                                     cx,
                                                 );
                                             },
-                                        )
-                                        .into_any_element(),
-                                    );
-                                    if !untracked {
-                                        let path = path_for_diff.clone();
-                                        actions.push(
-                                            action_button(
-                                                theme,
-                                                "丢弃",
-                                                theme.red,
-                                                cx,
-                                                move |root, _, window, cx| {
-                                                    root.git_confirm = Some(GitConfirmState {
-                                                        kind: GitConfirmKind::Discard(vec![
-                                                            path.clone(),
-                                                        ]),
-                                                    });
-                                                    window.focus(&root.modal_focus);
-                                                    cx.notify();
-                                                },
-                                            )
-                                            .into_any_element(),
-                                        );
-                                    }
-                                    // 加入 .gitignore（未跟踪与未暂存文件都可用）
-                                    let ignore_path = path_for_diff.clone();
-                                    actions.push(
-                                        action_button(
-                                            theme,
-                                            "忽略",
-                                            theme.muted,
-                                            cx,
-                                            move |root, _, _window, cx| {
-                                                run_action(
-                                                    root,
-                                                    GitAction::AddToGitignore(vec![
-                                                        ignore_path.clone(),
-                                                    ]),
-                                                    cx,
-                                                );
-                                            },
-                                        )
-                                        .into_any_element(),
-                                    );
-                                }
-                                let preview_path = path_for_diff.clone();
-                                let preview_title = title_for_diff.clone();
-                                actions.push(
-                                    icon_button(
-                                        theme,
-                                        "git-preview-diff",
-                                        "◫",
-                                        cx,
-                                        move |root, _, cx| {
-                                            open_diff(
-                                                root,
-                                                preview_title.clone(),
-                                                vec![preview_path.clone()],
-                                                staged,
-                                                cx,
-                                            );
-                                        },
+                                        ),
                                     )
-                                    .into_any_element(),
-                                );
-                                let open_abs = abs.clone();
-                                actions.push(
-                                    icon_button(
-                                        theme,
-                                        "git-open-file",
-                                        "↗",
-                                        cx,
-                                        move |root, _, cx| {
-                                            let _ = root.open_path(open_abs.clone(), cx);
-                                        },
-                                    )
-                                    .into_any_element(),
-                                );
-                                actions
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -3174,7 +3117,9 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                     .id(ElementId::Name(format!("git-log-{}", entry.id).into()))
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
                     .px_2()
                     .py_1()
                     .cursor(CursorStyle::PointingHand)
@@ -3186,9 +3131,13 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                     .hover(|style| style.bg(rgb(theme.body_bg)))
                     .child(
                         gpui::div()
-                            .w(px(58.))
+                            .w(px(46.))
+                            .flex_none()
                             .text_size(px(10.))
                             .text_color(rgb(theme.muted))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
                             .child(entry.short_id.clone()),
                     )
                     .child(
@@ -3212,18 +3161,24 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                     .child(format!("{} · {}", entry.author_name, dt)),
                             ),
                     )
-                    .children(refs.chunks(1).map(|chunk: &[String]| {
+                    .children(refs.first().map(|first| {
                         gpui::div()
+                            .flex_none()
+                            .max_w(px(72.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .px_1()
                             .py_1()
                             .rounded(px(3.))
                             .text_size(px(9.))
                             .bg(rgb(theme.body_bg))
                             .text_color(rgb(theme.muted))
-                            .child(chunk[0].clone())
+                            .child(first.clone())
                     }))
                     .children((entry.added + entry.removed > 0).then(|| {
                         gpui::div()
+                            .flex_none()
                             .text_size(px(10.))
                             .text_color(rgb(if entry.added > 0 {
                                 theme.green
@@ -3233,7 +3188,7 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                             .child(format!("+{} −{}", entry.added, entry.removed))
                     }))
                     .child(
-                        gpui::div().flex().gap_1().children([
+                        gpui::div().flex_none().items_center().gap_1().children([
                             gpui::div()
                                 .id(ElementId::Name(
                                     format!("git-copy-hash-{}", entry.id).into(),
@@ -3242,7 +3197,7 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                 .text_color(rgb(theme.muted))
                                 .cursor(CursorStyle::PointingHand)
                                 .hover(|style| style.text_color(rgb(theme.fg)))
-                                .child("⧉ 复制")
+                                .child("⧉")
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |root, _: &MouseDownEvent, _, cx| {
@@ -3261,7 +3216,7 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                 .text_color(rgb(theme.blue))
                                 .cursor(CursorStyle::PointingHand)
                                 .hover(|style| style.text_color(rgb(theme.fg)))
-                                .child("摘取")
+                                .child("⤴")
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |root, _: &MouseDownEvent, _, cx| {
@@ -3279,7 +3234,7 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                 .text_color(rgb(theme.red))
                                 .cursor(CursorStyle::PointingHand)
                                 .hover(|style| style.text_color(rgb(theme.fg)))
-                                .child("还原")
+                                .child("↺")
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |root, _: &MouseDownEvent, _, cx| {
