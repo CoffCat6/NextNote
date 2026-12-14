@@ -614,6 +614,7 @@ fn outline_icon(color: u32) -> gpui::AnyElement {
 pub(super) fn activity_bar(root: &Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElement {
     let theme = root.theme;
     let current = root.sidebar_pane;
+    let git_changes = root.git_panel.change_count();
     gpui::div()
         .id("activity-bar")
         .flex()
@@ -647,15 +648,47 @@ pub(super) fn activity_bar(root: &Root, cx: &mut gpui::Context<Root>) -> gpui::A
             }),
             outline_icon,
         ))
-        .child(activity_button(
+        .child(activity_button_element(
             theme,
             "activity-git",
-            "⎇",
             "Git",
             current == crate::SidebarPane::Git,
             cx.listener(|root, _: &MouseDownEvent, _, cx| {
                 root.set_sidebar_pane(crate::SidebarPane::Git, cx);
             }),
+            move |color| {
+                let mut inner = gpui::div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        gpui::div()
+                            .text_size(px(20.))
+                            .text_color(rgb(color))
+                            .child("⎇"),
+                    );
+                if git_changes > 0 {
+                    let text = if git_changes > 99 {
+                        "99+".to_string()
+                    } else {
+                        git_changes.to_string()
+                    };
+                    inner = inner.child(
+                        gpui::div()
+                            .absolute()
+                            .top(px(-3.))
+                            .right(px(-5.))
+                            .px(px(3.))
+                            .rounded(px(6.))
+                            .bg(rgb(theme.blue))
+                            .text_size(px(8.))
+                            .text_color(rgb(theme.bg))
+                            .child(text),
+                    );
+                }
+                inner.into_any_element()
+            },
         ))
         // 撑开剩余高度，把底部两个按钮压到底
         .child(gpui::div().flex_1())

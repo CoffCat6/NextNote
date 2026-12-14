@@ -80,10 +80,13 @@ actions!(
         GitConfirmCancel,
         GitHistoryUp,
         GitHistoryDown,
+        GitHistoryRangeUp,
+        GitHistoryRangeDown,
         GitHistoryOpen,
         GitHistoryCancel,
         GitToggleStage,
         GitDiscardSelected,
+        GitCommit,
         SidebarUp,
         SidebarDown,
         SidebarLeft,
@@ -288,6 +291,10 @@ struct Root {
     sidebar_prompt: Option<sidebar::SidebarPromptState>,
     /// Git 面板丢弃改动的确认弹窗。
     git_confirm: Option<git_panel::GitConfirmState>,
+    /// Git 面板的文本输入提示弹窗（重命名分支 / 新建标签）。
+    git_prompt: Option<git_panel::GitPromptState>,
+    /// Git 更改列表行的右键上下文菜单。
+    git_row_menu: Option<git_panel::GitRowMenuState>,
     /// 本地有改动、磁盘又被外部修改的文件（浮动提示，不抢焦点）。
     conflicts: Vec<FileConflict>,
     /// 真实窗口自测模式：不写最近文件 / 会话（不污染用户数据）。
@@ -464,6 +471,8 @@ fn main() {
                         sidebar_menu: None,
                         sidebar_prompt: None,
                         git_confirm: None,
+                        git_prompt: None,
+                        git_row_menu: None,
                         conflicts: Vec::new(),
                         selftest,
                     });
@@ -522,7 +531,9 @@ fn main() {
                 last_event = event;
                 last_self = self_epoch;
                 // 外部事件即时刷新文件树；固定节奏兜底 watcher 漏报。
-                let refresh_tree = external || ticks.is_multiple_of(8);
+                // git 刷新仅在外部事件或约 12s 兜底时触发，避免面板可见期间
+                // 每 2.4s 无条件跑 status + 两次全仓库 numstat。
+                let refresh_tree = external || ticks.is_multiple_of(40);
                 if poll_root
                     .update(cx, |root, cx| root.check_external_changes(refresh_tree, cx))
                     .is_err()
@@ -703,10 +714,14 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", GitConfirmCancel, Some("GitConfirm")),
         KeyBinding::new("up", GitHistoryUp, Some("GitList")),
         KeyBinding::new("down", GitHistoryDown, Some("GitList")),
+        KeyBinding::new("shift-up", GitHistoryRangeUp, Some("GitList")),
+        KeyBinding::new("shift-down", GitHistoryRangeDown, Some("GitList")),
         KeyBinding::new("enter", GitHistoryOpen, Some("GitList")),
         KeyBinding::new("escape", GitHistoryCancel, Some("GitList")),
         KeyBinding::new("space", GitToggleStage, Some("GitList")),
         KeyBinding::new("delete", GitDiscardSelected, Some("GitList")),
+        // 提交框 / 面板上下文内 Ctrl+Enter 提交（覆盖全局 ToolboxRun）。
+        KeyBinding::new("secondary-enter", GitCommit, Some("GitPanel")),
         // 全局保存：焦点在查找框 / 状态栏时也能保存（编辑器内仍由 CodeEditor 处理）
         // 分屏：Ctrl+\ 拆分 / 取消，Ctrl+1 / Ctrl+2 切焦点
         // 注意：Linux 上 `\` 键产生的 key 是字面量 "\\"，不是 "backslash"
@@ -3354,13 +3369,15 @@ impl gpui::Render for Root {
         let toolbox = toolbox::render(self, cx);
         let encoding_picker = encoding_picker::render(self, cx);
         let sidebar_menu = sidebar::render_menu(self, cx);
+        let git_row_menu = git_panel::render_row_menu(self, cx);
         let sidebar_prompt = sidebar::render_prompt(self, cx);
         let backdrop = menu_bar::backdrop(self, cx);
         let dropdown = menu_bar::dropdown(self, cx);
         let modal = self
             .render_recovery_modal(cx)
             .or_else(|| settings_ui::render(self, cx))
-            .or_else(|| git_panel::render_confirm(self, cx));
+            .or_else(|| git_panel::render_confirm(self, cx))
+            .or_else(|| git_panel::render_prompt(self, cx));
         // 侧栏 = 活动栏（竖排图标导航，固定宽度）+ 内容区（文件树 / 大纲）
         let sidebar = self.sidebar_open.then(|| {
             let content = match self.sidebar_pane {
@@ -3429,10 +3446,13 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_git_confirm_cancel))
             .on_action(cx.listener(Self::on_git_history_up))
             .on_action(cx.listener(Self::on_git_history_down))
+            .on_action(cx.listener(Self::on_git_history_range_up))
+            .on_action(cx.listener(Self::on_git_history_range_down))
             .on_action(cx.listener(Self::on_git_history_open))
             .on_action(cx.listener(Self::on_git_history_cancel))
             .on_action(cx.listener(Self::on_git_toggle_stage))
             .on_action(cx.listener(Self::on_git_discard_selected))
+            .on_action(cx.listener(Self::on_git_commit))
             .on_action(cx.listener(Self::on_focus_sidebar))
             .on_action(cx.listener(Self::on_sidebar_up))
             .on_action(cx.listener(Self::on_sidebar_down))
@@ -3491,9 +3511,54 @@ impl gpui::Render for Root {
             .children(toolbox)
             .children(encoding_picker)
             .children(sidebar_menu)
+            .children(git_row_menu)
             .children(sidebar_prompt)
             .children(backdrop)
             .children(dropdown)
+            .children(
+                self.git_panel
+                    .branch_info()
+                    .map(|(branch_label, ahead, behind)| {
+                        // 底部状态栏：分支 + ahead/behind + 同步状态（对标 VSCode SCM 状态栏）。
+                        let theme = self.theme;
+                        let (sync_text, sync_color) = match (ahead, behind) {
+                            (0, 0) => ("✓ 已同步".to_string(), theme.green),
+                            (a, 0) => (format!("↑{a} 待推送"), theme.blue),
+                            (0, b) => (format!("↓{b} 待拉取"), theme.blue),
+                            (a, b) => (format!("↑{a} ↓{b}"), theme.muted),
+                        };
+                        gpui::div()
+                            .h(px(24.))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .border_t_1()
+                            .border_color(rgb(theme.overlay))
+                            .child(
+                                gpui::div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.fg))
+                                    .child(branch_label),
+                            )
+                            .child(
+                                gpui::div()
+                                    .px_1()
+                                    .rounded(px(3.))
+                                    .bg(rgb(theme.body_bg))
+                                    .text_size(px(10.))
+                                    .text_color(rgb(sync_color))
+                                    .child(sync_text),
+                            )
+                            .child(
+                                gpui::div()
+                                    .flex_1()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(theme.muted))
+                                    .child("Git"),
+                            )
+                    }),
+            )
             .children(modal)
     }
 }
@@ -3513,6 +3578,7 @@ impl Root {
             || self.encoding_picker.is_some()
             || self.sidebar_prompt.is_some()
             || self.git_confirm.is_some()
+            || self.git_prompt.is_some()
     }
 
     fn on_toggle_git_panel(
@@ -3537,7 +3603,7 @@ impl Root {
             return;
         }
         if self.git_panel.view == git_panel::GitView::Changes {
-            git_panel::navigate_changes(self, -1, cx);
+            git_panel::navigate_changes(self, -1, false, false, cx);
             return;
         }
         let count = git_panel::filtered_log(self, cx).len();
@@ -3556,7 +3622,7 @@ impl Root {
             return;
         }
         if self.git_panel.view == git_panel::GitView::Changes {
-            git_panel::navigate_changes(self, 1, cx);
+            git_panel::navigate_changes(self, 1, false, false, cx);
             return;
         }
         let count = git_panel::filtered_log(self, cx).len();
@@ -3565,6 +3631,38 @@ impl Root {
             _ => 0,
         });
         cx.notify();
+    }
+
+    fn on_git_history_range_up(
+        &mut self,
+        _: &GitHistoryRangeUp,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_pane != SidebarPane::Git
+            || self.git_panel.diff.is_some()
+            || self.git_panel.commit_detail.is_some()
+            || self.git_panel.view != git_panel::GitView::Changes
+        {
+            return;
+        }
+        git_panel::navigate_changes(self, -1, true, false, cx);
+    }
+
+    fn on_git_history_range_down(
+        &mut self,
+        _: &GitHistoryRangeDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar_pane != SidebarPane::Git
+            || self.git_panel.diff.is_some()
+            || self.git_panel.commit_detail.is_some()
+            || self.git_panel.view != git_panel::GitView::Changes
+        {
+            return;
+        }
+        git_panel::navigate_changes(self, 1, true, false, cx);
     }
 
     fn on_git_history_open(&mut self, _: &GitHistoryOpen, _: &mut Window, cx: &mut Context<Self>) {
@@ -3621,6 +3719,10 @@ impl Root {
             return;
         }
         git_panel::discard_selected_change(self, cx);
+    }
+
+    fn on_git_commit(&mut self, _: &GitCommit, _: &mut Window, cx: &mut Context<Self>) {
+        git_panel::commit_from_input(self, cx);
     }
 
     fn on_git_confirm_cancel(
