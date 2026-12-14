@@ -2793,7 +2793,7 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                             .min_w(px(0.))
                             .overflow_hidden()
                             .px_2()
-                            .py_1()
+                            .py(px(4.))
                             .cursor(CursorStyle::PointingHand)
                             .bg(if selected {
                                 gpui::rgba(theme.blue << 8 | 0x2e)
@@ -2816,10 +2816,14 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                     .min_w(px(0.))
                                     .child(
                                         gpui::div()
+                                            .id(ElementId::Name(
+                                                format!("git-row-path-{index}").into(),
+                                            ))
                                             .text_size(px(12.))
                                             .whitespace_nowrap()
                                             .overflow_hidden()
                                             .text_ellipsis()
+                                            .tooltip(nn_ui::simple_tooltip(text.clone(), theme))
                                             .child(text),
                                     )
                                     .children(staged.then(|| {
@@ -3121,7 +3125,7 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                     .min_w(px(0.))
                     .overflow_hidden()
                     .px_2()
-                    .py_1()
+                    .py(px(4.))
                     .cursor(CursorStyle::PointingHand)
                     .bg(if selected {
                         gpui::rgba(theme.blue << 8 | 0x33)
@@ -3131,6 +3135,7 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                     .hover(|style| style.bg(rgb(theme.body_bg)))
                     .child(
                         gpui::div()
+                            .id(ElementId::Name(format!("git-log-hash-{}", entry.id).into()))
                             .w(px(46.))
                             .flex_none()
                             .text_size(px(10.))
@@ -3138,6 +3143,7 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .text_ellipsis()
+                            .tooltip(nn_ui::simple_tooltip(entry.short_id.clone(), theme))
                             .child(entry.short_id.clone()),
                     )
                     .child(
@@ -3148,10 +3154,14 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                             .min_w(px(0.))
                             .child(
                                 gpui::div()
+                                    .id(ElementId::Name(
+                                        format!("git-log-subject-{}", entry.id).into(),
+                                    ))
                                     .text_size(px(12.))
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
+                                    .tooltip(nn_ui::simple_tooltip(subject.clone(), theme))
                                     .child(subject),
                             )
                             .child(
