@@ -2826,20 +2826,32 @@ fn render_changes(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                             .tooltip(nn_ui::simple_tooltip(text.clone(), theme))
                                             .child(text),
                                     )
-                                    .children(staged.then(|| {
-                                        gpui::div()
-                                            .text_size(px(9.))
-                                            .text_color(rgb(theme.muted))
-                                            .child("已暂存")
-                                    })),
+                                    .children(
+                                        // 行数/已暂存下移到第二行，主行留给「路径 + 操作」。
+                                        (staged || stats.is_some()).then(|| {
+                                            gpui::div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .min_w(px(0.))
+                                                .overflow_hidden()
+                                                .children(staged.then(|| {
+                                                    gpui::div()
+                                                        .flex_none()
+                                                        .text_size(px(9.))
+                                                        .text_color(rgb(theme.muted))
+                                                        .child("已暂存")
+                                                }))
+                                                .children(stats.map(|(added, removed)| {
+                                                    gpui::div()
+                                                        .flex_none()
+                                                        .text_size(px(9.))
+                                                        .text_color(rgb(theme.muted))
+                                                        .child(format!("+{added} −{removed}"))
+                                                }))
+                                        }),
+                                    ),
                             )
-                            .children(stats.map(|(added, removed)| {
-                                gpui::div()
-                                    .flex_none()
-                                    .text_size(px(10.))
-                                    .text_color(rgb(theme.muted))
-                                    .child(format!("+{added} −{removed}"))
-                            }))
                             .child({
                                 // 快捷暂存 / 取消暂存（紧凑单按钮，其余操作收进 ⋯ 菜单）
                                 let path = path_for_diff.clone();
@@ -3136,7 +3148,7 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                     .child(
                         gpui::div()
                             .id(ElementId::Name(format!("git-log-hash-{}", entry.id).into()))
-                            .w(px(46.))
+                            .w(px(40.))
                             .flex_none()
                             .text_size(px(10.))
                             .text_color(rgb(theme.muted))
@@ -3165,38 +3177,52 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
                                     .child(subject),
                             )
                             .child(
+                                // 次要信息下移到第二行，主行只留「哈希 + 主题」，
+                                // 避免窄侧栏下 ref / 行数 / 操作把主题挤成 0 宽。
                                 gpui::div()
-                                    .text_size(px(9.))
-                                    .text_color(rgb(theme.muted))
-                                    .child(format!("{} · {}", entry.author_name, dt)),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .min_w(px(0.))
+                                    .overflow_hidden()
+                                    .child(
+                                        gpui::div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .text_size(px(9.))
+                                            .text_color(rgb(theme.muted))
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(format!("{} · {}", entry.author_name, dt)),
+                                    )
+                                    .children(refs.first().map(|first| {
+                                        gpui::div()
+                                            .flex_none()
+                                            .max_w(px(60.))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .px_1()
+                                            .rounded(px(3.))
+                                            .text_size(px(9.))
+                                            .bg(rgb(theme.body_bg))
+                                            .text_color(rgb(theme.muted))
+                                            .child(first.clone())
+                                    }))
+                                    .children((entry.added + entry.removed > 0).then(|| {
+                                        gpui::div()
+                                            .flex_none()
+                                            .text_size(px(9.))
+                                            .text_color(rgb(if entry.added > 0 {
+                                                theme.green
+                                            } else {
+                                                theme.red
+                                            }))
+                                            .child(format!("+{} −{}", entry.added, entry.removed))
+                                    })),
                             ),
                     )
-                    .children(refs.first().map(|first| {
-                        gpui::div()
-                            .flex_none()
-                            .max_w(px(72.))
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .px_1()
-                            .py_1()
-                            .rounded(px(3.))
-                            .text_size(px(9.))
-                            .bg(rgb(theme.body_bg))
-                            .text_color(rgb(theme.muted))
-                            .child(first.clone())
-                    }))
-                    .children((entry.added + entry.removed > 0).then(|| {
-                        gpui::div()
-                            .flex_none()
-                            .text_size(px(10.))
-                            .text_color(rgb(if entry.added > 0 {
-                                theme.green
-                            } else {
-                                theme.red
-                            }))
-                            .child(format!("+{} −{}", entry.added, entry.removed))
-                    }))
                     .child(
                         gpui::div().flex_none().items_center().gap_1().children([
                             gpui::div()
