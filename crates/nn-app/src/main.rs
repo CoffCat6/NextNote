@@ -3388,7 +3388,13 @@ impl gpui::Render for Root {
                 SidebarPane::Git => git_panel::render(self, cx),
                 SidebarPane::Files => sidebar::render(self, cx).into_any_element(),
             };
-            let width = self.sidebar.width();
+            // Git 视图需要比文件树更宽才能放下「主题 + 元信息」；给分区单独下限，
+            // 避免用户把侧栏拖窄后 Git 内容不可读。
+            let width = if self.sidebar_pane == SidebarPane::Git {
+                self.sidebar.width().max(360.0)
+            } else {
+                self.sidebar.width()
+            };
             gpui::div()
                 .flex()
                 .h_full()

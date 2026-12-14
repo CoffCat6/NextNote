@@ -22,7 +22,7 @@ use crate::{
     SidebarPromptAccept, SidebarPromptCancel, SidebarRight, SidebarUp,
 };
 
-pub(super) const DEFAULT_WIDTH: f32 = 236.0;
+pub(super) const DEFAULT_WIDTH: f32 = 300.0;
 /// 活动栏固定宽度（不参与拖拽；侧栏总宽 = 这个值 + 内容区宽）。
 ///
 /// 侧栏最窄 160px，活动栏取 28px 后内容区仍有 132px，够显示文件树层级。
@@ -46,8 +46,8 @@ pub(super) fn files_icon_box() -> (f32, f32) {
     (16.0, 14.0)
 }
 
-const MIN_WIDTH: f32 = 160.0;
-const MAX_WIDTH: f32 = 480.0;
+const MIN_WIDTH: f32 = 220.0;
+const MAX_WIDTH: f32 = 720.0;
 const ROW_HEIGHT: f32 = 22.0;
 
 pub(super) struct SidebarState {
@@ -397,10 +397,12 @@ pub(super) fn render_divider(
                     return;
                 }
                 let delta = f32::from(event.event.position.x) - start_x;
-                if root
-                    .sidebar
-                    .set_width(root.sidebar.drag_start_width.get() + delta)
-                {
+                let mut target = root.sidebar.drag_start_width.get() + delta;
+                // Git 分区保持可读宽度，拖动不把它压到 360 以下。
+                if root.sidebar_pane == crate::SidebarPane::Git {
+                    target = target.max(360.0);
+                }
+                if root.sidebar.set_width(target) {
                     cx.notify();
                 }
                 cx.set_active_drag_cursor_style(CursorStyle::ResizeLeftRight, window);
