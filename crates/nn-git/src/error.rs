@@ -11,6 +11,8 @@ pub enum GitError {
     GitMissing,
     /// 命令失败：携带退出码与 stderr 首行（Git 的报错就一句话，可展示）。
     CommandFailed { code: Option<i32>, stderr: String },
+    /// 命令超时（默认 30s）：可能是 pre-commit hook 死循环或 index.lock 等待。
+    CommandTimedOut,
     /// 输出格式无法按预期解析。
     ParseFailed { context: String },
 }
@@ -27,6 +29,12 @@ impl fmt::Display for GitError {
                 } else {
                     write!(f, "git 命令失败：{detail}")
                 }
+            }
+            GitError::CommandTimedOut => {
+                write!(
+                    f,
+                    "git 命令超时（30s）已终止：可能是 pre-commit hook 死循环或 index.lock 等待"
+                )
             }
             GitError::ParseFailed { context } => write!(f, "无法解析 git 输出（{context})"),
         }

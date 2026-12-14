@@ -14,7 +14,7 @@ pub mod stash;
 pub mod status;
 
 pub use branch::{BranchInfo, TagInfo, parse_branches, parse_tags};
-pub use diff::parse_unified_diff;
+pub use diff::{hunk_patch, lines_patch, parse_unified_diff};
 pub use error::GitError;
 pub use log::parse_log;
 pub use model::{

@@ -44,6 +44,7 @@ pub fn parse_unified_diff(text: &str) -> Vec<DiffFile> {
                         new_line: None,
                         old_line: None,
                         text: raw.to_string(),
+                        no_newline: false,
                     }],
                 });
             }
@@ -135,6 +136,13 @@ fn parse_range(s: &str) -> usize {
 }
 
 fn push_diff_line(hunk: &mut DiffHunk, raw: &str) {
+    // `\ No newline at end of file`：标记上一行，不新增行。
+    if raw.starts_with("\\ ") {
+        if let Some(last) = hunk.lines.last_mut() {
+            last.no_newline = true;
+        }
+        return;
+    }
     let Some(tag) = raw.as_bytes().first().copied() else {
         return;
     };
@@ -145,18 +153,21 @@ fn push_diff_line(hunk: &mut DiffHunk, raw: &str) {
             new_line: next_line(hunk, true),
             old_line: None,
             text,
+            no_newline: false,
         }),
         b'-' => hunk.lines.push(DiffLine {
             tag: DiffTag::Delete,
             new_line: None,
             old_line: next_line(hunk, false),
             text,
+            no_newline: false,
         }),
         b' ' => hunk.lines.push(DiffLine {
             tag: DiffTag::Equal,
             new_line: next_line(hunk, true),
             old_line: next_line(hunk, false),
             text,
+            no_newline: false,
         }),
         _ => {}
     }
@@ -170,6 +181,126 @@ fn next_line(hunk: &DiffHunk, new_side: bool) -> Option<usize> {
         hunk.lines.iter().filter(|l| l.old_line.is_some()).count()
     };
     Some(count + 1)
+}
+
+/// 从解析结果重建「仅含单个 hunk」的 unified patch，供 `git apply --cached`。
+///
+/// 保留原 hunk 头与行内容；新旧行数由实际行重算，执行层再加 `--recount` 兜底。
+/// 二进制文件 / 空 hunk 返回 None。
+pub fn hunk_patch(file: &DiffFile, hunk: &DiffHunk) -> Option<String> {
+    if file.binary || hunk.lines.is_empty() {
+        return None;
+    }
+    let old_path = file.old_path.clone().unwrap_or_else(|| file.path.clone());
+    let new_path = file.path.clone();
+    let old_len = hunk
+        .lines
+        .iter()
+        .filter(|line| line.tag != DiffTag::Insert)
+        .count();
+    let new_len = hunk
+        .lines
+        .iter()
+        .filter(|line| line.tag != DiffTag::Delete)
+        .count();
+    let mut patch = String::new();
+    patch.push_str(&format!(
+        "diff --git a/{} b/{}\n",
+        old_path.display(),
+        new_path.display()
+    ));
+    patch.push_str(&format!("--- a/{}\n", old_path.display()));
+    patch.push_str(&format!("+++ b/{}\n", new_path.display()));
+    patch.push_str(&format!(
+        "@@ -{},{} +{},{} @@\n",
+        hunk.old_start, old_len, hunk.new_start, new_len
+    ));
+    for line in &hunk.lines {
+        let sign = match line.tag {
+            DiffTag::Insert => '+',
+            DiffTag::Delete => '-',
+            _ => ' ',
+        };
+        patch.push(sign);
+        patch.push_str(&line.text);
+        patch.push('\n');
+        if line.no_newline {
+            patch.push_str("\\ No newline at end of file\n");
+        }
+    }
+    Some(patch)
+}
+
+/// 从解析结果重建「仅含某 hunk 内一段连续行（含紧邻上下文）」的 unified patch。
+///
+/// 用于「暂存所选行」：`start..=end` 为 hunk 内行索引，自动补上一行上下文
+/// 便于 `git apply` 定位；若所选区间不含任何 +/- 行则返回 None（无内容可暂存）。
+pub fn lines_patch(file: &DiffFile, hunk: &DiffHunk, start: usize, end: usize) -> Option<String> {
+    if file.binary || hunk.lines.is_empty() || start > end || end >= hunk.lines.len() {
+        return None;
+    }
+    let mut include: Vec<usize> = Vec::new();
+    if start > 0 {
+        include.push(start - 1); // 前一行上下文
+    }
+    include.extend(start..=end);
+    if end + 1 < hunk.lines.len() {
+        include.push(end + 1); // 后一行上下文
+    }
+    if !include
+        .iter()
+        .any(|&i| hunk.lines[i].tag == DiffTag::Insert || hunk.lines[i].tag == DiffTag::Delete)
+    {
+        return None;
+    }
+    let old_path = file.old_path.clone().unwrap_or_else(|| file.path.clone());
+    let new_path = file.path.clone();
+    // 起始行号：第一个有 old/new 行号的所选行（上下文与删除给 old，新增给 new）。
+    let mut old_start = 0usize;
+    let mut new_start = 0usize;
+    for &i in &include {
+        if old_start == 0 && (hunk.lines[i].tag != DiffTag::Insert) {
+            old_start = hunk.lines[i].old_line.unwrap_or(1);
+        }
+        if new_start == 0 && (hunk.lines[i].tag != DiffTag::Delete) {
+            new_start = hunk.lines[i].new_line.unwrap_or(1);
+        }
+    }
+    let old_len = include
+        .iter()
+        .filter(|&&i| hunk.lines[i].tag != DiffTag::Insert)
+        .count();
+    let new_len = include
+        .iter()
+        .filter(|&&i| hunk.lines[i].tag != DiffTag::Delete)
+        .count();
+    let mut patch = String::new();
+    patch.push_str(&format!(
+        "diff --git a/{} b/{}\n--- a/{}\n+++ b/{}\n@@ -{},{} +{},{} @@\n",
+        old_path.display(),
+        new_path.display(),
+        old_path.display(),
+        new_path.display(),
+        old_start,
+        old_len,
+        new_start,
+        new_len
+    ));
+    for &i in &include {
+        let line = &hunk.lines[i];
+        let sign = match line.tag {
+            DiffTag::Insert => '+',
+            DiffTag::Delete => '-',
+            _ => ' ',
+        };
+        patch.push(sign);
+        patch.push_str(&line.text);
+        patch.push('\n');
+        if line.no_newline {
+            patch.push_str("\\ No newline at end of file\n");
+        }
+    }
+    Some(patch)
 }
 
 #[cfg(test)]
@@ -229,5 +360,61 @@ index 1111..2222 100644
     #[test]
     fn handles_empty_input() {
         assert!(parse_unified_diff("").is_empty());
+    }
+
+    #[test]
+    fn builds_single_hunk_patch() {
+        let text =
+            "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n";
+        let files = parse_unified_diff(text);
+        let patch = hunk_patch(&files[0], &files[0].hunks[0]).expect("patch");
+        assert!(patch.starts_with("diff --git a/x.rs b/x.rs\n"));
+        assert!(patch.contains("--- a/x.rs"));
+        assert!(patch.contains("+++ b/x.rs"));
+        // old = 上下文 + 删除 = 2；new = 上下文 + 新增 = 3。
+        assert!(patch.contains("@@ -1,2 +1,3 @@"), "patch={patch}");
+        assert!(patch.contains("\n-b\n"));
+        assert!(patch.contains("\n+c\n"));
+    }
+
+    #[test]
+    fn builds_lines_patch_with_adjacent_context() {
+        // 5 行：ctx, ins, ctx, del, ctx；选 1..=1（仅新增行）。
+        let text = "\
+diff --git a/f.txt b/f.txt
+--- a/f.txt
++++ b/f.txt
+@@ -1,5 +1,6 @@
+ ctx0
++new
+ ctx2
+-old
+ ctx4
+";
+        let files = parse_unified_diff(text);
+        let hunk = &files[0].hunks[0];
+        // 选第 1 行（新增行，line_index=1），应带上下文 ctx0 / ctx2。
+        let patch = lines_patch(&files[0], hunk, 1, 1).expect("lines patch");
+        assert!(patch.contains("@@ -1,2 +1,3 @@"), "patch={patch}");
+        assert!(patch.contains("\n ctx0\n"));
+        assert!(patch.contains("\n+new\n"));
+        assert!(patch.contains("\n ctx2\n"));
+    }
+
+    #[test]
+    fn preserves_no_newline_marker_in_patch() {
+        let text = "\
+diff --git a/f.txt b/f.txt
+--- a/f.txt
++++ b/f.txt
+@@ -1 +1 @@
+-old
++new
+\\ No newline at end of file
+";
+        let files = parse_unified_diff(text);
+        assert!(files[0].hunks[0].lines[1].no_newline);
+        let patch = hunk_patch(&files[0], &files[0].hunks[0]).expect("patch");
+        assert!(patch.contains("\\ No newline at end of file\n"));
     }
 }

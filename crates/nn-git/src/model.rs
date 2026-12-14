@@ -23,6 +23,18 @@ impl MergeState {
     pub fn is_active(self) -> bool {
         !matches!(self, MergeState::None)
     }
+
+    /// 中文状态标签，用于面板进行中提示。
+    pub fn label(self) -> &'static str {
+        match self {
+            MergeState::None => "",
+            MergeState::Merge => "合并中",
+            MergeState::Rebase => "rebase 中",
+            MergeState::CherryPick => "cherry-pick 中",
+            MergeState::Revert => "revert 中",
+            MergeState::Bisect => "bisect 中",
+        }
+    }
 }
 
 /// 文件状态字母对应的语义。
@@ -199,6 +211,8 @@ pub struct DiffLine {
     /// 旧文件中的行号（1 起；新增行为 None）。
     pub old_line: Option<usize>,
     pub text: String,
+    /// 该行后紧跟 `\ No newline at end of file`（原文件末行无换行）。
+    pub no_newline: bool,
 }
 
 /// unified diff 的一个 hunk（`@@ ... @@` 到下一个 `@@` 或文件末尾）。
@@ -267,4 +281,18 @@ pub struct LogEntry {
     /// 该提交相对第一父的新增 / 删除行数。
     pub added: u32,
     pub removed: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_state_labels() {
+        assert_eq!(MergeState::None.label(), "");
+        assert_eq!(MergeState::Merge.label(), "合并中");
+        assert_eq!(MergeState::Rebase.label(), "rebase 中");
+        assert!(MergeState::CherryPick.is_active());
+        assert!(!MergeState::None.is_active());
+    }
 }

@@ -5,6 +5,15 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+/// 会劫持仓库 / 索引位置的变量；执行层必须对子进程 `env_remove` 它们，
+/// 防止从设置了这些变量的 shell（CI、别名、容器）启动时读写作用到错误仓库。
+pub const HIJACK_ENV_VARS: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+];
+
 /// 进程环境变量：所有读取与写入命令统一设置，避免交互提示与分页。
 pub fn env() -> HashMap<String, String> {
     let mut env = HashMap::new();
@@ -86,10 +95,20 @@ pub fn argv_numstat(root: &Path, cached: bool) -> Vec<String> {
 }
 
 /// 某个提交的 unified diff（`git show`）。
+///
+/// merge 提交只显示对第一父的 diff（`--first-parent`），避免逐父展开造成
+/// 提交详情文件列表 / 行数徽章按父数重复。
 pub fn argv_show(root: &Path, hash: &str) -> Vec<String> {
     extend(
         common(root),
-        ["show", "-m", "--no-color", "--format=", "--unified=3", hash],
+        [
+            "show",
+            "--first-parent",
+            "--no-color",
+            "--format=",
+            "--unified=3",
+            hash,
+        ],
     )
 }
 
@@ -109,7 +128,14 @@ pub fn argv_tags(root: &Path) -> Vec<String> {
 pub fn argv_show_file(root: &Path, hash: &str, path: &str) -> Vec<String> {
     let mut argv = extend(
         common(root),
-        ["show", "-m", "--no-color", "--format=", "--unified=3", hash],
+        [
+            "show",
+            "--first-parent",
+            "--no-color",
+            "--format=",
+            "--unified=3",
+            hash,
+        ],
     );
     argv.push("--".into());
     argv.push(path.to_string());
@@ -173,19 +199,49 @@ pub fn argv_commit(root: &Path, message: &str) -> Vec<String> {
     extend(common(root), ["commit", "-m", message])
 }
 
+/// 修补上次提交（`git commit --amend -m <msg>`）。
+pub fn argv_commit_amend(root: &Path, message: &str) -> Vec<String> {
+    extend(common(root), ["commit", "--amend", "-m", message])
+}
+
 /// 切换分支（优先 `switch`，执行层对老版本回退 `checkout`）。
 pub fn argv_switch(root: &Path, branch: &str) -> Vec<String> {
     extend(common(root), ["switch", branch])
 }
 
-/// 保存当前工作区改动到 stash（可选消息）。
-pub fn argv_stash_push(root: &Path, message: Option<&str>) -> Vec<String> {
+/// 保存当前工作区改动到 stash（可选消息、是否含未跟踪文件）。
+pub fn argv_stash_push_full(
+    root: &Path,
+    message: Option<&str>,
+    include_untracked: bool,
+) -> Vec<String> {
     let mut argv = extend(common(root), ["stash", "push"]);
+    if include_untracked {
+        argv.push("-u".into());
+    }
     if let Some(message) = message.filter(|m| !m.trim().is_empty()) {
         argv.push("-m".into());
         argv.push(message.to_string());
     }
     argv
+}
+
+/// 保存当前工作区改动到 stash（可选消息）。
+pub fn argv_stash_push(root: &Path, message: Option<&str>) -> Vec<String> {
+    argv_stash_push_full(root, message, false)
+}
+
+/// 应用 stash（保留 stash 记录）。
+pub fn argv_stash_apply(root: &Path, selector: &str) -> Vec<String> {
+    extend(common(root), ["stash", "apply", selector])
+}
+
+/// 查看 stash 的 patch（只读预览）。
+pub fn argv_stash_show(root: &Path, selector: &str) -> Vec<String> {
+    extend(
+        common(root),
+        ["stash", "show", "-p", "--no-color", selector],
+    )
 }
 
 /// 列出 stash。
@@ -209,6 +265,74 @@ pub fn argv_stash_drop(root: &Path, selector: &str) -> Vec<String> {
 /// 检出分支 / 标签（`checkout` 对两者都适用）。
 pub fn argv_checkout(root: &Path, name: &str) -> Vec<String> {
     extend(common(root), ["checkout", name])
+}
+
+/// 删除本地分支（`git branch -d`，Refs 安全删除；未合并会由 git 报错）。
+pub fn argv_branch_delete(root: &Path, name: &str) -> Vec<String> {
+    extend(common(root), ["branch", "-d", name])
+}
+
+/// 重命名本地分支（`git branch -m <old> <new>`）。
+pub fn argv_branch_rename(root: &Path, old: &str, new: &str) -> Vec<String> {
+    extend(common(root), ["branch", "-m", old, new])
+}
+
+/// 对索引应用单个 hunk 的 patch（`git apply --cached`）。
+/// `reverse` 用于从已暂存状态反向应用（取消暂存某块）。
+pub fn argv_apply_cached(root: &Path, reverse: bool) -> Vec<String> {
+    let mut argv = extend(
+        common(root),
+        ["apply", "--cached", "--recount", "--whitespace=nowarn"],
+    );
+    if reverse {
+        argv.push("--reverse".into());
+    }
+    argv
+}
+
+/// 从某提交创建并切换到新分支（`git switch -c <name> <hash>`）。
+pub fn argv_create_branch_at(root: &Path, name: &str, hash: &str) -> Vec<String> {
+    extend(common(root), ["switch", "-c", name, hash])
+}
+
+/// 摘取提交（`git cherry-pick <hash>`）。
+pub fn argv_cherry_pick(root: &Path, hash: &str) -> Vec<String> {
+    extend(common(root), ["cherry-pick", hash])
+}
+
+/// 还原提交（`git revert <hash>`，创建反向提交）。
+pub fn argv_revert(root: &Path, hash: &str) -> Vec<String> {
+    extend(common(root), ["revert", hash])
+}
+
+/// 获取远程更新（`git fetch`）：只更新远程引用与 FETCH_HEAD，不动工作区。
+pub fn argv_fetch(root: &Path) -> Vec<String> {
+    extend(common(root), ["fetch"])
+}
+
+/// 拉取远程更新（`git pull --ff-only`：仅快进，避免意外 merge / 冲突）。
+pub fn argv_pull(root: &Path) -> Vec<String> {
+    extend(common(root), ["pull", "--ff-only"])
+}
+
+/// 推送当前分支（`git push`，按已配置的 upstream）。
+pub fn argv_push(root: &Path) -> Vec<String> {
+    extend(common(root), ["push"])
+}
+
+/// 发布分支并设置上游（`git push -u origin <branch>`）。
+pub fn argv_push_upstream(root: &Path, branch: &str) -> Vec<String> {
+    extend(common(root), ["push", "-u", "origin", branch])
+}
+
+/// 新建轻量标签（`git tag <name>`）。
+pub fn argv_tag_create(root: &Path, name: &str) -> Vec<String> {
+    extend(common(root), ["tag", name])
+}
+
+/// 删除本地标签（`git tag -d <name>`）。
+pub fn argv_tag_delete(root: &Path, name: &str) -> Vec<String> {
+    extend(common(root), ["tag", "-d", name])
 }
 
 /// 新建并切换分支。
@@ -264,8 +388,12 @@ mod tests {
         assert!(cached.iter().any(|a| a == "--cached"));
 
         assert!(argv_log(root(), 50).iter().any(|a| a == "-n"));
-        // merge 提交需要 -m 展开为逐父标准 diff（否则解析器只认 diff --git 会丢弃）。
-        assert!(argv_show(root(), "abc123").iter().any(|a| a == "-m"));
+        // merge 提交用 --first-parent 只显示对第一父的 diff，避免逐父重复。
+        assert!(
+            argv_show(root(), "abc123")
+                .iter()
+                .any(|a| a == "--first-parent")
+        );
         assert!(argv_branches(root()).iter().any(|a| a == "for-each-ref"));
 
         let add = argv_add(root(), &["x.txt".to_string()]);
@@ -287,8 +415,48 @@ mod tests {
                 .windows(2)
                 .any(|w| w[0] == "-m" && w[1] == "first\nmessage")
         );
+        let amend = argv_commit_amend(root(), "amended");
+        assert!(amend.iter().any(|a| a == "--amend"));
+        assert!(amend.windows(2).any(|w| w[0] == "-m" && w[1] == "amended"));
         assert!(argv_switch(root(), "dev").iter().any(|a| a == "dev"));
         assert!(argv_switch_c(root(), "feature").iter().any(|a| a == "-c"));
+        assert!(argv_branch_delete(root(), "old").iter().any(|a| a == "-d"));
+        let ren = argv_branch_rename(root(), "old", "new");
+        assert!(ren.iter().any(|a| a == "-m"));
+        assert!(ren.iter().any(|a| a == "new"));
+        assert!(argv_tag_create(root(), "v1").iter().any(|a| a == "v1"));
+        let td = argv_tag_delete(root(), "v1");
+        assert!(td.iter().any(|a| a == "tag"));
+        assert!(td.iter().any(|a| a == "-d"));
+        assert!(argv_fetch(root()).iter().any(|a| a == "fetch"));
+        let su = argv_stash_push_full(root(), Some("wip"), true);
+        assert!(su.iter().any(|a| a == "-u"));
+        assert!(su.iter().any(|a| a == "-m"));
+        assert!(
+            argv_stash_apply(root(), "stash@{0}")
+                .iter()
+                .any(|a| a == "apply")
+        );
+        assert!(
+            argv_stash_show(root(), "stash@{0}")
+                .iter()
+                .any(|a| a == "-p")
+        );
+        let cbp = argv_cherry_pick(root(), "abc");
+        assert!(cbp.iter().any(|a| a == "cherry-pick"));
+        assert!(cbp.iter().any(|a| a == "abc"));
+        let rev = argv_revert(root(), "abc");
+        assert!(rev.iter().any(|a| a == "revert"));
+        let bca = argv_create_branch_at(root(), "nb", "abc");
+        assert!(bca.iter().any(|a| a == "-c"));
+        assert!(bca.iter().any(|a| a == "nb"));
+        assert!(bca.iter().any(|a| a == "abc"));
+        assert!(argv_pull(root()).iter().any(|a| a == "pull"));
+        assert!(argv_push(root()).iter().any(|a| a == "push"));
+        let pubb = argv_push_upstream(root(), "feature");
+        assert!(pubb.iter().any(|a| a == "-u"));
+        assert!(pubb.iter().any(|a| a == "origin"));
+        assert!(pubb.iter().any(|a| a == "feature"));
     }
 
     #[test]

@@ -65,10 +65,7 @@ pub fn parse_status_v2(output: &[u8]) -> Result<RepoStatus, GitError> {
             }
         } else if let Some(rest) = field.strip_prefix("u ") {
             // 冲突记录：`XY sub m1 m2 m3 mW h1 h2 h3 path`（XY 后 8 个字段）。
-            let (_, path) = split_after_nums(
-                rest.get(2..).unwrap_or("").trim_start(),
-                CONFLICT_NUM_FIELDS,
-            );
+            let path = split_after_nums(rest.get(2..).unwrap_or(""), CONFLICT_NUM_FIELDS);
             entries.push(FileEntry {
                 path: PathBuf::from(path),
                 orig_path: None,
@@ -89,7 +86,7 @@ pub fn parse_status_v2(output: &[u8]) -> Result<RepoStatus, GitError> {
             });
         } else if field.starts_with('!') {
             let path = field
-                .strip_prefix('?')
+                .strip_prefix('!')
                 .map(str::trim_start)
                 .unwrap_or_default();
             entries.push(FileEntry {
@@ -99,8 +96,8 @@ pub fn parse_status_v2(output: &[u8]) -> Result<RepoStatus, GitError> {
                 worktree: Some(StatusKind::Ignored),
             });
         } else if let Some(rest) = field.strip_prefix("1 ") {
-            let (index, worktree) = xy_kinds(&rest[..2]);
-            let (_, path) = split_after_nums(&rest[3..], STATUS_NUM_FIELDS);
+            let (index, worktree) = xy_kinds(rest);
+            let path = split_after_nums(&rest[3..], STATUS_NUM_FIELDS);
             entries.push(FileEntry {
                 path: PathBuf::from(path),
                 orig_path: None,
@@ -108,8 +105,8 @@ pub fn parse_status_v2(output: &[u8]) -> Result<RepoStatus, GitError> {
                 worktree,
             });
         } else if let Some(rest) = field.strip_prefix("2 ") {
-            let (index, worktree) = xy_kinds(&rest[..2]);
-            let (_, path) = split_after_nums(&rest[3..], RENAME_NUM_FIELDS);
+            let (index, worktree) = xy_kinds(rest);
+            let path = split_after_nums(&rest[3..], RENAME_NUM_FIELDS);
             // rename/copy 的源路径在 NUL 模式下是紧随其后的独立字段。
             let mut orig_path = None;
             if use_nul
@@ -163,11 +160,35 @@ fn parse_ab(rest: &str, branch: &mut BranchStatus) {
     }
 }
 
-fn xy_kinds(xy: &str) -> (Option<StatusKind>, Option<StatusKind>) {
-    let chars = xy.as_bytes();
+/// 前 `n` 个空白分隔 token 视为数值字段；剩余原文（含原始空白）即路径。
+///
+/// `-z` 下路径是同一记录字段内的原生字符串，必须原样保留——含连续空格 /
+/// 首尾空格的文件名不能被 `split_whitespace` 重拼改写，否则后续 stage /
+/// discard 传回的路径与仓库失配。
+fn split_after_nums(s: &str, n: usize) -> &str {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut skipped = 0;
+    while i < bytes.len() && skipped < n {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        skipped += 1;
+    }
+    s[i..].trim_start()
+}
+
+fn xy_kinds(rest: &str) -> (Option<StatusKind>, Option<StatusKind>) {
+    let bytes = rest.as_bytes();
     (
-        char_kind(chars.first().copied()),
-        char_kind(chars.get(1).copied()),
+        char_kind(bytes.first().copied()),
+        char_kind(bytes.get(1).copied()),
     )
 }
 
@@ -183,14 +204,6 @@ fn char_kind(c: Option<u8>) -> Option<StatusKind> {
         Some(b'U') => Some(StatusKind::Unmerged),
         _ => None,
     }
-}
-
-/// 前 `n` 个空白分隔 token 视为数值字段，剩余（用空格重排）为路径。
-fn split_after_nums(s: &str, n: usize) -> (Vec<&str>, String) {
-    let mut tokens = s.split_whitespace();
-    let nums = tokens.by_ref().take(n).collect::<Vec<_>>();
-    let path = tokens.collect::<Vec<_>>().join(" ");
-    (nums, path)
 }
 
 /// 是否是下一条记录的开头（用于判断 rename 的源路径字段是否会误吞）。
@@ -247,6 +260,14 @@ mod tests {
         assert_eq!(status.unstaged_count(), 1);
         assert_eq!(status.untracked_count(), 1);
         assert!(!status.is_clean());
+    }
+
+    #[test]
+    fn preserves_paths_with_consecutive_spaces() {
+        // `-z` 下路径是原生字符串，含连续空格必须原样保留。
+        let bytes = nul(&["1 .M  M    0 0 0 0 0 a  b.txt"]);
+        let status = parse_status_v2(&bytes).unwrap();
+        assert_eq!(status.entries[0].path, PathBuf::from("a  b.txt"));
     }
 
     #[test]
