@@ -16,6 +16,7 @@
 pub mod bookmarks;
 pub mod bracket_match;
 pub mod commands;
+pub mod conflict;
 pub mod cursor;
 pub mod history;
 pub mod search;

@@ -54,6 +54,8 @@ actions!(
         DeleteWordForward,
         DeleteLine,
         JumpToMatchingBracket,
+        AcceptOurs,
+        AcceptTheirs,
         Left,
         Right,
         Up,
@@ -1896,6 +1898,8 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_delete_word_forward))
             .on_action(cx.listener(Self::on_delete_line))
             .on_action(cx.listener(Self::on_jump_to_matching_bracket))
+            .on_action(cx.listener(Self::on_accept_ours))
+            .on_action(cx.listener(Self::on_accept_theirs))
             .on_action(cx.listener(Self::on_left))
             .on_action(cx.listener(Self::on_right))
             .on_action(cx.listener(Self::on_up))
@@ -2624,6 +2628,37 @@ impl CodeEditor {
         });
     }
 
+    fn on_accept_ours(&mut self, _: &AcceptOurs, _: &mut Window, cx: &mut Context<Self>) {
+        self.resolve_conflict(true, cx);
+    }
+
+    fn on_accept_theirs(&mut self, _: &AcceptTheirs, _: &mut Window, cx: &mut Context<Self>) {
+        self.resolve_conflict(false, cx);
+    }
+
+    /// 把光标所在冲突区块整块替换为 ours 或 theirs 那一侧的内容。
+    fn resolve_conflict(&mut self, ours: bool, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        let now = self.now();
+        self.edit(cx, |doc, sel, history| {
+            let text = doc.text_slice(0..doc.len_bytes());
+            let Some(region) = nn_engine::conflict::conflict_regions(&text)
+                .into_iter()
+                .find(|region| region.start <= sel.head && sel.head <= region.end)
+            else {
+                return;
+            };
+            let keep = if ours {
+                doc.text_slice(region.ours.clone())
+            } else {
+                doc.text_slice(region.theirs.clone())
+            };
+            commands::replace_range(doc, sel, history, region.start..region.end, &keep, now);
+        });
+    }
+
     fn on_jump_to_matching_bracket(
         &mut self,
         _: &JumpToMatchingBracket,
@@ -2963,6 +2998,9 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         // Ctrl+Shift+\ 的 OS 实际字符是 "|"（Shift+\），两种写法都绑以防平台差异。
         KeyBinding::new("secondary-shift-|", JumpToMatchingBracket, C),
         KeyBinding::new("secondary-shift-backslash", JumpToMatchingBracket, C),
+        // 冲突解决：接受当前分支 / 传入分支一侧（光标需在冲突块内）。
+        KeyBinding::new("secondary-alt-1", AcceptOurs, C),
+        KeyBinding::new("secondary-alt-2", AcceptTheirs, C),
         KeyBinding::new("left", Left, C),
         KeyBinding::new("right", Right, C),
         KeyBinding::new("up", Up, C),
