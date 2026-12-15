@@ -71,6 +71,8 @@ actions!(
         QuitApp,
         ZoomIn,
         ZoomOut,
+        ZoomReset,
+        ToggleWordWrap,
         OpenMenuFile,
         OpenMenuEdit,
         OpenMenuText,
@@ -816,6 +818,8 @@ fn app_action_binding(keys: &str, action: &str, ctx: Option<&str>) -> Option<Key
         "toggle_settings" => KeyBinding::new(keys, ToggleSettings, ctx),
         "zoom_in" => KeyBinding::new(keys, ZoomIn, ctx),
         "zoom_out" => KeyBinding::new(keys, ZoomOut, ctx),
+        "zoom_reset" => KeyBinding::new(keys, ZoomReset, ctx),
+        "toggle_word_wrap" => KeyBinding::new(keys, ToggleWordWrap, ctx),
         "quit" => KeyBinding::new(keys, QuitApp, ctx),
         _ => return None,
     };
@@ -888,6 +892,8 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-=", ZoomIn, C),
         KeyBinding::new("secondary-minus", ZoomOut, C),
         KeyBinding::new("secondary--", ZoomOut, C),
+        KeyBinding::new("secondary-0", ZoomReset, C),
+        KeyBinding::new("alt-z", ToggleWordWrap, C),
         // 菜单加速键（与常见桌面应用一致）
         KeyBinding::new("alt-f", OpenMenuFile, C),
         KeyBinding::new("alt-e", OpenMenuEdit, C),
@@ -3997,6 +4003,8 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_quit_app))
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
+            .on_action(cx.listener(Self::on_zoom_reset))
+            .on_action(cx.listener(Self::on_toggle_word_wrap))
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_quick_open_accept))
             .on_action(cx.listener(Self::on_quick_open_cancel))
@@ -4580,6 +4588,23 @@ impl Root {
             return;
         }
         self.zoom(-1.0, cx);
+    }
+
+    fn on_zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open() {
+            return;
+        }
+        self.settings.font_size = 14.0;
+        self.settings.line_height = 21.0;
+        self.apply_settings(cx);
+    }
+
+    fn on_toggle_word_wrap(&mut self, _: &ToggleWordWrap, _: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open() {
+            return;
+        }
+        self.settings.word_wrap = !self.settings.word_wrap;
+        self.apply_settings(cx);
     }
 
     fn on_open_menu_file(&mut self, _: &OpenMenuFile, _: &mut Window, cx: &mut Context<Self>) {
