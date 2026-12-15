@@ -384,6 +384,10 @@ pub struct CodeEditor {
     pub(crate) status_message: Option<String>,
     /// 是否在编辑器底部绘制自带的文件信息条（app 层统一底部状态栏时置 false，防双条）。
     pub(crate) show_info_bar: bool,
+    /// 光标闪烁相位（定时器翻转；编辑 / 移动时复位为可见）。
+    pub(crate) cursor_blink_on: Cell<bool>,
+    /// 光标闪烁定时器任务（持有以保活，Drop 即取消）。
+    pub(crate) blink_task: Option<gpui::Task<()>>,
     pub(crate) hl: highlight::LineHighlighter,
     /// 渲染层回写（paint 期间更新；IME / 命中测试读取）。
     pub(crate) layout: std::cell::RefCell<Option<std::rc::Rc<Vec<std::rc::Rc<LineLayout>>>>>,
@@ -427,7 +431,7 @@ impl CodeEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let pairs = SmartPairs::code();
-        Self {
+        let mut editor = Self {
             focus_handle: cx.focus_handle(),
             hl: highlight::LineHighlighter::new(meta.language, theme.is_dark()),
             doc,
@@ -451,6 +455,8 @@ impl CodeEditor {
             dirty: false,
             status_message: None,
             show_info_bar: true,
+            cursor_blink_on: Cell::new(true),
+            blink_task: None,
             layout: std::cell::RefCell::new(None),
             element_bounds: Cell::new(None),
             gutter_width: Cell::new(44.0),
@@ -467,7 +473,25 @@ impl CodeEditor {
             read_only: false,
             minimap_painted: std::cell::Cell::new(0),
             minimap_cache: std::cell::RefCell::new(None),
-        }
+        };
+        // 光标闪烁：约 530ms 翻转可见性并重绘；编辑 / 移动时在下方钩子处复位为可见。
+        editor.blink_task = Some(cx.spawn(async move |entity, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(530))
+                    .await;
+                if entity
+                    .update(cx, |editor, cx| {
+                        editor.cursor_blink_on.set(!editor.cursor_blink_on.get());
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        editor
     }
 
     /// 执行菜单 / 命令面板命令；窗口参数用于查找面板等需要转移焦点的动作。
@@ -807,6 +831,8 @@ impl CodeEditor {
 
     /// 由 EditLog 推导需要失效的起始行（撤销 / 批量替换等多点编辑也正确）。
     fn invalidate_from_edit_log(&mut self) {
+        // 编辑后光标立即恢复可见（避免闪烁相位导致编辑时看不到光标）。
+        self.cursor_blink_on.set(true);
         // 性能埋点：记录编辑时刻，下一次绘制时结算「编辑 → 重绘」延迟。
         crate::perf::mark_edit();
         let log = self.doc.take_edit_log();
@@ -1970,6 +1996,7 @@ impl Render for CodeEditor {
 impl CodeEditor {
     /// 光标移动收尾：同步期望列（水平移动）、光标行可见。
     fn after_move(&mut self, cx: &mut Context<Self>) {
+        self.cursor_blink_on.set(true);
         self.unfold_cursor_if_hidden();
         self.sync_desired_col();
         self.ensure_cursor_visible();

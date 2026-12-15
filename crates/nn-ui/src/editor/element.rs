@@ -667,8 +667,8 @@ impl Element for EditorElement {
                         .ok();
                 }
 
-                // 光标（主光标 + 附加光标）
-                if focused {
+                // 光标（主光标 + 附加光标）：聚焦且处于闪烁可见相位时绘制。
+                if focused && self.editor.read(cx).cursor_blink_on.get() {
                     let doc_line = self.editor.read(cx).doc.line_of(head);
                     if sel.is_empty() && layout.line == doc_line {
                         let local = head - layout.start;
