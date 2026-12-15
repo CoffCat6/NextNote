@@ -58,24 +58,33 @@ pub const ICON_BTN: f32 = 22.0;
 /// 亮色族的强调色偏浅，直接写主题 `bg` 会对比不足（如 Rose Pine Dawn
 /// 的蓝底白字约 3.1:1），因此按 WCAG 相对亮度就地选择。
 pub fn on_accent(accent: u32) -> u32 {
-    fn lin(c: f32) -> f32 {
-        if c <= 0.03928 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    let r = lin(((accent >> 16) & 0xff) as f32 / 255.0);
-    let g = lin(((accent >> 8) & 0xff) as f32 / 255.0);
-    let b = lin((accent & 0xff) as f32 / 255.0);
-    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let contrast_white = 1.05 / (lum + 0.05);
-    let contrast_black = (lum + 0.05) / 0.05;
-    if contrast_white >= contrast_black {
+    if contrast_ratio(accent, 0xffffff) >= contrast_ratio(accent, 0x111111) {
         0xffffff
     } else {
         0x111111
     }
+}
+
+/// WCAG 相对亮度。
+fn relative_luminance(color: u32) -> f32 {
+    fn lin(channel: f32) -> f32 {
+        if channel <= 0.03928 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let r = lin(((color >> 16) & 0xff) as f32 / 255.0);
+    let g = lin(((color >> 8) & 0xff) as f32 / 255.0);
+    let b = lin((color & 0xff) as f32 / 255.0);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// 两色的 WCAG 对比度（1:1 – 21:1）。
+pub fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
 }
 
 /// 语义色 token 集。
@@ -319,7 +328,7 @@ const CRISP_PAPER: Theme = Theme {
     surface: 0xf4f5f7,
     body_bg: 0xe6e8ee,
     fg: 0x1f2328,
-    muted: 0x656d76,
+    muted: 0x5f6770,
     blue: 0x2563eb,
     green: 0x1a7f37,
     red: 0xd1242f,
@@ -327,7 +336,7 @@ const CRISP_PAPER: Theme = Theme {
     selection: 0x2563eb33,
     search_match: 0xf59e0b42,
     search_match_active: 0x2563eb55,
-    code_bg: 0xf1f3f7,
+    code_bg: 0xe8e9eb,
     accent_bar: 0x2563eb99,
     muted_bar: 0x8c959f88,
     mark_bg: 0xfef08a8c,
@@ -341,7 +350,7 @@ const CATPPUCCIN_LATTE: Theme = Theme {
     surface: 0xe6e9ef,
     body_bg: 0xdce0e8,
     fg: 0x4c4f69,
-    muted: 0x7c7f93,
+    muted: 0x5f6171,
     blue: 0x1e66f5,
     green: 0x40a02b,
     red: 0xd20f39,
@@ -349,7 +358,7 @@ const CATPPUCCIN_LATTE: Theme = Theme {
     selection: 0x1e66f52e,
     search_match: 0xdf8e1d40,
     search_match_active: 0x1e66f555,
-    code_bg: 0xe6e9ef,
+    code_bg: 0xd8dbe1,
     accent_bar: 0x1e66f599,
     muted_bar: 0x8c8fa188,
     mark_bg: 0xdf8e1d59,
@@ -363,7 +372,7 @@ const SOLARIZED_LIGHT: Theme = Theme {
     surface: 0xeee8d5,
     body_bg: 0xe6e0cd,
     fg: 0x586e75,
-    muted: 0x93a1a1,
+    muted: 0x5b6363,
     blue: 0x268bd2,
     green: 0x859900,
     red: 0xdc322f,
@@ -371,7 +380,7 @@ const SOLARIZED_LIGHT: Theme = Theme {
     selection: 0x268bd233,
     search_match: 0xb5890040,
     search_match_active: 0x268bd255,
-    code_bg: 0xeee8d5,
+    code_bg: 0xe0dac7,
     accent_bar: 0x268bd299,
     muted_bar: 0x93a1a188,
     mark_bg: 0xb5890055,
@@ -385,7 +394,7 @@ const ONE_LIGHT: Theme = Theme {
     surface: 0xf2f3f5,
     body_bg: 0xe4e6eb,
     fg: 0x383a42,
-    muted: 0xa0a1a7,
+    muted: 0x646569,
     blue: 0x4078f2,
     green: 0x50a14f,
     red: 0xe45649,
@@ -393,7 +402,7 @@ const ONE_LIGHT: Theme = Theme {
     selection: 0x4078f233,
     search_match: 0xc1840140,
     search_match_active: 0x4078f255,
-    code_bg: 0xf2f2f2,
+    code_bg: 0xe4e5e7,
     accent_bar: 0x4078f299,
     muted_bar: 0xa0a1a788,
     mark_bg: 0xf5e6a88c,
@@ -407,7 +416,7 @@ const GRUVBOX_LIGHT: Theme = Theme {
     surface: 0xf2e5bc,
     body_bg: 0xe9dcab,
     fg: 0x3c3836,
-    muted: 0x7c6f64,
+    muted: 0x695e54,
     blue: 0x076678,
     green: 0x79740e,
     red: 0x9d0006,
@@ -415,7 +424,7 @@ const GRUVBOX_LIGHT: Theme = Theme {
     selection: 0x07667833,
     search_match: 0xb5761440,
     search_match_active: 0x07667855,
-    code_bg: 0xebdbb2,
+    code_bg: 0xe4d7ae,
     accent_bar: 0x07667899,
     muted_bar: 0x7c6f6488,
     mark_bg: 0xfabd2f7a,
@@ -437,7 +446,7 @@ const ROSE_PINE_DAWN: Theme = Theme {
     selection: 0x907aa933,
     search_match: 0xea9d3440,
     search_match_active: 0x907aa955,
-    code_bg: 0xf2e9e1,
+    code_bg: 0xece6df,
     accent_bar: 0x907aa999,
     muted_bar: 0x625c8088,
     mark_bg: 0xea9d3455,
@@ -882,5 +891,44 @@ mod token_tests {
         assert_eq!(on_accent(0x1e66f5), 0xffffff, "深蓝底用白字");
         assert_eq!(on_accent(0xebcb8b), 0x111111, "浅黄底用深字");
         assert_eq!(on_accent(0x8fa1b3), 0x111111, "浅蓝底用深字");
+    }
+
+    /// 亮色主题的弱化文字在 bg / surface / body_bg 上都应达到 WCAG AA。
+    #[test]
+    fn light_themes_muted_meets_wcag_aa() {
+        for entry in THEMES {
+            if entry.dark {
+                continue;
+            }
+            let theme = entry.theme;
+            for background in [theme.bg, theme.surface, theme.body_bg] {
+                let ratio = contrast_ratio(theme.muted, background);
+                assert!(ratio >= 4.5, "{} muted 对比度 {ratio:.2} < 4.5", entry.id);
+            }
+        }
+    }
+
+    /// 亮色主题的代码块底色必须与面板底色拉开层次（任一通道 ≥ 12/255）。
+    #[test]
+    fn light_code_bg_is_layered_from_surface() {
+        for entry in THEMES {
+            if entry.dark {
+                continue;
+            }
+            let surface = entry.theme.surface;
+            let code = entry.theme.code_bg;
+            let diff = [16, 8, 0]
+                .iter()
+                .map(|shift| {
+                    (((surface >> shift) & 0xff) as i32 - ((code >> shift) & 0xff) as i32).abs()
+                })
+                .max()
+                .unwrap();
+            assert!(
+                diff >= 12,
+                "{} code_bg 与 surface 层次不足：{diff}",
+                entry.id
+            );
+        }
     }
 }
