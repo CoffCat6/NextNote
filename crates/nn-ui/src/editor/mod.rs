@@ -50,6 +50,8 @@ actions!(
     [
         Backspace,
         Delete,
+        DeleteWordBack,
+        DeleteWordForward,
         Left,
         Right,
         Up,
@@ -1733,6 +1735,8 @@ impl Render for CodeEditor {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_action(cx.listener(Self::on_backspace))
             .on_action(cx.listener(Self::on_delete))
+            .on_action(cx.listener(Self::on_delete_word_back))
+            .on_action(cx.listener(Self::on_delete_word_forward))
             .on_action(cx.listener(Self::on_left))
             .on_action(cx.listener(Self::on_right))
             .on_action(cx.listener(Self::on_up))
@@ -2374,6 +2378,25 @@ impl CodeEditor {
         });
     }
 
+    fn on_delete_word_back(&mut self, _: &DeleteWordBack, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_all(cx, |doc, sel, history| {
+            commands::delete_word_left(doc, sel, history, now);
+        });
+    }
+
+    fn on_delete_word_forward(
+        &mut self,
+        _: &DeleteWordForward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now();
+        self.edit_all(cx, |doc, sel, history| {
+            commands::delete_word_right(doc, sel, history, now);
+        });
+    }
+
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         let mut cursors = self.all_cursors();
         for cursor in &mut cursors {
@@ -2650,6 +2673,8 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
     vec![
         KeyBinding::new("backspace", Backspace, C),
         KeyBinding::new("delete", Delete, C),
+        KeyBinding::new("secondary-backspace", DeleteWordBack, C),
+        KeyBinding::new("secondary-delete", DeleteWordForward, C),
         KeyBinding::new("left", Left, C),
         KeyBinding::new("right", Right, C),
         KeyBinding::new("up", Up, C),

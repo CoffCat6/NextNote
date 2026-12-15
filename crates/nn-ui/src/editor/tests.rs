@@ -96,6 +96,23 @@ async fn backspace_deletes_one_grapheme(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn ctrl_backspace_deletes_previous_word(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "hello world").await;
+    cx.simulate_keystrokes("end");
+    cx.simulate_keystrokes("secondary-backspace");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "hello ");
+    cx.simulate_keystrokes("secondary-backspace");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "");
+}
+
+#[gpui::test]
+async fn ctrl_delete_removes_next_word(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "hello world").await;
+    cx.simulate_keystrokes("secondary-delete");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), " world");
+}
+
+#[gpui::test]
 async fn cjk_input_lands_as_whole_characters(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "").await;
     cx.simulate_input("你好");

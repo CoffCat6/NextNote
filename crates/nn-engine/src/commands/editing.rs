@@ -339,6 +339,50 @@ pub fn delete_forward(
     delete_range(doc, sel, history, sel.head..end, now);
 }
 
+/// Ctrl+Backspace：删除光标前的一个词（同时吞掉其前导空白）；有选区则删选区。
+///
+/// 词界复用 [`cursor::word_left`]（UAX-29，与 Ctrl+← 同一套），
+/// 因此 CJK 逐字、拉丁词整体，与主流编辑器一致。
+pub fn delete_word_left(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) {
+    if !sel.is_empty() {
+        let range = sel.range();
+        delete_range(doc, sel, history, range, now);
+        return;
+    }
+    if sel.head == 0 {
+        return;
+    }
+    let start = cursor::word_left(doc, sel.head);
+    if start == sel.head {
+        return;
+    }
+    delete_range(doc, sel, history, start..sel.head, now);
+}
+
+/// Ctrl+Delete：删除光标后的一个词（删到下一个词界）；有选区则删选区。
+pub fn delete_word_right(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) {
+    if !sel.is_empty() {
+        let range = sel.range();
+        delete_range(doc, sel, history, range, now);
+        return;
+    }
+    let end = cursor::word_right(doc, sel.head);
+    if end == sel.head {
+        return;
+    }
+    delete_range(doc, sel, history, sel.head..end, now);
+}
+
 /// 用文本替换给定区间，整批记录事务（选区替换 / IME 提交共用）。
 pub fn replace_range(
     doc: &mut TextDocument,
@@ -684,4 +728,66 @@ pub fn toggle_line_comment(
     };
     sel.anchor = map(anchor);
     sel.head = map(head);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn text(d: &TextDocument) -> String {
+        d.text_slice(0..d.len_bytes())
+    }
+
+    #[test]
+    fn delete_word_left_removes_word_and_preceding_space() {
+        let mut d = TextDocument::new("hello world");
+        let mut sel = Selection::collapsed(d.len_bytes());
+        let mut h = History::new();
+        delete_word_left(&mut d, &mut sel, &mut h, Instant::now());
+        assert_eq!(text(&d), "hello ");
+        assert_eq!(sel.head, 6);
+        delete_word_left(&mut d, &mut sel, &mut h, Instant::now());
+        assert_eq!(text(&d), "");
+        assert_eq!(sel.head, 0);
+    }
+
+    #[test]
+    fn delete_word_right_removes_next_word() {
+        let mut d = TextDocument::new("hello world");
+        let mut sel = Selection::collapsed(0);
+        let mut h = History::new();
+        delete_word_right(&mut d, &mut sel, &mut h, Instant::now());
+        assert_eq!(text(&d), " world");
+        assert_eq!(sel.head, 0);
+    }
+
+    #[test]
+    fn delete_word_cjk_is_per_character() {
+        let mut d = TextDocument::new("中文ab");
+        let mut sel = Selection::collapsed(6); // "中文" 之后
+        let mut h = History::new();
+        delete_word_left(&mut d, &mut sel, &mut h, Instant::now());
+        assert_eq!(text(&d), "中ab");
+    }
+
+    #[test]
+    fn delete_word_with_selection_deletes_selection_only() {
+        let mut d = TextDocument::new("abcdef");
+        let mut sel = Selection { anchor: 1, head: 4 };
+        let mut h = History::new();
+        delete_word_right(&mut d, &mut sel, &mut h, Instant::now());
+        assert_eq!(text(&d), "aef");
+    }
+
+    #[test]
+    fn delete_word_undo_restores() {
+        let mut d = TextDocument::new("hello world");
+        let mut sel = Selection::collapsed(d.len_bytes());
+        let mut h = History::new();
+        delete_word_left(&mut d, &mut sel, &mut h, Instant::now());
+        assert_eq!(text(&d), "hello ");
+        h.undo(&mut d);
+        assert_eq!(text(&d), "hello world");
+    }
 }
