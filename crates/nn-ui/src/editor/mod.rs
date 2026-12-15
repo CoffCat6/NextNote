@@ -1824,6 +1824,15 @@ impl CodeEditor {
     // ---- 视图 ----
 
     /// 缩进说明：空格宽度或 Tab（打开时检测到的风格优先于全局）。
+    /// 当前缩进单位（跟随检测到的/设置的缩进风格：空格 N 个或一个 Tab）。
+    fn indent_unit(&self) -> String {
+        if self.prefs.insert_spaces {
+            " ".repeat(self.prefs.tab_width.clamp(1, 8))
+        } else {
+            "\t".to_string()
+        }
+    }
+
     fn indent_label(&self) -> String {
         if self.prefs.insert_spaces {
             format!("空格:{}", self.prefs.tab_width)
@@ -2800,9 +2809,10 @@ impl CodeEditor {
 
     fn on_enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
+        let unit = self.indent_unit();
         self.edit_all(cx, |doc, sel, history| {
             commands::enter(doc, sel, history, now);
-            commands::auto_indent(doc, sel, history, now);
+            commands::auto_indent_with(doc, sel, history, &unit, now);
         });
     }
 

@@ -540,6 +540,18 @@ pub fn auto_indent(
     history: &mut History,
     now: std::time::Instant,
 ) {
+    auto_indent_with(doc, sel, history, INDENT_UNIT, now);
+}
+
+/// 同 [`auto_indent`]，但额外一层缩进使用调用方给定的单位
+/// （跟随文件缩进风格：空格 N 个或一个 Tab）。
+pub fn auto_indent_with(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    unit: &str,
+    now: std::time::Instant,
+) {
     let line = doc.line_of(sel.head);
     if line == 0 {
         return;
@@ -553,12 +565,42 @@ pub fn auto_indent(
         .collect();
     // 开括号行尾 → 额外一层缩进（trim_end 容忍行尾拖尾空格）
     if prev_text.trim_end().ends_with(OPEN_BRACKETS) {
-        target.push_str(INDENT_UNIT);
+        target.push_str(unit);
     }
     if target.is_empty() {
         return;
     }
     insert_text(doc, sel, history, &target, now);
+}
+
+/// 输入 `}` 前的反缩进：仅当光标前（本行行首到光标）全是空白时，
+/// 删除至多一个缩进单位。返回是否发生了反缩进。
+pub fn dedent_on_close_brace(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    unit: &str,
+    now: std::time::Instant,
+) -> bool {
+    if !sel.is_empty() {
+        return false;
+    }
+    let line = doc.line_of(sel.head);
+    let start = doc.line_start(line);
+    if start == sel.head {
+        return false;
+    }
+    let prefix = doc.text_slice(start..sel.head);
+    if !prefix.chars().all(|c| c == ' ' || c == '\t') {
+        return false;
+    }
+    let unit_len = unit.len().max(1);
+    let remove = prefix.len().min(unit_len);
+    if remove == 0 {
+        return false;
+    }
+    delete_range(doc, sel, history, (sel.head - remove)..sel.head, now);
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -840,5 +882,56 @@ mod tests {
         let mut h = History::new();
         delete_line(&mut d, &mut sel, &mut h, Instant::now());
         assert_eq!(text(&d), "");
+    }
+}
+
+#[cfg(test)]
+mod indent_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn text(d: &TextDocument) -> String {
+        d.text_slice(0..d.len_bytes())
+    }
+
+    #[test]
+    fn auto_indent_with_tab_unit_after_open_brace() {
+        let mut d = TextDocument::new("fn main() {");
+        let mut sel = Selection::collapsed(d.len_bytes());
+        let mut h = History::new();
+        enter(&mut d, &mut sel, &mut h, Instant::now());
+        auto_indent_with(&mut d, &mut sel, &mut h, "\t", Instant::now());
+        assert!(text(&d).ends_with("\n\t"), "开括号行后应追加一个 Tab");
+    }
+
+    #[test]
+    fn dedent_on_close_brace_removes_one_unit() {
+        let mut d = TextDocument::new("    ");
+        let mut sel = Selection::collapsed(4);
+        let mut h = History::new();
+        assert!(dedent_on_close_brace(
+            &mut d,
+            &mut sel,
+            &mut h,
+            "    ",
+            Instant::now()
+        ));
+        assert_eq!(text(&d), "");
+        assert_eq!(sel.head, 0);
+    }
+
+    #[test]
+    fn dedent_ignores_non_whitespace_prefix() {
+        let mut d = TextDocument::new("  x");
+        let mut sel = Selection::collapsed(3);
+        let mut h = History::new();
+        assert!(!dedent_on_close_brace(
+            &mut d,
+            &mut sel,
+            &mut h,
+            "  ",
+            Instant::now()
+        ));
+        assert_eq!(text(&d), "  x");
     }
 }

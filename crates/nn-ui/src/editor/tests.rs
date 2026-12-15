@@ -148,6 +148,14 @@ async fn smart_home_toggles_between_indent_and_col0(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn typing_close_brace_dedents_whitespace_prefix(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "    ").await;
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("}");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "}");
+}
+
+#[gpui::test]
 async fn accept_ours_resolves_conflict_block(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> b\n").await;
     cx.simulate_keystrokes("secondary-alt-1");

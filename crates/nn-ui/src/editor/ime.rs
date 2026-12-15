@@ -172,8 +172,13 @@ impl EntityInputHandler for CodeEditor {
         // 因此多光标（Ctrl+D / Alt 多光标）可各自配对 / 包裹。
         let smart = !had_mark && new_text.chars().count() == 1;
         let multi_cursor = !self.extra_cursors.is_empty();
+        let unit = self.indent_unit();
         self.edit_all(cx, |doc, sel, history| {
             if smart {
+                // 输入 `}` 且光标前全是空白：先反缩进一层（跟随文件缩进风格）。
+                if new_text == "}" {
+                    commands::dedent_on_close_brace(doc, sel, history, &unit, now);
+                }
                 commands::insert_smart_text(doc, sel, history, &pairs, new_text, now);
             } else {
                 let range = if had_mark || !multi_cursor {
