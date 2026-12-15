@@ -60,6 +60,9 @@ struct LineState {
 #[derive(Clone, Copy)]
 pub struct SyntaxPalette {
     active: bool,
+    /// 当前 UI 主题是否暗色：base16-ocean.light 与 .dark 里同样的颜色含义不同
+    /// （如 #4f5b66 在亮色是正文、暗色是背景系；#a7adba 在亮色是注释）。
+    dark: bool,
     fg: u32,
     blue: u32,
     green: u32,
@@ -71,6 +74,7 @@ impl SyntaxPalette {
     fn identity() -> Self {
         Self {
             active: false,
+            dark: true,
             fg: 0,
             blue: 0,
             green: 0,
@@ -82,6 +86,7 @@ impl SyntaxPalette {
     pub fn from_theme(theme: &crate::theme::Theme) -> Self {
         Self {
             active: true,
+            dark: theme.is_dark(),
             fg: theme.fg,
             blue: theme.blue,
             green: theme.green,
@@ -103,11 +108,16 @@ impl SyntaxPalette {
             0x96b5b4 => self.blue,  // base0C cyan
             0x8fa1b3 => self.blue,  // base0D blue
             0xb48ead => self.blue,  // base0E purple（关键字）
-            0x65737e => self.muted, // base03 注释
-            0x4f5b66 => self.muted, // base02
-            0xc0c5ce => self.fg,    // base05 前景
-            0xa7adba => self.fg,    // base04
-            _ => self.fg,           // 未识别（含亮色变体）→ 前景色
+            // 亮/暗两个 base16 变体对同一色值的语义不同，按主题分别映射：
+            // - 暗色：注释 #65737e、正文 #c0c5ce、#4f5b66 仅背景系
+            // - 亮色：注释 #a7adba、正文/运算符 #4f5b66
+            0x65737e => self.muted,              // 暗色注释
+            0x4f5b66 if self.dark => self.muted, // 暗色 base02
+            0x4f5b66 => self.fg,                 // 亮色正文 / 运算符
+            0xc0c5ce => self.fg,                 // 暗色正文
+            0xa7adba if self.dark => self.fg,    // 暗色 base04
+            0xa7adba => self.muted,              // 亮色注释
+            _ => self.fg,                        // 未识别 → 前景色
         }
     }
 }
@@ -269,6 +279,7 @@ mod tests {
     fn palette_maps_accent_colors_to_theme_tokens() {
         let p = SyntaxPalette {
             active: true,
+            dark: true,
             fg: 0x11_11_11,
             blue: 0x22_22_22,
             green: 0x33_33_33,
@@ -278,11 +289,32 @@ mod tests {
         assert_eq!(p.map_rgb(0xb4, 0x8e, 0xad), 0x22_22_22); // 紫（关键字）→ 蓝
         assert_eq!(p.map_rgb(0x65, 0x73, 0x7e), 0x55_55_55); // 注释 → muted
         assert_eq!(p.map_rgb(0xa3, 0xbe, 0x8c), 0x33_33_33); // 绿 → green
+        // 暗色变体：#a7adba 是背景系 → fg；#4f5b66 背景 → muted
+        assert_eq!(p.map_rgb(0xa7, 0xad, 0xba), 0x11_11_11);
+        assert_eq!(p.map_rgb(0x4f, 0x5b, 0x66), 0x55_55_55);
         // identity 保持原色（默认零回归）
         assert_eq!(
             SyntaxPalette::identity().map_rgb(0xb4, 0x8e, 0xad),
             0xb4_8e_ad
         );
+    }
+
+    /// 浅色主题下注释必须是 muted（浅灰），正文必须是 fg（深色）——此前二者反了。
+    #[test]
+    fn palette_maps_light_theme_comment_and_body_correctly() {
+        let light = SyntaxPalette {
+            active: true,
+            dark: false,
+            fg: 0x11_11_11,
+            blue: 0x22_22_22,
+            green: 0x33_33_33,
+            red: 0x44_44_44,
+            muted: 0x55_55_55,
+        };
+        // 亮色 base16-ocean.light：注释 #a7adba、正文/运算符 #4f5b66
+        assert_eq!(light.map_rgb(0xa7, 0xad, 0xba), 0x55_55_55, "注释→muted");
+        assert_eq!(light.map_rgb(0x4f, 0x5b, 0x66), 0x11_11_11, "正文→fg");
+        assert_eq!(light.map_rgb(0xb4, 0x8e, 0xad), 0x22_22_22, "关键字→blue");
     }
 
     fn lang(id: &str) -> &'static Language {

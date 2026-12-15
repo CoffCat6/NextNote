@@ -1187,6 +1187,8 @@ impl CodeEditor {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |editor, event: &gpui::MouseDownEvent, _, cx| {
+                    // 阻止冒泡到编辑器容器的文本选择处理（否则拖缩略图会选中正文）。
+                    cx.stop_propagation();
                     editor.scroll_from_minimap_y(f32::from(event.position.y));
                     cx.notify();
                 }),
@@ -1195,6 +1197,7 @@ impl CodeEditor {
             .on_drag(MinimapDrag, |_, _, _, cx| cx.new(|_| MinimapGhost))
             .on_drag_move(
                 cx.listener(|editor, event: &gpui::DragMoveEvent<MinimapDrag>, _, cx| {
+                    cx.stop_propagation();
                     editor.scroll_from_minimap_y(f32::from(event.event.position.y));
                     cx.notify();
                 }),
