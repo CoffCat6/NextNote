@@ -552,7 +552,7 @@ impl Element for EditorElement {
                                 point(text_x + x0, y + px(1.)),
                                 gpui::size(char_w.max(px(2.)), px(line_height - 2.)),
                             ),
-                            rgba(theme.selection),
+                            rgba(theme.mark_bg),
                         );
                         quad.corner_radii = px(2.).into();
                         window.paint_quad(quad);
@@ -567,10 +567,11 @@ impl Element for EditorElement {
                         if seg_end <= seg_start {
                             continue;
                         }
-                        let (bg, _fg) = if index == search.current {
-                            (theme.blue, theme.bg)
+                        // 高亮统一走半透明 token（与主题强调色协调，不覆盖语法着色）。
+                        let bg = if index == search.current {
+                            theme.search_match_active
                         } else {
-                            (theme.muted, theme.fg)
+                            theme.search_match
                         };
                         for (row, range) in layout.rows.iter().enumerate() {
                             let a = seg_start.max(layout.start + range.start);
@@ -586,7 +587,7 @@ impl Element for EditorElement {
                                     point(text_x + x0, y + px(line_height * 0.15)),
                                     gpui::size((x1 - x0).max(px(2.)), px(line_height * 0.7)),
                                 ),
-                                rgb(bg),
+                                rgba(bg),
                             );
                             quad.corner_radii = px(2.).into();
                             window.paint_quad(quad);
