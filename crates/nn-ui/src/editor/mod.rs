@@ -56,6 +56,7 @@ actions!(
         JumpToMatchingBracket,
         AcceptOurs,
         AcceptTheirs,
+        Completion,
         Left,
         Right,
         Up,
@@ -345,6 +346,15 @@ pub struct EditorStatusSnapshot {
     pub dirty: bool,
 }
 
+/// 文档词补全候选状态。
+#[derive(Debug, Clone)]
+pub struct CompletionState {
+    items: Vec<String>,
+    selected: usize,
+    /// 被替换的前缀起点（打开补全时的光标位置）。
+    start: usize,
+}
+
 /// 编辑器事件（UI 不落盘：保存 / 脏标记变化推给 app 层）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorEvent {
@@ -372,6 +382,8 @@ pub struct CodeEditor {
     pub(crate) scroll: ScrollState,
     /// 逐行 diff 标记（0 无 / 1 新增 / 2 删除），供 gutter 画色条。
     pub(crate) line_diff: Vec<u8>,
+    /// 文档词补全候选（Ctrl+Space 打开；Tab 接受、Esc 关闭、↑↓ 选择）。
+    pub(crate) completion: Option<CompletionState>,
     /// 平滑滚动的目标偏移（None = 无动画）、以及动画是否在跑。
     pub(crate) scroll_anim_target: Cell<Option<f32>>,
     pub(crate) scroll_animting: Cell<bool>,
@@ -454,6 +466,7 @@ impl CodeEditor {
             mono_font: "Maple Mono NF CN".to_string(),
             scroll: ScrollState::default(),
             line_diff: Vec::new(),
+            completion: None,
             scroll_anim_target: Cell::new(None),
             scroll_animting: Cell::new(false),
             wrap: WrapLayout::default(),
@@ -1918,6 +1931,51 @@ impl Render for CodeEditor {
                 Some(col)
             }
         };
+        let completion_overlay: Option<gpui::Div> = self.completion.as_ref().map(|state| {
+            let theme = self.theme;
+            let mut list = gpui::div()
+                .absolute()
+                .top(px(self.line_height * 2.0))
+                .left(px(self.gutter_width.get().max(0.0) + 8.0))
+                .w(px(260.))
+                .p_1()
+                .rounded(px(4.))
+                .bg(rgb(theme.surface))
+                .border_1()
+                .border_color(rgb(theme.overlay))
+                .shadow_lg()
+                .flex()
+                .flex_col();
+            for (index, word) in state.items.iter().enumerate() {
+                let selected = index == state.selected;
+                list = list.child(
+                    gpui::div()
+                        .id(("completion", index))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(3.))
+                        .bg(rgb(if selected {
+                            theme.body_bg
+                        } else {
+                            theme.surface
+                        }))
+                        .text_size(px(12.))
+                        .text_color(rgb(if selected { theme.blue } else { theme.fg }))
+                        .cursor(CursorStyle::PointingHand)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |root, _: &MouseDownEvent, _window, cx| {
+                                if let Some(state) = root.completion.as_mut() {
+                                    state.selected = index;
+                                }
+                                root.accept_completion(cx);
+                            }),
+                        )
+                        .child(word.clone()),
+                );
+            }
+            list
+        });
         let file_label = self
             .meta
             .path
@@ -1964,6 +2022,7 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_jump_to_matching_bracket))
             .on_action(cx.listener(Self::on_accept_ours))
             .on_action(cx.listener(Self::on_accept_theirs))
+            .on_action(cx.listener(Self::on_completion))
             .on_action(cx.listener(Self::on_left))
             .on_action(cx.listener(Self::on_right))
             .on_action(cx.listener(Self::on_up))
@@ -2061,6 +2120,8 @@ impl Render for CodeEditor {
                             })
                             // Sticky scroll：视口首行所嵌套的祖先行钉在顶部覆盖层。
                             .children(sticky_overlay)
+                            // 文档词补全浮层。
+                            .children(completion_overlay)
                             // 横向滚动条：与纵向一样是覆盖式，仅在正文超宽时显示。
                             // 放在不含 minimap 的包装层上，避免横条压到缩略图。
                             .child(crate::scrollbar::Scrollbar::horizontal(
@@ -2364,6 +2425,10 @@ impl CodeEditor {
 
     /// Esc：关闭查找面板并把焦点还给编辑区。
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.completion.take().is_some() {
+            cx.notify();
+            return;
+        }
         if !self.extra_cursors.is_empty() {
             // 多光标优先于查找面板：Esc 先收起附加光标
             self.clear_extra_cursors();
@@ -2754,6 +2819,60 @@ impl CodeEditor {
         });
     }
 
+    fn on_completion(&mut self, _: &Completion, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((start, _prefix)) = nn_engine::completion::word_prefix(&self.doc, self.sel.head)
+        else {
+            self.status_message = Some("光标前没有可补全的词".into());
+            self.completion = None;
+            cx.notify();
+            return;
+        };
+        let items = nn_engine::completion::complete(&self.doc, self.sel.head, 20);
+        if items.is_empty() {
+            self.status_message = Some("没有匹配的补全候选".into());
+            self.completion = None;
+            cx.notify();
+            return;
+        }
+        self.completion = Some(CompletionState {
+            items,
+            selected: 0,
+            start,
+        });
+        cx.notify();
+    }
+
+    /// 接受补全（Tab）：用候选替换前缀；返回是否处理。
+    fn accept_completion(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.completion.take() else {
+            return false;
+        };
+        let Some(word) = state.items.get(state.selected).cloned() else {
+            return false;
+        };
+        let now = self.now();
+        let end = self.sel.head.min(self.doc.len_bytes());
+        let start = state.start.min(end);
+        self.edit(cx, |doc, sel, history| {
+            commands::replace_range(doc, sel, history, start..end, &word, now);
+        });
+        true
+    }
+
+    /// 补全列表上下移动；返回是否处理（列表打开时）。
+    fn move_completion(&mut self, delta: i32, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.completion.as_mut() else {
+            return false;
+        };
+        if state.items.is_empty() {
+            return false;
+        }
+        let len = state.items.len() as i64;
+        state.selected = ((state.selected as i64 + i64::from(delta)).rem_euclid(len)) as usize;
+        cx.notify();
+        true
+    }
+
     fn on_jump_to_matching_bracket(
         &mut self,
         _: &JumpToMatchingBracket,
@@ -2790,6 +2909,9 @@ impl CodeEditor {
     }
 
     fn on_up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.move_completion(-1, cx) {
+            return;
+        }
         let col = self.desired_col.get();
         let mut cursors = self.all_cursors();
         for cursor in &mut cursors {
@@ -2801,6 +2923,9 @@ impl CodeEditor {
     }
 
     fn on_down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.move_completion(1, cx) {
+            return;
+        }
         let col = self.desired_col.get();
         let mut cursors = self.all_cursors();
         for cursor in &mut cursors {
@@ -2903,6 +3028,9 @@ impl CodeEditor {
     }
 
     fn on_tab(&mut self, _: &TabKey, _: &mut Window, cx: &mut Context<Self>) {
+        if self.accept_completion(cx) {
+            return;
+        }
         let now = self.now();
         let width = self.prefs.tab_width;
         self.edit_all(cx, |doc, sel, history| {
@@ -3126,6 +3254,7 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         // 冲突解决：接受当前分支 / 传入分支一侧（光标需在冲突块内）。
         KeyBinding::new("secondary-alt-1", AcceptOurs, C),
         KeyBinding::new("secondary-alt-2", AcceptTheirs, C),
+        KeyBinding::new("secondary-space", Completion, C),
         KeyBinding::new("left", Left, C),
         KeyBinding::new("right", Right, C),
         KeyBinding::new("up", Up, C),

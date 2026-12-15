@@ -148,6 +148,19 @@ async fn smart_home_toggles_between_indent_and_col0(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn ctrl_space_completion_tab_accepts(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "hello helper hel").await;
+    cx.simulate_keystrokes("end");
+    cx.simulate_keystrokes("secondary-space");
+    assert!(
+        editor.read_with(&cx, |e, _| e.completion.is_some()),
+        "Ctrl+Space 应打开补全列表"
+    );
+    cx.simulate_keystrokes("tab");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "hello helper hello");
+}
+
+#[gpui::test]
 async fn line_diff_marks_are_set_and_cleared(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "a\nb").await;
     editor.update(&mut cx, |e, cx| e.set_line_diff(vec![0, 1], cx));

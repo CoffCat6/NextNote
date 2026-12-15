@@ -16,6 +16,7 @@
 pub mod bookmarks;
 pub mod bracket_match;
 pub mod commands;
+pub mod completion;
 pub mod conflict;
 pub mod cursor;
 pub mod history;
@@ -25,6 +26,7 @@ pub mod sticky;
 
 pub use bookmarks::Bookmarks;
 pub use bracket_match::{bracket_highlight_range, indent_level, matching_bracket};
+pub use completion::complete as complete_words;
 
 pub use history::{CommandKind, History, RopeEdit};
 pub use search::{
