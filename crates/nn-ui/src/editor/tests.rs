@@ -148,6 +148,17 @@ async fn smart_home_toggles_between_indent_and_col0(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn status_snapshot_reflects_document(cx: &mut TestAppContext) {
+    let (cx, editor) = open(cx, "hi\nthere").await;
+    let snap = editor.read_with(&cx, |e, _| e.status_snapshot());
+    assert_eq!(snap.line_count, 2);
+    assert_eq!(snap.eol, "LF");
+    assert_eq!(snap.encoding, "UTF-8");
+    assert!(!snap.language.is_empty());
+    assert_eq!(snap.bytes, "hi\nthere".len());
+}
+
+#[gpui::test]
 async fn jump_to_matching_bracket_moves_to_partner(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "(abc)").await;
     // 光标在 '(' → 跳到 ')'(offset 4)

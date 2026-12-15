@@ -327,6 +327,21 @@ pub enum EditorCommand {
     FindPrev,
 }
 
+/// 编辑器状态快照（app 层统一底部状态栏读取；每次读取即时计算，开销极小）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorStatusSnapshot {
+    pub path: Option<PathBuf>,
+    pub line: usize,
+    pub col: usize,
+    pub language: String,
+    pub encoding: String,
+    pub eol: String,
+    pub indent: String,
+    pub line_count: usize,
+    pub bytes: usize,
+    pub dirty: bool,
+}
+
 /// 编辑器事件（UI 不落盘：保存 / 脏标记变化推给 app 层）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorEvent {
@@ -367,6 +382,8 @@ pub struct CodeEditor {
     pub(crate) column_dragged: bool,
     pub(crate) dirty: bool,
     pub(crate) status_message: Option<String>,
+    /// 是否在编辑器底部绘制自带的文件信息条（app 层统一底部状态栏时置 false，防双条）。
+    pub(crate) show_info_bar: bool,
     pub(crate) hl: highlight::LineHighlighter,
     /// 渲染层回写（paint 期间更新；IME / 命中测试读取）。
     pub(crate) layout: std::cell::RefCell<Option<std::rc::Rc<Vec<std::rc::Rc<LineLayout>>>>>,
@@ -433,6 +450,7 @@ impl CodeEditor {
             column_dragged: false,
             dirty: false,
             status_message: None,
+            show_info_bar: true,
             layout: std::cell::RefCell::new(None),
             element_bounds: Cell::new(None),
             gutter_width: Cell::new(44.0),
@@ -645,6 +663,31 @@ impl CodeEditor {
 
     pub fn meta(&self) -> &DocumentMeta {
         &self.meta
+    }
+
+    /// 控制编辑器自带底部信息条的显示（app 层统一状态栏时置 false）。
+    pub fn set_show_info_bar(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.show_info_bar != show {
+            self.show_info_bar = show;
+            cx.notify();
+        }
+    }
+
+    /// 当前编辑器状态快照（供 app 层统一底部状态栏读取）。
+    pub fn status_snapshot(&self) -> EditorStatusSnapshot {
+        let (line, col) = self.line_col();
+        EditorStatusSnapshot {
+            path: self.meta.path.clone(),
+            line,
+            col,
+            language: self.meta.language.name.to_string(),
+            encoding: self.meta.encoding.label().to_string(),
+            eol: self.eol_label().to_string(),
+            indent: self.indent_label(),
+            line_count: self.doc.line_count(),
+            bytes: self.doc.len_bytes(),
+            dirty: self.dirty,
+        }
     }
 
     pub fn meta_mut(&mut self) -> &mut DocumentMeta {
@@ -1851,7 +1894,7 @@ impl Render for CodeEditor {
                     ))
             })
             .children(search_bar)
-            .when(!self.compact, |editor| {
+            .when(!self.compact && self.show_info_bar, |editor| {
                 editor.child(
                     // 三段式布局：左=文件路径（超长省略）｜中=行列居中｜右=语言/编码/行尾/缩进/大小
                     // 左右两栏都是 flex_1（等宽），中间行列才能落在整条的几何中心。

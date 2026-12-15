@@ -999,6 +999,8 @@ impl Root {
             editor.set_prefs(prefs, cx);
             editor.set_show_line_numbers(show_line_numbers, cx);
             editor.set_detected_indent(detected_indent, cx);
+            // 由 app 层统一底部状态栏承载文件信息，关闭编辑器自带信息条避免双条。
+            editor.set_show_info_bar(false, cx);
             if let Some(warning) = warning {
                 editor.set_status(warning, cx);
             }
@@ -3613,57 +3615,94 @@ impl gpui::Render for Root {
             .children(sidebar_prompt)
             .children(backdrop)
             .children(dropdown)
-            .children(
-                self.git_panel
-                    .branch_info()
-                    .map(|(branch_label, ahead, behind)| {
-                        // 底部状态栏：分支 + ahead/behind + 同步状态（对标 VSCode SCM 状态栏）。
-                        let theme = self.theme;
-                        let (sync_text, sync_color) = match (ahead, behind) {
-                            (0, 0) => ("✓ 已同步".to_string(), theme.green),
-                            (a, 0) => (format!("↑{a} 待推送"), theme.blue),
-                            (0, b) => (format!("↓{b} 待拉取"), theme.blue),
-                            (a, b) => (format!("↑{a} ↓{b}"), theme.muted),
-                        };
-                        gpui::div()
-                            .h(px(24.))
-                            .px_2()
-                            .bg(rgb(theme.surface))
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .border_t_1()
-                            .border_color(rgb(theme.overlay))
-                            .child(
-                                gpui::div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme.fg))
-                                    .child(branch_label),
-                            )
-                            .child(
-                                gpui::div()
-                                    .px_1()
-                                    .rounded(px(3.))
-                                    .bg(rgb(theme.body_bg))
-                                    .text_size(px(10.))
-                                    .text_color(rgb(sync_color))
-                                    .child(sync_text),
-                            )
-                            .child(
-                                gpui::div()
-                                    .flex_1()
-                                    .text_size(px(10.))
-                                    .text_color(rgb(theme.muted))
-                                    .child("Git"),
-                            )
-                    }),
-            )
+            .child(self.render_status_bar(cx))
             .children(modal)
     }
 }
 
 impl Root {
     // ---- 键位处理 ----
+
+    /// 统一底部状态栏：左侧 Git 分支/同步（有仓库时），右侧活动编辑器快照。
+    /// 恒常驻；编辑器自带信息条已在 make_tab 关闭，避免双条。
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let mut left = gpui::div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_1()
+            .min_w(px(0.));
+        if let Some((branch_label, ahead, behind)) = self.git_panel.branch_info() {
+            let (sync_text, sync_color) = match (ahead, behind) {
+                (0, 0) => ("✓ 已同步".to_string(), theme.green),
+                (a, 0) => (format!("↑{a} 待推送"), theme.blue),
+                (0, b) => (format!("↓{b} 待拉取"), theme.blue),
+                (a, b) => (format!("↑{a} ↓{b}"), theme.muted),
+            };
+            left = left
+                .child(
+                    gpui::div()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.fg))
+                        .whitespace_nowrap()
+                        .child(branch_label),
+                )
+                .child(
+                    gpui::div()
+                        .px_1()
+                        .rounded(px(3.))
+                        .bg(rgb(theme.body_bg))
+                        .text_size(px(10.))
+                        .text_color(rgb(sync_color))
+                        .whitespace_nowrap()
+                        .child(sync_text),
+                );
+        }
+        let right = match self.active_editor() {
+            Some(editor) => {
+                let snap = editor.read(cx).status_snapshot();
+                let name = snap
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "（未保存）".to_string());
+                let dirty = if snap.dirty { " ●" } else { "" };
+                gpui::div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.muted))
+                    .whitespace_nowrap()
+                    .child(format!(
+                        "{name}{dirty} · 行 {}, 列 {} · {} · {} · {} · {} · {} 行 · {} B",
+                        snap.line,
+                        snap.col,
+                        snap.language,
+                        snap.encoding,
+                        snap.eol,
+                        snap.indent,
+                        snap.line_count,
+                        snap.bytes
+                    ))
+            }
+            None => gpui::div().flex_none(),
+        };
+        gpui::div()
+            .h(px(24.))
+            .px_2()
+            .bg(rgb(theme.surface))
+            .flex()
+            .items_center()
+            .gap_3()
+            .border_t_1()
+            .border_color(rgb(theme.overlay))
+            .child(left)
+            .child(right)
+            .into_any_element()
+    }
 
     fn modal_open(&self) -> bool {
         self.recovery.is_some()
