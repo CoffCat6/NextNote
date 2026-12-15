@@ -842,16 +842,7 @@ pub(super) fn execute(
                 editor.update(cx, |editor, cx| editor.set_status("已清空最近文件记录", cx));
             }
         }
-        MenuCommand::About => {
-            if let Some(editor) = root.active_editor() {
-                editor.update(cx, |editor, cx| {
-                    editor.set_status(
-                        format!("NextNote {} · Rust + GPUI", env!("CARGO_PKG_VERSION")),
-                        cx,
-                    )
-                });
-            }
-        }
+        MenuCommand::About => crate::about::open(root, window, cx),
         MenuCommand::KeyRefs => crate::keyrefs::open(root, window, cx),
         MenuCommand::OpenLogDir => {
             crate::logging::reveal();

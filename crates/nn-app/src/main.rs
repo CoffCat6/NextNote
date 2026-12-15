@@ -15,6 +15,7 @@
 //! 标签：顺序 / 路径 / 活动索引由 `nextnote::tabs::TabSet` 管理（headless
 //! 可测），本文件只负责实体生命周期、焦点与持久化编排。
 
+mod about;
 mod command_palette;
 mod editor_menu;
 mod encoding_picker;
@@ -312,6 +313,8 @@ struct Root {
     /// 键位速查页是否打开。
     keyrefs_open: bool,
     keyrefs_scroll: gpui::ScrollHandle,
+    /// 「关于 NextNote」模态是否打开。
+    about_open: bool,
     /// 导航历史（Alt+←/→）：返回 / 前进栈。
     nav_back: Vec<NavPos>,
     nav_fwd: Vec<NavPos>,
@@ -541,6 +544,7 @@ fn main() {
                         zen: false,
                         keyrefs_open: false,
                         keyrefs_scroll: gpui::ScrollHandle::new(),
+                        about_open: false,
                         nav_back: Vec::new(),
                         nav_fwd: Vec::new(),
                         split: None,
@@ -3965,6 +3969,7 @@ impl gpui::Render for Root {
         let command_palette = command_palette::render(self, cx);
         let goto_symbol = goto_symbol::render(self, cx);
         let keyrefs = keyrefs::render(self, cx);
+        let about = about::render(self, cx);
         let sidebar_menu = sidebar::render_menu(self, cx);
         let git_row_menu = git_panel::render_row_menu(self, cx);
         let git_commit_menu = git_panel::render_commit_menu(self, cx);
@@ -4132,6 +4137,7 @@ impl gpui::Render for Root {
             .children(command_palette)
             .children(goto_symbol)
             .children(keyrefs)
+            .children(about)
             .children(sidebar_menu)
             .children(git_row_menu)
             .children(git_commit_menu)
@@ -4293,6 +4299,7 @@ impl Root {
             || self.command_palette.is_some()
             || self.goto_symbol.is_some()
             || self.keyrefs_open
+            || self.about_open
             || self.sidebar_prompt.is_some()
             || self.git_confirm.is_some()
             || self.git_prompt.is_some()
