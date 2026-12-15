@@ -194,19 +194,10 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<AnyEle
                 .child(heading)
                 .child(gpui::div().flex_1())
                 .child(
-                    gpui::div()
-                        .id("about-close")
-                        .px_2()
-                        .text_size(px(14.))
-                        .text_color(rgb(theme.muted))
-                        .cursor(gpui::CursorStyle::PointingHand)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|root, _: &MouseDownEvent, window, cx| {
-                                close(root, window, cx)
-                            }),
-                        )
-                        .child("×"),
+                    nn_ui::components::close_button(theme, "about-close").on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|root, _: &MouseDownEvent, window, cx| close(root, window, cx)),
+                    ),
                 ),
         )
         .child(gpui::div().h(px(1.)).bg(rgb(theme.overlay)))

@@ -261,5 +261,5 @@ fn menu_item(
 }
 
 fn separator(theme: nn_ui::Theme) -> gpui::Div {
-    gpui::div().h(px(1.)).my_1().mx_1().bg(rgb(theme.overlay))
+    nn_ui::components::menu_separator(theme)
 }

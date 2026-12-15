@@ -924,7 +924,7 @@ fn menu_entry(
 }
 
 fn menu_separator(theme: nn_ui::Theme) -> gpui::Div {
-    gpui::div().h(px(1.)).my_1().mx_1().bg(rgb(theme.overlay))
+    nn_ui::components::menu_separator(theme)
 }
 
 fn open_sidebar_menu(

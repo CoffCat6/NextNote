@@ -4796,34 +4796,7 @@ fn empty_state(
     title: &'static str,
     hint: &'static str,
 ) -> gpui::Div {
-    gpui::div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .py(px(28.))
-        .px_4()
-        .gap_1()
-        .min_w(px(0.))
-        .child(
-            gpui::div()
-                .text_size(px(20.))
-                .text_color(rgb(glyph_color))
-                .child(glyph),
-        )
-        .child(
-            gpui::div()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme.fg))
-                .child(title),
-        )
-        .child(
-            gpui::div()
-                .text_size(px(10.))
-                .text_color(rgb(secondary_text(theme)))
-                .child(hint),
-        )
+    nn_ui::components::empty_state(theme, glyph, glyph_color, title, hint)
 }
 
 fn render_footer(root: &Root) -> gpui::Div {

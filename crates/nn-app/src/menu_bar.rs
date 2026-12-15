@@ -576,7 +576,7 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
 const RECENT_MENU_LIMIT: usize = 8;
 
 fn separator(theme: Theme) -> gpui::Div {
-    gpui::div().h(px(1.)).my_1().mx_1().bg(rgb(theme.overlay))
+    nn_ui::components::menu_separator(theme)
 }
 
 /// 单行菜单项（静态项与最近文件动态项共用）。

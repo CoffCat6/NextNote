@@ -5,6 +5,7 @@
 //! GPUI 的所有使用被隔离在本 crate 与上层 app —— 上游 API 破坏性
 //! 变更时只修改这一层。
 
+pub mod components;
 pub mod editor;
 pub mod export_html;
 pub mod highlight_bridge;
