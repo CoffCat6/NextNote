@@ -148,6 +148,22 @@ async fn smart_home_toggles_between_indent_and_col0(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn typing_bracket_wraps_selection(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "word").await;
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("(");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "(word)");
+}
+
+#[gpui::test]
+async fn multi_cursor_smart_pairs_each_cursor(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, " \n ").await;
+    cx.simulate_keystrokes("secondary-alt-down");
+    cx.simulate_input("(");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "() \n() ");
+}
+
+#[gpui::test]
 async fn status_snapshot_reflects_document(cx: &mut TestAppContext) {
     let (cx, editor) = open(cx, "hi\nthere").await;
     let snap = editor.read_with(&cx, |e, _| e.status_snapshot());
