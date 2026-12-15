@@ -3755,13 +3755,13 @@ impl Root {
 
 /// 冲突面板上的小按钮。
 fn panel_button(theme: Theme, label: &str, primary: bool) -> gpui::Div {
-    gpui::div()
-        .px_2()
+    let base = gpui::div()
+        // 主按钮用 12px 横内边距（px_3），次级 8px（px_2）。
+        .px(px(if primary { 12. } else { 8. }))
         .py_1()
         .rounded(px(nn_ui::theme::RADIUS_ROW))
         .border_1()
         .border_color(rgb(if primary { theme.blue } else { theme.overlay }))
-        .bg(rgb(if primary { theme.blue } else { theme.body_bg }))
         .text_size(px(nn_ui::theme::FS_BODY))
         .text_color(rgb(if primary {
             nn_ui::theme::on_accent(theme.blue)
@@ -3769,7 +3769,14 @@ fn panel_button(theme: Theme, label: &str, primary: bool) -> gpui::Div {
             theme.fg
         }))
         .cursor(CursorStyle::PointingHand)
-        .child(label.to_string())
+        .child(label.to_string());
+    if primary {
+        base.bg(rgb(theme.blue))
+            .hover(|style| style.bg(gpui::rgba(theme.blue << 8 | 0xE6)))
+    } else {
+        // 次级按钮静置透明（不再常驻 body_bg），hover 才给底色反馈。
+        base.hover(|style| style.bg(rgb(theme.body_bg)))
+    }
 }
 
 /// 标签标题：文件名；无路径为「未命名」。
