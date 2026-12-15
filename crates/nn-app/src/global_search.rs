@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use gpui::{
     CursorStyle, Entity, Focusable, MouseButton, MouseDownEvent, Subscription, Task, prelude::*,
     px, rgb, rgba,
@@ -31,8 +32,14 @@ const SNIPPET_CONTEXT: usize = 48;
 pub(super) struct GlobalSearchState {
     input: Entity<TextInput>,
     replace_input: Entity<TextInput>,
+    include_input: Entity<TextInput>,
+    exclude_input: Entity<TextInput>,
     query: String,
     replacement: String,
+    /// 只搜索匹配的路径（glob，逗号分隔）；空 = 不限。
+    include: String,
+    /// 排除匹配的路径（glob，逗号分隔）；空 = 不排除。
+    exclude: String,
     case_sensitive: bool,
     whole_word: bool,
     use_regex: bool,
@@ -92,7 +99,35 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
         input.set_theme(theme, cx);
         input
     });
+    let include_input = cx.new(|cx| {
+        let mut input = TextInput::new("包含 glob（如 src/**/*.rs）", cx);
+        input.set_theme(theme, cx);
+        input
+    });
+    let exclude_input = cx.new(|cx| {
+        let mut input = TextInput::new("排除 glob（如 **/*.lock）", cx);
+        input.set_theme(theme, cx);
+        input
+    });
     let subscriptions = vec![
+        cx.subscribe(
+            &include_input,
+            |root: &mut Root, _, event: &TextInputChanged, cx| {
+                if let Some(state) = root.global_search.as_mut() {
+                    state.include = event.0.clone();
+                }
+                cx.notify();
+            },
+        ),
+        cx.subscribe(
+            &exclude_input,
+            |root: &mut Root, _, event: &TextInputChanged, cx| {
+                if let Some(state) = root.global_search.as_mut() {
+                    state.exclude = event.0.clone();
+                }
+                cx.notify();
+            },
+        ),
         cx.subscribe(
             &input,
             |root: &mut Root, _, event: &TextInputChanged, cx| {
@@ -128,8 +163,12 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
     root.global_search = Some(GlobalSearchState {
         input,
         replace_input,
+        include_input,
+        exclude_input,
         query: String::new(),
         replacement: String::new(),
+        include: String::new(),
+        exclude: String::new(),
         case_sensitive: true,
         whole_word: false,
         use_regex: false,
@@ -281,6 +320,8 @@ fn run_search(root: &mut Root, _window: &mut gpui::Window, cx: &mut gpui::Contex
     let query_for_task = query.clone();
     state.progress = Some((0, 0));
     state.message = None;
+    let include_globs = build_globs(&state.include);
+    let exclude_globs = build_globs(&state.exclude);
 
     // 扫描在后台线程跑，UI 只轮询消息：中型仓库（数千文件）不会卡住输入与滚动。
     let (tx, rx) = std::sync::mpsc::channel::<SearchMsg>();
@@ -291,6 +332,8 @@ fn run_search(root: &mut Root, _window: &mut gpui::Window, cx: &mut gpui::Contex
             &workspace,
             &query_for_task,
             &opts_for_task,
+            include_globs.as_ref(),
+            exclude_globs.as_ref(),
             &cancel,
             |scanned, hits| {
                 // 每 32 个文件或命中数变化时上报一次，避免消息过多
@@ -534,7 +577,28 @@ fn replace_in_text(
 
 /// 递归扫描工作区并收集每文件命中（同步、限量）。
 fn search_workspace(root: &Path, query: &str, opts: &SearchOptions) -> Vec<SearchHit> {
-    search_workspace_with(root, query, opts, &AtomicBool::new(false), |_, _| {})
+    search_workspace_with(
+        root,
+        query,
+        opts,
+        None,
+        None,
+        &AtomicBool::new(false),
+        |_, _| {},
+    )
+}
+
+/// 逗号分隔的 glob 模式 → 匹配器；无有效模式返回 None（= 不过滤）。
+fn build_globs(patterns: &str) -> Option<GlobSet> {
+    let mut builder = GlobSetBuilder::new();
+    let mut any = false;
+    for pattern in patterns.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        if let Ok(glob) = Glob::new(pattern) {
+            builder.add(glob);
+            any = true;
+        }
+    }
+    if any { builder.build().ok() } else { None }
 }
 
 /// 扫描工作区并匹配。
@@ -545,6 +609,8 @@ fn search_workspace_with(
     root: &Path,
     query: &str,
     opts: &SearchOptions,
+    include: Option<&GlobSet>,
+    exclude: Option<&GlobSet>,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(usize, usize),
 ) -> Vec<SearchHit> {
@@ -559,6 +625,18 @@ fn search_workspace_with(
             break;
         }
         if !seen_files.insert(path.clone()) {
+            continue;
+        }
+        // include / exclude glob（相对工作区路径）。
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
+        if let Some(include) = include
+            && !include.is_match(rel.as_ref())
+        {
+            continue;
+        }
+        if let Some(exclude) = exclude
+            && exclude.is_match(rel.as_ref())
+        {
             continue;
         }
         scanned += 1;
@@ -879,6 +957,14 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                         .flex()
                         .items_center()
                         .gap_1()
+                        .child(gpui::div().flex_1().child(state.include_input.clone()))
+                        .child(gpui::div().flex_1().child(state.exclude_input.clone())),
+                )
+                .child(
+                    gpui::div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
                         .child(gpui::div().flex_1().child(state.replace_input.clone()))
                         .child(
                             gpui::div()
@@ -984,6 +1070,49 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn include_and_exclude_globs_filter_files() {
+        let dir = std::env::temp_dir().join(format!("nn-gs-glob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "foo here\n").unwrap();
+        std::fs::write(dir.join("src/b.lock"), "foo here\n").unwrap();
+        let opts = SearchOptions::default();
+
+        let include = build_globs("**/*.rs").expect("include glob");
+        let hits = search_workspace_with(
+            &dir,
+            "foo",
+            &opts,
+            Some(&include),
+            None,
+            &AtomicBool::new(false),
+            |_, _| {},
+        );
+        assert!(!hits.is_empty());
+        assert!(
+            hits.iter()
+                .all(|h| h.path.extension().is_some_and(|e| e == "rs"))
+        );
+
+        let exclude = build_globs("**/*.lock").expect("exclude glob");
+        let hits = search_workspace_with(
+            &dir,
+            "foo",
+            &opts,
+            None,
+            Some(&exclude),
+            &AtomicBool::new(false),
+            |_, _| {},
+        );
+        assert!(
+            hits.iter()
+                .all(|h| h.path.extension().is_none_or(|e| e != "lock"))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn selection_wraps_both_directions() {
@@ -1092,7 +1221,7 @@ mod tests {
         // 取消标志提前置位：应立即返回（不保证有结果，但不能卡住）
         let cancel = AtomicBool::new(true);
         let mut reported = 0usize;
-        let hits = search_workspace_with(&dir, "foo", &opts, &cancel, |scanned, _| {
+        let hits = search_workspace_with(&dir, "foo", &opts, None, None, &cancel, |scanned, _| {
             reported = scanned;
         });
         assert!(hits.is_empty(), "取消后不应继续收集结果");
@@ -1101,7 +1230,7 @@ mod tests {
         // 未取消：跑完并上报进度
         let cancel = AtomicBool::new(false);
         let mut last_scanned = 0usize;
-        let hits = search_workspace_with(&dir, "foo", &opts, &cancel, |scanned, _| {
+        let hits = search_workspace_with(&dir, "foo", &opts, None, None, &cancel, |scanned, _| {
             last_scanned = scanned;
         });
         assert_eq!(hits.len(), 40, "40 个文件各一行命中");
