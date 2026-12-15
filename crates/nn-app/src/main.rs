@@ -33,6 +33,7 @@ mod selftest;
 mod settings_ui;
 mod sidebar;
 mod single_instance;
+mod snippets;
 mod tab_menu;
 mod toolbox;
 mod watcher;
@@ -299,6 +300,8 @@ struct Root {
     /// 右下角轻提示（Toast）。
     toasts: Vec<ToastEntry>,
     next_toast_id: u64,
+    /// 用户代码片段（前缀, 模板），新建标签时注入编辑器。
+    snippets: Vec<(String, String)>,
     /// 导航历史（Alt+←/→）：返回 / 前进栈。
     nav_back: Vec<NavPos>,
     nav_fwd: Vec<NavPos>,
@@ -516,6 +519,7 @@ fn main() {
                         closed_tabs: Vec::new(),
                         toasts: Vec::new(),
                         next_toast_id: 0,
+                        snippets: snippets::load(),
                         nav_back: Vec::new(),
                         nav_fwd: Vec::new(),
                         split: None,
@@ -1177,11 +1181,13 @@ impl Root {
             let text = doc.text();
             detect_indentation(&text)
         };
+        let snippets = self.snippets.clone();
         let editor = cx.new(|cx| {
             let mut editor = CodeEditor::new(doc, meta, theme, cx);
             editor.set_prefs(prefs, cx);
             editor.set_show_line_numbers(show_line_numbers, cx);
             editor.set_detected_indent(detected_indent, cx);
+            editor.set_snippets(snippets, cx);
             // 由 app 层统一底部状态栏承载文件信息，关闭编辑器自带信息条避免双条。
             editor.set_show_info_bar(false, cx);
             if let Some(warning) = warning {

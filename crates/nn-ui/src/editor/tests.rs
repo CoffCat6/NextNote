@@ -148,6 +148,23 @@ async fn smart_home_toggles_between_indent_and_col0(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn snippet_prefix_tab_expands_with_placeholder(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "").await;
+    editor.update(&mut cx, |e, cx| {
+        e.set_snippets(
+            vec![("for".to_string(), "for ${1:i} in 0..n {}".to_string())],
+            cx,
+        )
+    });
+    cx.simulate_input("for");
+    cx.simulate_keystrokes("tab");
+    let text = editor.read_with(&cx, |e, _| e.text());
+    assert_eq!(text, "for i in 0..n {}");
+    let sel = editor.read_with(&cx, |e, _| e.sel.range());
+    assert_eq!(&text[sel], "i", "首个占位符应被选中");
+}
+
+#[gpui::test]
 async fn ctrl_space_completion_tab_accepts(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "hello helper hel").await;
     cx.simulate_keystrokes("end");

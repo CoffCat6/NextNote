@@ -22,6 +22,7 @@ pub mod cursor;
 pub mod history;
 pub mod search;
 pub mod selection;
+pub mod snippets;
 pub mod sticky;
 
 pub use bookmarks::Bookmarks;

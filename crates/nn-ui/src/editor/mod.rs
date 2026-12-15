@@ -384,6 +384,8 @@ pub struct CodeEditor {
     pub(crate) line_diff: Vec<u8>,
     /// 文档词补全候选（Ctrl+Space 打开；Tab 接受、Esc 关闭、↑↓ 选择）。
     pub(crate) completion: Option<CompletionState>,
+    /// 用户代码片段（前缀, 模板），由 app 层注入。
+    pub(crate) snippets: Vec<(String, String)>,
     /// 平滑滚动的目标偏移（None = 无动画）、以及动画是否在跑。
     pub(crate) scroll_anim_target: Cell<Option<f32>>,
     pub(crate) scroll_animting: Cell<bool>,
@@ -467,6 +469,7 @@ impl CodeEditor {
             scroll: ScrollState::default(),
             line_diff: Vec::new(),
             completion: None,
+            snippets: Vec::new(),
             scroll_anim_target: Cell::new(None),
             scroll_animting: Cell::new(false),
             wrap: WrapLayout::default(),
@@ -547,6 +550,14 @@ impl CodeEditor {
     }
 
     /// 手动切换语言模式（Change Language Mode）：切换 meta.language 并重建高亮器。
+    /// 注入用户代码片段（前缀, 模板）；Tab 时按前缀展开。
+    pub fn set_snippets(&mut self, snippets: Vec<(String, String)>, cx: &mut Context<Self>) {
+        if self.snippets != snippets {
+            self.snippets = snippets;
+            cx.notify();
+        }
+    }
+
     pub fn set_language(&mut self, language: &'static Language, cx: &mut Context<Self>) {
         if language.id == self.meta.language.id {
             return;
@@ -3033,7 +3044,12 @@ impl CodeEditor {
         }
         let now = self.now();
         let width = self.prefs.tab_width;
+        let snippets = self.snippets.clone();
         self.edit_all(cx, |doc, sel, history| {
+            // 前缀命中片段 → 展开（并选中首个占位符）；否则普通缩进。
+            if nn_engine::snippets::expand(doc, sel, history, &snippets, now) {
+                return;
+            }
             commands::indent_with(doc, sel, history, width, now);
         });
     }
