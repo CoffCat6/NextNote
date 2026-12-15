@@ -38,6 +38,8 @@ pub trait GitBrowser: Send + Sync {
     ) -> Result<Vec<DiffFile>, GitError>;
     fn show(&self, root: &Path, hash: &str) -> Result<Vec<DiffFile>, GitError>;
     fn log(&self, root: &Path, count: usize) -> Result<Vec<LogEntry>, GitError>;
+    /// 单文件历史（`--follow`，跨改名追溯）。
+    fn log_follow(&self, root: &Path, path: &str, count: usize) -> Result<Vec<LogEntry>, GitError>;
     fn branches(&self, root: &Path) -> Result<Vec<BranchInfo>, GitError>;
     /// 完整提交 diff 原文（只读 diff 标签用）。
     fn show_text(&self, root: &Path, hash: &str) -> Result<String, GitError>;
@@ -299,6 +301,10 @@ impl GitBrowser for CliGitClient {
         let bytes = run_git(&command::argv_log(root, count), true)?;
         parse_log(&bytes)
     }
+    fn log_follow(&self, root: &Path, path: &str, count: usize) -> Result<Vec<LogEntry>, GitError> {
+        let bytes = run_git(&command::argv_log_follow(root, path, count), true)?;
+        parse_log(&bytes)
+    }
 
     fn branches(&self, root: &Path) -> Result<Vec<BranchInfo>, GitError> {
         let bytes = run_git(&command::argv_branches(root), true)?;
@@ -547,6 +553,14 @@ impl GitBrowser for FakeGitClient {
         Ok(Vec::new())
     }
     fn log(&self, _root: &Path, _count: usize) -> Result<Vec<LogEntry>, GitError> {
+        Ok(Vec::new())
+    }
+    fn log_follow(
+        &self,
+        _root: &Path,
+        _path: &str,
+        _count: usize,
+    ) -> Result<Vec<LogEntry>, GitError> {
         Ok(Vec::new())
     }
     fn branches(&self, _root: &Path) -> Result<Vec<BranchInfo>, GitError> {

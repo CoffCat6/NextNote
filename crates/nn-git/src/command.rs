@@ -160,6 +160,25 @@ pub fn argv_log(root: &Path, count: usize) -> Vec<String> {
     )
 }
 
+/// 单文件历史（`git log --follow -- <path>`，跨改名追溯）。
+pub fn argv_log_follow(root: &Path, path: &str, count: usize) -> Vec<String> {
+    let count = count.clamp(1, 500).to_string();
+    extend(
+        common(root),
+        [
+            "log",
+            "-n",
+            count.as_str(),
+            "--no-color",
+            "--follow",
+            "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%D%x1e",
+            "--numstat",
+            "--",
+            path,
+        ],
+    )
+}
+
 /// 分支列表。
 pub fn argv_branches(root: &Path) -> Vec<String> {
     extend(
@@ -388,6 +407,14 @@ mod tests {
 
     fn root() -> &'static Path {
         Path::new("/tmp/example-repo")
+    }
+
+    #[test]
+    fn log_follow_builder_has_follow_and_path() {
+        let argv = argv_log_follow(root(), "src/a.rs", 30);
+        assert!(argv.iter().any(|a| a == "--follow"));
+        assert!(argv.iter().any(|a| a == "--"));
+        assert_eq!(argv.last().map(String::as_str), Some("src/a.rs"));
     }
 
     #[test]

@@ -120,6 +120,8 @@ pub(super) struct GitPanelState {
     /// 每文件 +N/−M（按相对路径；rename 额外存新路径别名）。
     numstat: HashMap<String, (u32, u32)>,
     pub(super) view: GitView,
+    /// 文件历史过滤：Some(路径) 时历史视图只显示该文件的提交（--follow）。
+    pub(super) history_path: Option<String>,
     /// 当前打开的差异视图；Some 时列表被替换。
     pub(super) diff: Option<DiffViewState>,
     diff_seq: u64,
@@ -191,6 +193,7 @@ impl GitPanelState {
             branches_task: None,
             numstat: HashMap::new(),
             view: GitView::Changes,
+            history_path: None,
             diff: None,
             diff_seq: 0,
             log: Vec::new(),
@@ -1046,9 +1049,14 @@ pub(super) fn fetch_log(root: &mut Root, cx: &mut gpui::Context<Root>) {
     };
     let browser = root.git_panel.browser.clone();
     let limit = root.git_panel.log_limit;
+    let history_path = root.git_panel.history_path.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(browser.log(&repo, limit));
+        let result = match history_path.as_deref() {
+            Some(path) => browser.log_follow(&repo, path, limit),
+            None => browser.log(&repo, limit),
+        };
+        let _ = tx.send(result);
     });
     let task = cx.spawn(async move |this, cx| {
         loop {
@@ -3478,6 +3486,38 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
             }),
         );
 
+    if let Some(path) = root.git_panel.history_path.clone() {
+        list = list.child(
+            gpui::div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .bg(rgb(theme.body_bg))
+                .text_size(px(11.))
+                .text_color(rgb(theme.muted))
+                .child(format!("文件历史：{path}"))
+                .child(
+                    gpui::div()
+                        .id("git-history-clear")
+                        .px_1()
+                        .rounded(px(3.))
+                        .cursor(CursorStyle::PointingHand)
+                        .text_color(rgb(theme.blue))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                                root.git_panel.history_path = None;
+                                root.git_panel.log.clear();
+                                fetch_log(root, cx);
+                            }),
+                        )
+                        .child("× 全部历史"),
+                ),
+        );
+    }
+
     if !all.is_empty() && root.git_panel.history_filter.is_none() {
         let filter = cx.new(|cx| {
             let mut input = TextInput::new("过滤提交（主题 / 作者 / 哈希）", cx);
@@ -5132,6 +5172,7 @@ pub(super) fn render_row_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> 
     let menu = root.git_row_menu.as_ref()?;
     let theme = root.theme;
     let position = menu.position;
+    let hist_path = menu.display.clone();
 
     // 若被右键的行在当前选中集合内，则对整批选中文件操作；否则只操作该行。
     let targets: Vec<(String, PathBuf, bool, bool)> =
@@ -5267,6 +5308,22 @@ pub(super) fn render_row_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> 
             },
         ));
     }
+
+    card = card.child(row_menu_entry(
+        theme,
+        "grm-file-history",
+        "查看文件历史",
+        false,
+        cx,
+        move |root, _, cx| {
+            close_git_row_menu(root, cx);
+            root.git_panel.history_path = Some(hist_path.clone());
+            root.git_panel.view = GitView::History;
+            root.git_panel.log.clear();
+            root.git_panel.log_limit = 50;
+            fetch_log(root, cx);
+        },
+    ));
 
     let paths: Vec<String> = targets.iter().map(|(d, _, _, _)| d.clone()).collect();
     card = card.child(row_menu_entry(
