@@ -113,6 +113,22 @@ async fn ctrl_delete_removes_next_word(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn cut_whole_line_when_no_selection(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "abc\ndef").await;
+    // 光标在第 0 行行首、无选区 → 整行剪切（含换行）
+    cx.simulate_keystrokes("secondary-x");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "def");
+}
+
+#[gpui::test]
+async fn cut_with_selection_deletes_only_selection(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "abcdef").await;
+    cx.simulate_keystrokes("shift-right shift-right");
+    cx.simulate_keystrokes("secondary-x");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "cdef");
+}
+
+#[gpui::test]
 async fn cjk_input_lands_as_whole_characters(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "").await;
     cx.simulate_input("你好");

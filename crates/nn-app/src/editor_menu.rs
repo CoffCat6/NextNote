@@ -68,7 +68,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
     let state = root.editor_menu.as_ref()?;
     let theme = root.theme;
     let position = state.position;
-    let has_selection = state.has_selection;
+    let _has_selection = state.has_selection;
 
     let mut card = gpui::div()
         .absolute()
@@ -118,7 +118,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
         "editor-menu-cut",
         "剪切",
         Some("Ctrl+X"),
-        has_selection,
+        true,
         cx,
         |root, window, cx| run(root, menu_bar::MenuCommand::Cut, window, cx),
     ));
@@ -127,7 +127,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
         "editor-menu-copy",
         "复制",
         Some("Ctrl+C"),
-        has_selection,
+        true,
         cx,
         |root, window, cx| run(root, menu_bar::MenuCommand::Copy, window, cx),
     ));

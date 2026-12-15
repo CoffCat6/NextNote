@@ -2566,27 +2566,59 @@ impl CodeEditor {
     }
 
     fn on_cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if self.sel.is_empty() {
+        if self.read_only {
             return;
         }
-        let text = commands::selection_text(&self.doc, &self.sel);
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let cursors = self.all_cursors();
+        let has_selection = cursors.iter().any(|sel| !sel.is_empty());
         let now = self.now();
-        self.edit(cx, |doc, sel, history| {
-            let range = sel.range();
-            commands::delete_range(doc, sel, history, range, now);
-        });
+        if has_selection {
+            // 有选区：复制非空选区并删除（多光标各删自己的选区）。
+            let pieces: Vec<String> = cursors
+                .iter()
+                .filter(|sel| !sel.is_empty())
+                .map(|sel| commands::selection_text(&self.doc, sel))
+                .collect();
+            cx.write_to_clipboard(ClipboardItem::new_string(pieces.join("\n")));
+            self.edit_all(cx, |doc, sel, history| {
+                if !sel.is_empty() {
+                    let range = sel.range();
+                    commands::delete_range(doc, sel, history, range, now);
+                }
+            });
+        } else {
+            // 空选区：整行剪切（复制整行含换行，末行不含额外换行）。
+            let pieces: Vec<String> = cursors
+                .iter()
+                .map(|sel| {
+                    let range = cursor::line_range(&self.doc, sel.head);
+                    self.doc.text_slice(range)
+                })
+                .collect();
+            cx.write_to_clipboard(ClipboardItem::new_string(pieces.join("\n")));
+            self.edit_all(cx, |doc, sel, history| {
+                let range = cursor::line_range(doc, sel.head);
+                commands::delete_range(doc, sel, history, range, now);
+            });
+        }
     }
 
     fn on_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        let pieces: Vec<String> = std::iter::once(&self.sel)
-            .chain(self.extra_cursors.iter())
-            .filter(|sel| !sel.is_empty())
-            .map(|sel| commands::selection_text(&self.doc, sel))
+        // 空选区复制整行（含换行），有选区复制选区；多光标按行拼接。
+        let pieces: Vec<String> = self
+            .all_cursors()
+            .iter()
+            .map(|sel| {
+                if sel.is_empty() {
+                    let range = cursor::line_range(&self.doc, sel.head);
+                    self.doc.text_slice(range)
+                } else {
+                    commands::selection_text(&self.doc, sel)
+                }
+            })
             .collect();
-        if !pieces.is_empty() {
-            let text = pieces.join("\n");
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if pieces.iter().any(|piece| !piece.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(pieces.join("\n")));
         }
     }
 
