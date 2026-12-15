@@ -161,6 +161,19 @@ struct PendingSaveAs {
     close_after: bool,
 }
 
+#[derive(Clone, Copy)]
+enum ToastKind {
+    Success,
+    Error,
+}
+
+/// 右下角轻提示（3 秒后自动消失）。
+struct ToastEntry {
+    id: u64,
+    text: String,
+    kind: ToastKind,
+}
+
 /// 侧栏分区：文件树 / 大纲。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarPane {
@@ -266,6 +279,9 @@ struct Root {
     tab_menu: Option<tab_menu::TabMenuState>,
     /// 最近关闭的标签路径（Reopen Closed Editor，LIFO，上限 25）。
     closed_tabs: Vec<PathBuf>,
+    /// 右下角轻提示（Toast）。
+    toasts: Vec<ToastEntry>,
+    next_toast_id: u64,
     /// 分屏状态；`None` = 单 pane。
     split: Option<SplitPane>,
     /// 当前焦点所在 pane（单 pane 时恒为 `Pane::Main`）。
@@ -465,6 +481,8 @@ fn main() {
                         editor_menu: None,
                         tab_menu: None,
                         closed_tabs: Vec::new(),
+                        toasts: Vec::new(),
+                        next_toast_id: 0,
                         split: None,
                         focused_pane: Pane::Main,
                         global_search: None,
@@ -1150,6 +1168,7 @@ impl Root {
                         editor.set_status(format!("打开失败：{err}"), cx)
                     });
                 }
+                self.toast(format!("打开失败：{err}"), ToastKind::Error, cx);
                 false
             }
         }
@@ -1509,6 +1528,65 @@ impl Root {
         self.active_editor()
     }
 
+    fn render_toasts(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.toasts.is_empty() {
+            return None;
+        }
+        let theme = self.theme;
+        let mut col = gpui::div().flex().flex_col().gap_2();
+        for toast in &self.toasts {
+            let color = match toast.kind {
+                ToastKind::Success => theme.green,
+                ToastKind::Error => theme.red,
+            };
+            col = col.child(
+                gpui::div()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(6.))
+                    .bg(rgb(theme.surface))
+                    .border_1()
+                    .border_color(rgb(theme.overlay))
+                    .shadow_lg()
+                    .max_w(px(380.))
+                    .text_size(px(12.))
+                    .text_color(rgb(color))
+                    .child(toast.text.clone()),
+            );
+        }
+        Some(
+            gpui::div()
+                .absolute()
+                .bottom(px(36.))
+                .right(px(16.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                )
+                .child(col)
+                .into_any_element(),
+        )
+    }
+
+    fn toast(&mut self, text: impl Into<String>, kind: ToastKind, cx: &mut Context<Self>) {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.push(ToastEntry {
+            id,
+            text: text.into(),
+            kind,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            let _ = this.update(cx, |root, cx| {
+                root.toasts.retain(|t| t.id != id);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn record_closed(&mut self, path: Option<PathBuf>) {
         if let Some(p) = path {
             self.closed_tabs.push(p);
@@ -1638,6 +1716,7 @@ impl Root {
                 editor.update(cx, |editor, cx| {
                     editor.set_status(format!("保存失败：{err}"), cx)
                 });
+                self.toast(format!("保存失败：{err}"), ToastKind::Error, cx);
                 false
             }
         }
@@ -2000,6 +2079,9 @@ impl Root {
             editor.update(cx, |e, cx| {
                 e.set_status(format!("已保存 {saved} 个文件"), cx)
             });
+        }
+        if saved > 0 {
+            self.toast(format!("已保存 {saved} 个文件"), ToastKind::Success, cx);
         }
         cx.notify();
     }
@@ -3721,6 +3803,7 @@ impl gpui::Render for Root {
             .children(dropdown)
             .child(self.render_status_bar(cx))
             .children(modal)
+            .children(self.render_toasts(cx))
     }
 }
 
