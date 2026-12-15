@@ -94,6 +94,8 @@ pub struct Settings {
     pub autosave_delay_ms: u64,
     /// 启动时是否恢复上次会话。
     pub restore_session: bool,
+    /// 界面语言：`zh` / `en`。旧配置缺该键时回退 `zh`。
+    pub language: String,
     /// 保存时自动修剪行尾空白（不改变全局默认，仅在写盘前处理当前文档）。
     pub trim_trailing_whitespace_on_save: bool,
     /// 设置结构版本（迁移链依据；缺失视为 v1 旧格式）。
@@ -125,6 +127,7 @@ impl Default for Settings {
             font_fallbacks: Vec::new(),
             autosave_delay_ms: 800,
             restore_session: true,
+            language: "zh".into(),
             trim_trailing_whitespace_on_save: false,
             version: SETTINGS_VERSION,
         }
@@ -174,6 +177,9 @@ impl Settings {
         }
         if self.font_family.trim().is_empty() {
             self.font_family = Settings::default().font_family;
+        }
+        if !matches!(self.language.as_str(), "zh" | "en") {
+            self.language = "zh".into();
         }
     }
 }
@@ -267,6 +273,19 @@ mod tests {
         assert!(s.restore_session);
         assert!(!s.trim_trailing_whitespace_on_save);
         assert_eq!(s.version, SETTINGS_VERSION);
+    }
+
+    #[test]
+    fn sanitize_falls_back_language_to_zh() {
+        let mut s = Settings {
+            language: "fr".into(),
+            ..Settings::default()
+        };
+        s.sanitize();
+        assert_eq!(s.language, "zh");
+        s.language = "en".into();
+        s.sanitize();
+        assert_eq!(s.language, "en");
     }
 
     #[test]

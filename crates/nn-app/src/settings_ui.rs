@@ -266,6 +266,23 @@ fn appearance_rows(root: &crate::Root, cx: &mut gpui::Context<crate::Root>) -> V
         );
     }
     rows.push(row(theme, "主题模式", mode_control));
+
+    // 界面语言：中文 / English（即时切换菜单栏等已迁移文案）。
+    let mut lang_control = gpui::div().flex().items_center().gap_1();
+    for (index, (id, label)) in [("zh", "中文"), ("en", "English")].into_iter().enumerate() {
+        lang_control = lang_control.child(
+            pill(theme, label, settings.language == id)
+                .id(("settings-lang", index))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                        root.settings.language = id.to_string();
+                        root.apply_settings(cx);
+                    }),
+                ),
+        );
+    }
+    rows.push(row(theme, "语言 / Language", lang_control));
     rows.push(theme_cycle_row(
         theme,
         "暗色主题",

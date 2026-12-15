@@ -2456,6 +2456,7 @@ impl Root {
     /// 把 `Settings` 应用到所有标签并落盘（设置面板每次改动后调用）。
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
         self.settings.sanitize();
+        i18n::set_lang(i18n::Lang::from_id(&self.settings.language));
         let appearance = cx.window_appearance();
         let mode = nn_ui::theme::ThemeMode::from_name(&self.settings.theme_mode);
         self.theme = nn_ui::theme::theme_for_ids(
