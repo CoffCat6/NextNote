@@ -988,6 +988,19 @@ impl CodeEditor {
         cx.notify();
     }
 
+    /// 把光标移动到指定字节偏移（导航历史恢复用）。
+    pub fn set_cursor_offset(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let mut offset = offset.min(self.doc.len_bytes());
+        while offset > 0 && !self.doc.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        self.sel = Selection::collapsed(offset);
+        self.extra_cursors.clear();
+        self.sync_desired_col();
+        self.ensure_cursor_visible();
+        cx.notify();
+    }
+
     /// 选中指定字节范围并滚动到可见（工具面板 / 搜索结果跳转用）。
     pub fn set_selection_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         let start = range.start.min(self.doc.len_bytes());

@@ -73,6 +73,8 @@ actions!(
         OpenMenuText,
         OpenMenuView,
         OpenMenuHelp,
+        NavBack,
+        NavForward,
         QuickOpen,
         QuickOpenAccept,
         QuickOpenCancel,
@@ -172,6 +174,13 @@ struct ToastEntry {
     id: u64,
     text: String,
     kind: ToastKind,
+}
+
+/// 导航历史的一条记录（标签 + 光标字节偏移）。
+#[derive(Clone, Copy)]
+struct NavPos {
+    tab_id: u64,
+    offset: usize,
 }
 
 /// 侧栏分区：文件树 / 大纲。
@@ -282,6 +291,9 @@ struct Root {
     /// 右下角轻提示（Toast）。
     toasts: Vec<ToastEntry>,
     next_toast_id: u64,
+    /// 导航历史（Alt+←/→）：返回 / 前进栈。
+    nav_back: Vec<NavPos>,
+    nav_fwd: Vec<NavPos>,
     /// 分屏状态；`None` = 单 pane。
     split: Option<SplitPane>,
     /// 当前焦点所在 pane（单 pane 时恒为 `Pane::Main`）。
@@ -483,6 +495,8 @@ fn main() {
                         closed_tabs: Vec::new(),
                         toasts: Vec::new(),
                         next_toast_id: 0,
+                        nav_back: Vec::new(),
+                        nav_fwd: Vec::new(),
                         split: None,
                         focused_pane: Pane::Main,
                         global_search: None,
@@ -771,6 +785,8 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-s", SaveActive, C),
         KeyBinding::new("secondary-alt-s", SaveAll, C),
         KeyBinding::new("secondary-alt-t", ReopenClosedTab, C),
+        KeyBinding::new("secondary-alt-left", NavBack, C),
+        KeyBinding::new("secondary-alt-right", NavForward, C),
         KeyBinding::new("secondary-q", QuitApp, C),
         KeyBinding::new("secondary-equal", ZoomIn, C),
         KeyBinding::new("secondary-=", ZoomIn, C),
@@ -1147,6 +1163,7 @@ impl Root {
 
     /// 打开路径：已打开则聚焦；读盘失败只报状态，不建标签。
     pub(crate) fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
+        self.record_nav(cx);
         if let Some(index) = self.tabs.find_path(&path) {
             self.tabs.activate(index);
             return true;
@@ -1225,6 +1242,7 @@ impl Root {
 
     /// 跳到大纲条目所在行（点击大纲列表用）。
     fn jump_to_outline_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.record_nav(cx);
         let Some(editor) = self.focused_editor() else {
             return;
         };
@@ -1585,6 +1603,65 @@ impl Root {
             });
         })
         .detach();
+    }
+
+    fn nav_current(&self, cx: &mut Context<Self>) -> Option<NavPos> {
+        let tab = self.tabs.active_item()?;
+        let id = tab.id;
+        let offset = tab.editor.read(cx).cursor_offset();
+        Some(NavPos { tab_id: id, offset })
+    }
+
+    /// 记录当前位置到返回栈（同一位置不重复记；新导航清空前进栈）。
+    fn record_nav(&mut self, cx: &mut Context<Self>) {
+        let Some(pos) = self.nav_current(cx) else {
+            return;
+        };
+        let same = self
+            .nav_back
+            .last()
+            .is_some_and(|p| p.tab_id == pos.tab_id && p.offset == pos.offset);
+        if !same {
+            self.nav_back.push(pos);
+            let len = self.nav_back.len();
+            if len > 100 {
+                self.nav_back.drain(0..len - 100);
+            }
+        }
+        self.nav_fwd.clear();
+    }
+
+    fn navigate_to_nav(&mut self, pos: NavPos, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tab_index(pos.tab_id) {
+            self.tabs.activate(index);
+            if let Some(editor) = self.tabs.active_item().map(|tab| tab.editor.clone()) {
+                editor.update(cx, |editor, cx| editor.set_cursor_offset(pos.offset, cx));
+            }
+            self.tab_scroll.scroll_to_item(self.tabs.active_index());
+            self.focus_active(window, cx);
+            self.sync_window_title(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn on_nav_back(&mut self, _: &NavBack, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.nav_back.pop() else {
+            return;
+        };
+        if let Some(cur) = self.nav_current(cx) {
+            self.nav_fwd.push(cur);
+        }
+        self.navigate_to_nav(target, window, cx);
+    }
+
+    fn on_nav_forward(&mut self, _: &NavForward, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.nav_fwd.pop() else {
+            return;
+        };
+        if let Some(cur) = self.nav_current(cx) {
+            self.nav_back.push(cur);
+        }
+        self.navigate_to_nav(target, window, cx);
     }
 
     fn record_closed(&mut self, path: Option<PathBuf>) {
@@ -3703,6 +3780,8 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_save_active))
             .on_action(cx.listener(Self::on_save_all))
             .on_action(cx.listener(Self::on_reopen_closed_tab))
+            .on_action(cx.listener(Self::on_nav_back))
+            .on_action(cx.listener(Self::on_nav_forward))
             .on_action(cx.listener(Self::on_quit_app))
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
@@ -4340,6 +4419,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.record_nav(cx);
         goto_line::accept(self, window, cx);
     }
 
