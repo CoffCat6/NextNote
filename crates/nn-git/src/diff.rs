@@ -351,6 +351,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changed_lines_map_maps_rename_both_paths() {
+        let file = DiffFile {
+            path: PathBuf::from("new.rs"),
+            old_path: Some(PathBuf::from("old.rs")),
+            binary: false,
+            hunks: vec![DiffHunk {
+                old_start: 1,
+                new_start: 1,
+                lines: vec![DiffLine {
+                    tag: DiffTag::Insert,
+                    new_line: Some(1),
+                    old_line: None,
+                    text: "x".to_string(),
+                    no_newline: false,
+                }],
+            }],
+        };
+        let map = changed_lines_map(&[file]);
+        assert_eq!(map.get(&PathBuf::from("new.rs")).map(Vec::len), Some(1));
+        assert_eq!(map.get(&PathBuf::from("old.rs")).map(Vec::len), Some(1));
+    }
+
+    #[test]
     fn changed_lines_map_marks_modified_line() {
         let text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n line1\n-old\n+new\n line3\n";
         let files = parse_unified_diff(text);

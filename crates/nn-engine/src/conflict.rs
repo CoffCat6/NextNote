@@ -96,4 +96,10 @@ mod tests {
     fn no_markers_yields_empty() {
         assert!(conflict_regions("plain text\nno conflicts\n").is_empty());
     }
+
+    #[test]
+    fn unterminated_marker_yields_empty() {
+        // 缺少 >>>>>>> 结束行：不产出区块（避免误删半截内容）。
+        assert!(conflict_regions("<<<<<<< a\nx\n=======\ny\n").is_empty());
+    }
 }

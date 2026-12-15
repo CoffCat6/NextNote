@@ -1082,6 +1082,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn build_globs_ignores_invalid_patterns() {
+        assert!(build_globs("").is_none());
+        assert!(build_globs("[bad").is_none());
+        assert!(build_globs("**/*.rs,[bad").is_some(), "有效模式仍生效");
+    }
+
+    #[test]
     fn replace_preview_counts_matches_and_files() {
         let hit = |path: &str, n: usize| SearchHit {
             path: PathBuf::from(path),
