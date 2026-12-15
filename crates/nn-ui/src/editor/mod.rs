@@ -40,7 +40,7 @@ use gpui::{
 };
 use nn_core::{EncodingId, Language, LineEnding, TextDocument};
 use nn_engine::commands::SmartPairs;
-use nn_engine::{History, SearchOptions, Selection, commands, cursor};
+use nn_engine::{History, SearchOptions, Selection, bracket_match, commands, cursor};
 
 use crate::scrollbar::{ScrollState, ScrollbarState};
 use crate::theme::Theme;
@@ -53,6 +53,7 @@ actions!(
         DeleteWordBack,
         DeleteWordForward,
         DeleteLine,
+        JumpToMatchingBracket,
         Left,
         Right,
         Up,
@@ -1739,6 +1740,7 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_delete_word_back))
             .on_action(cx.listener(Self::on_delete_word_forward))
             .on_action(cx.listener(Self::on_delete_line))
+            .on_action(cx.listener(Self::on_jump_to_matching_bracket))
             .on_action(cx.listener(Self::on_left))
             .on_action(cx.listener(Self::on_right))
             .on_action(cx.listener(Self::on_up))
@@ -2418,6 +2420,21 @@ impl CodeEditor {
         });
     }
 
+    fn on_jump_to_matching_bracket(
+        &mut self,
+        _: &JumpToMatchingBracket,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 光标紧邻括号时跳到配对的另一半（VS Code Ctrl+Shift+\）。
+        if let Some((open, close)) = bracket_match::matching_bracket(&self.doc, self.sel.head) {
+            let target = if self.sel.head == open { close } else { open };
+            self.sel = Selection::collapsed(target);
+            self.clear_extra_cursors();
+            self.after_move(cx);
+        }
+    }
+
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         let mut cursors = self.all_cursors();
         for cursor in &mut cursors {
@@ -2739,6 +2756,9 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("secondary-backspace", DeleteWordBack, C),
         KeyBinding::new("secondary-delete", DeleteWordForward, C),
         KeyBinding::new("secondary-shift-k", DeleteLine, C),
+        // Ctrl+Shift+\ 的 OS 实际字符是 "|"（Shift+\），两种写法都绑以防平台差异。
+        KeyBinding::new("secondary-shift-|", JumpToMatchingBracket, C),
+        KeyBinding::new("secondary-shift-backslash", JumpToMatchingBracket, C),
         KeyBinding::new("left", Left, C),
         KeyBinding::new("right", Right, C),
         KeyBinding::new("up", Up, C),

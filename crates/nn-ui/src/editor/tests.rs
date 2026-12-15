@@ -148,6 +148,17 @@ async fn smart_home_toggles_between_indent_and_col0(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn jump_to_matching_bracket_moves_to_partner(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "(abc)").await;
+    // 光标在 '(' → 跳到 ')'(offset 4)
+    cx.simulate_keystrokes("secondary-shift-|");
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_offset()), 4);
+    // 光标在 ')' → 跳回 '('(offset 0)
+    cx.simulate_keystrokes("secondary-shift-|");
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_offset()), 0);
+}
+
+#[gpui::test]
 async fn cjk_input_lands_as_whole_characters(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "").await;
     cx.simulate_input("你好");
