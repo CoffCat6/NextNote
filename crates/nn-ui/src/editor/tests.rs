@@ -594,9 +594,11 @@ async fn wheel_scroll_updates_shared_scroll_state(cx: &mut TestAppContext) {
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Started,
     });
-    let (scroll, max) = editor.read_with(&cx, |e, _| (e.scroll.offset(), e.scroll.max()));
-    assert!(scroll > 0.0, "向下滚轮应增加滚动位置");
-    assert!(scroll <= max, "滚动位置不能超过上限");
+    let (target, max) = editor.read_with(&cx, |e, _| (e.scroll_anim_target.get(), e.scroll.max()));
+    // 平滑滚动：滚轮先设置动画目标，随后的帧插值逼近。
+    let target = target.expect("滚轮应设置平滑滚动目标");
+    assert!(target > 0.0, "向下滚轮的目标偏移应大于 0");
+    assert!(target <= max, "滚动目标不能超过上限");
 }
 
 /// 点击轨道空白处（滑块之外）应跳转到对应比例位置。

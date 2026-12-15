@@ -368,6 +368,9 @@ pub struct CodeEditor {
     pub(crate) mono_font: String,
     /// 滚动位置与上限（滚动条 / 滚轮 / 光标跟随共用）。
     pub(crate) scroll: ScrollState,
+    /// 平滑滚动的目标偏移（None = 无动画）、以及动画是否在跑。
+    pub(crate) scroll_anim_target: Cell<Option<f32>>,
+    pub(crate) scroll_animting: Cell<bool>,
     /// 软换行布局（每逻辑行几个视觉行 + 前缀和）。
     pub(crate) wrap: WrapLayout,
     /// 代码折叠状态（区间、已折叠集合、隐藏行）。
@@ -446,6 +449,8 @@ impl CodeEditor {
             font_size: 14.0,
             mono_font: "Maple Mono NF CN".to_string(),
             scroll: ScrollState::default(),
+            scroll_anim_target: Cell::new(None),
+            scroll_animting: Cell::new(false),
             wrap: WrapLayout::default(),
             folds: FoldState::default(),
             pending_scroll_line: None,
@@ -1642,8 +1647,14 @@ impl CodeEditor {
             .get()
             .map_or(0.0, |b| f32::from(b.size.height));
         let max_scroll = (self.content_height() - viewport).max(0.0);
-        let scroll = (self.scroll.offset() - dy).clamp(0.0, max_scroll);
-        self.scroll.set_offset(scroll);
+        if dy.abs() > f32::EPSILON {
+            // 纵向平滑滚动：朝目标偏移插值（连滚接续，不重启动画）。
+            let base = self
+                .scroll_anim_target
+                .get()
+                .unwrap_or_else(|| self.scroll.offset());
+            self.animate_scroll_to(base - dy, max_scroll, cx);
+        }
         if dx.abs() > f32::EPSILON && !self.prefs.word_wrap {
             let scroll_x = (self.scroll.offset_x() - dx).clamp(0.0, self.scroll.max_x());
             self.scroll.set_offset_x(scroll_x);
@@ -1652,6 +1663,46 @@ impl CodeEditor {
             self.scrollbar.note_activity();
         }
         cx.notify();
+    }
+
+    /// 平滑滚动到目标偏移：约 16ms 一帧、每次逼近 25%，接近即吸附收尾。
+    fn animate_scroll_to(&mut self, target: f32, max_scroll: f32, cx: &mut Context<Self>) {
+        let target = target.clamp(0.0, max_scroll);
+        self.scroll_anim_target.set(Some(target));
+        if self.scroll_animting.get() {
+            return; // 已有动画在跑，更新目标即可
+        }
+        self.scroll_animting.set(true);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(16))
+                    .await;
+                let done = this
+                    .update(cx, |editor, cx| {
+                        let Some(target) = editor.scroll_anim_target.get() else {
+                            editor.scroll_animting.set(false);
+                            return true;
+                        };
+                        let current = editor.scroll.offset();
+                        let diff = target - current;
+                        if diff.abs() < 0.5 {
+                            editor.scroll.set_offset(target);
+                            editor.scroll_anim_target.set(None);
+                            editor.scroll_animting.set(false);
+                        } else {
+                            editor.scroll.set_offset(current + diff * 0.25);
+                        }
+                        cx.notify();
+                        false
+                    })
+                    .unwrap_or(true);
+                if done {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// 窗口坐标 → 全局字节偏移（落在字素边界外时由引擎的光标函数规整）。
