@@ -1882,6 +1882,42 @@ impl Render for CodeEditor {
         let (line, col) = self.line_col();
         let line_count = self.doc.line_count();
         let bytes = self.doc.len_bytes();
+        let sticky_overlay: Option<gpui::Div> = if self.compact {
+            None
+        } else {
+            let lines = nn_engine::sticky::sticky_lines(&self.doc, self.scroll_line(), 4);
+            if lines.is_empty() {
+                None
+            } else {
+                let left = self.gutter_width.get().max(0.0);
+                let mut col = gpui::div()
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(left))
+                    .right(px(0.))
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(self.theme.surface))
+                    .text_size(px(11.))
+                    .text_color(rgb(self.theme.muted))
+                    .overflow_hidden();
+                for line in lines {
+                    let text = self
+                        .doc
+                        .text_slice(self.doc.line_start(line)..self.doc.line_end(line));
+                    col = col.child(
+                        gpui::div()
+                            .px_2()
+                            .h(px(self.line_height))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(text.trim_end().to_string()),
+                    );
+                }
+                Some(col)
+            }
+        };
         let file_label = self
             .meta
             .path
@@ -2023,6 +2059,8 @@ impl Render for CodeEditor {
                             .child(element::EditorElement {
                                 editor: cx.entity(),
                             })
+                            // Sticky scroll：视口首行所嵌套的祖先行钉在顶部覆盖层。
+                            .children(sticky_overlay)
                             // 横向滚动条：与纵向一样是覆盖式，仅在正文超宽时显示。
                             // 放在不含 minimap 的包装层上，避免横条压到缩略图。
                             .child(crate::scrollbar::Scrollbar::horizontal(

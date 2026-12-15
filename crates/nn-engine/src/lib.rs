@@ -21,6 +21,7 @@ pub mod cursor;
 pub mod history;
 pub mod search;
 pub mod selection;
+pub mod sticky;
 
 pub use bookmarks::Bookmarks;
 pub use bracket_match::{bracket_highlight_range, indent_level, matching_bracket};
@@ -34,3 +35,4 @@ pub use search::{
     replace_current_with_search,
 };
 pub use selection::Selection;
+pub use sticky::sticky_lines;
