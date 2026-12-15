@@ -73,3 +73,52 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+  # 真实窗口自测：xvfb + 软件渲染，补「headless 测试绿但窗口输入不可用」的回归。
+  selftest-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies + xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libssl-dev \
+            fonts-noto-cjk \
+            xvfb \
+            mesa-vulkan-drivers
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release -p nn-app
+
+      - name: Run NN_SELFTEST under xvfb
+        run: |
+          set +e
+          xvfb-run -a bash -c 'NN_SELFTEST=target/selftest-report.txt ./target/release/nextnote'
+          echo '--- selftest report ---'
+          cat target/selftest-report.txt || true
+          # 报告必须存在且全部通过，否则判红。
+          grep -q "结果：全部通过" target/selftest-report.txt
+
+      - name: Upload selftest report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-report
+          path: target/selftest-report.txt
