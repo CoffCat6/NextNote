@@ -3,6 +3,7 @@
 //! 只负责结构化，不计算 diff（Git 自己算，保证与命令行一致）。
 //! 支持多文件 `diff --git` 分组、`@@` hunk、`+/-/空格` 行、二进制提示。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::model::{DiffFile, DiffHunk, DiffLine, DiffTag};
@@ -303,9 +304,61 @@ pub fn lines_patch(file: &DiffFile, hunk: &DiffHunk, start: usize, end: usize) -
     Some(patch)
 }
 
+/// 输出「新文件行号 → 变更类型」映射（供编辑器 gutter diff 标记消费，GD7 数据契约）。
+///
+/// - 新增行标记为 `Insert`，行号为该行在新文件中的行号；
+/// - 删除行没有新行号，标记到删除发生处的相邻新行（hunk 内最近一个已知新行号）；
+/// - 二进制文件不产生逐行标记；rename 时旧路径与新路径都映射同一份标记。
+pub fn changed_lines_map(files: &[DiffFile]) -> HashMap<PathBuf, Vec<(usize, DiffTag)>> {
+    let mut map: HashMap<PathBuf, Vec<(usize, DiffTag)>> = HashMap::new();
+    for file in files {
+        if file.binary {
+            continue;
+        }
+        let mut marks: Vec<(usize, DiffTag)> = Vec::new();
+        for hunk in &file.hunks {
+            let mut last_new = hunk.new_start.max(1);
+            for line in &hunk.lines {
+                match line.tag {
+                    DiffTag::Insert => {
+                        if let Some(n) = line.new_line {
+                            marks.push((n, DiffTag::Insert));
+                            last_new = n;
+                        }
+                    }
+                    DiffTag::Delete => marks.push((last_new, DiffTag::Delete)),
+                    DiffTag::Equal => {
+                        if let Some(n) = line.new_line {
+                            last_new = n;
+                        }
+                    }
+                    DiffTag::Binary => {}
+                }
+            }
+        }
+        marks.sort_by_key(|(line, _)| *line);
+        marks.dedup();
+        map.insert(file.path.clone(), marks.clone());
+        if let Some(old) = &file.old_path {
+            map.insert(old.clone(), marks);
+        }
+    }
+    map
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_lines_map_marks_modified_line() {
+        let text = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n line1\n-old\n+new\n line3\n";
+        let files = parse_unified_diff(text);
+        let map = changed_lines_map(&files);
+        let marks = map.get(&PathBuf::from("a.txt")).expect("a.txt 应有标记");
+        assert!(marks.iter().any(|(_, tag)| *tag == DiffTag::Insert));
+        assert!(marks.iter().any(|(_, tag)| *tag == DiffTag::Delete));
+    }
 
     const SAMPLE: &str = "\
 diff --git a/src/main.rs b/src/main.rs
