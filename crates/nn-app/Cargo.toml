@@ -45,6 +45,7 @@ changelog = "../../assets/changelog.md"
 assets = [
     "$auto",
     ["../../assets/nextnote.desktop", "usr/share/applications/nextnote.desktop", "0644"],
+    ["../../assets/metainfo/io.github.CoffCat6.NextNote.metainfo.xml", "usr/share/metainfo/io.github.CoffCat6.NextNote.metainfo.xml", "0644"],
     ["../../assets/icons/hicolor/16x16/nextnote.png", "usr/share/icons/hicolor/16x16/apps/nextnote.png", "0644"],
     ["../../assets/icons/hicolor/22x22/nextnote.png", "usr/share/icons/hicolor/22x22/apps/nextnote.png", "0644"],
     ["../../assets/icons/hicolor/24x24/nextnote.png", "usr/share/icons/hicolor/24x24/apps/nextnote.png", "0644"],

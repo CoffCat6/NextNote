@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.CoffCat6.NextNote</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>NextNote</name>
+  <summary>本地优先、GPU 加速的多语言文本 / 代码编辑器</summary>
+  <description>
+    <p>NextNote 是一个基于 Rust + GPUI 的本地优先、GPU 加速的多语言文本与代码编辑器：随手打开任意文本文件即可编辑，内置 41 种语言语法高亮、完整中文输入法、查找替换、Git 面板与开发者工具箱。</p>
+    <p>像 Notepad++ 一样双击即开，像 Zed 一样快。</p>
+  </description>
+  <launchable type="desktop-id">nextnote.desktop</launchable>
+  <provides>
+    <binary>nextnote</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+    <category>Utility</category>
+    <category>TextEditor</category>
+  </categories>
+  <url type="homepage">https://github.com/CoffCat6/NextNote</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/CoffCat6/NextNote/main/assets/nextnote.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.1.0" date="2026-12-14"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>
