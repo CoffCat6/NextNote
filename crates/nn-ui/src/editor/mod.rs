@@ -346,6 +346,20 @@ pub struct EditorStatusSnapshot {
     pub dirty: bool,
 }
 
+/// Minimap 拖拽标记与空预览（拖拽只用手势，不显示额外浮层）。
+#[derive(Clone)]
+struct MinimapDrag;
+struct MinimapGhost;
+impl gpui::Render for MinimapGhost {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::div().size(gpui::px(0.))
+    }
+}
+
 /// 文档词补全候选状态。
 #[derive(Debug, Clone)]
 pub struct CompletionState {
@@ -1173,19 +1187,15 @@ impl CodeEditor {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |editor, event: &gpui::MouseDownEvent, _, cx| {
-                    let Some(bounds) = editor.element_bounds.get() else {
-                        return;
-                    };
-                    let height = f32::from(bounds.size.height);
-                    if height <= 1.0 {
-                        return;
-                    }
-                    // 点击点相对编辑区顶部的偏移
-                    let local_y = f32::from(event.position.y) - f32::from(bounds.origin.y);
-                    let (_, total, line_h) = editor.minimap_viewport();
-                    let visible = ((height / line_h).ceil() as u64 + 1).max(1);
-                    let row = minimap::row_for_click(local_y, height, total, visible);
-                    editor.scroll.set_offset(row as f32 * line_h);
+                    editor.scroll_from_minimap_y(f32::from(event.position.y));
+                    cx.notify();
+                }),
+            )
+            // 拖拽：按住后随鼠标在缩略图上的纵向位置持续滚动（点击即跳转，移动即拖拽）。
+            .on_drag(MinimapDrag, |_, _, _, cx| cx.new(|_| MinimapGhost))
+            .on_drag_move(
+                cx.listener(|editor, event: &gpui::DragMoveEvent<MinimapDrag>, _, cx| {
+                    editor.scroll_from_minimap_y(f32::from(event.event.position.y));
                     cx.notify();
                 }),
             )
@@ -1195,6 +1205,23 @@ impl CodeEditor {
     /// 最近一次 minimap 实际绘制的线条数（0 = 没画出来，诊断用）。
     pub fn minimap_painted_lines(&self) -> usize {
         self.minimap_painted.get()
+    }
+
+    /// 按鼠标在 minimap 上的纵向位置滚动编辑区（点击 / 拖拽共用）。
+    fn scroll_from_minimap_y(&mut self, absolute_y: f32) {
+        let Some(bounds) = self.element_bounds.get() else {
+            return;
+        };
+        let height = f32::from(bounds.size.height);
+        if height <= 1.0 {
+            return;
+        }
+        let local_y = absolute_y - f32::from(bounds.origin.y);
+        let (_, total, line_height) = self.minimap_viewport();
+        let visible = ((height / line_height).ceil() as u64 + 1).max(1);
+        let row = minimap::row_for_click(local_y, height, total, visible);
+        self.scroll.set_offset(row as f32 * line_height);
+        self.scrollbar.note_activity();
     }
 
     /// 文档修订号（大纲等派生缓存用来判断是否需要重算）。
