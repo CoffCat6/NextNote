@@ -55,11 +55,69 @@ struct LineState {
     highlight: HighlightState,
 }
 
+/// 语法配色重映射：把 base16-ocean 产出的强调色映射到当前 UI 主题的 token，
+/// 使语法高亮跟随 13 套主题（默认 inactive = 保持 base16 原色，零回归）。
+#[derive(Clone, Copy)]
+pub struct SyntaxPalette {
+    active: bool,
+    fg: u32,
+    blue: u32,
+    green: u32,
+    red: u32,
+    muted: u32,
+}
+
+impl SyntaxPalette {
+    fn identity() -> Self {
+        Self {
+            active: false,
+            fg: 0,
+            blue: 0,
+            green: 0,
+            red: 0,
+            muted: 0,
+        }
+    }
+
+    pub fn from_theme(theme: &crate::theme::Theme) -> Self {
+        Self {
+            active: true,
+            fg: theme.fg,
+            blue: theme.blue,
+            green: theme.green,
+            red: theme.red,
+            muted: theme.muted,
+        }
+    }
+
+    fn map_rgb(&self, r: u8, g: u8, b: u8) -> u32 {
+        let hex = u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
+        if !self.active {
+            return hex;
+        }
+        match hex {
+            0xbf616a => self.red,   // base08 red
+            0xd08770 => self.red,   // base09 orange
+            0xebcb8b => self.green, // base0A yellow
+            0xa3be8c => self.green, // base0B green
+            0x96b5b4 => self.blue,  // base0C cyan
+            0x8fa1b3 => self.blue,  // base0D blue
+            0xb48ead => self.blue,  // base0E purple（关键字）
+            0x65737e => self.muted, // base03 注释
+            0x4f5b66 => self.muted, // base02
+            0xc0c5ce => self.fg,    // base05 前景
+            0xa7adba => self.fg,    // base04
+            _ => self.fg,           // 未识别（含亮色变体）→ 前景色
+        }
+    }
+}
+
 /// 增量高亮器。
 pub struct LineHighlighter {
     syntax: &'static SyntaxReference,
     highlighter: SynHighlighter<'static>,
     states: Vec<LineState>,
+    palette: SyntaxPalette,
 }
 
 impl LineHighlighter {
@@ -77,6 +135,7 @@ impl LineHighlighter {
             syntax,
             highlighter: SynHighlighter::new(theme),
             states: Vec::new(),
+            palette: SyntaxPalette::identity(),
         }
     }
 
@@ -88,6 +147,11 @@ impl LineHighlighter {
             .unwrap_or_else(|| theme_set().themes.values().next().unwrap());
         self.highlighter = SynHighlighter::new(theme);
         self.states.clear();
+    }
+
+    /// 设置语法配色调色板（跟随 UI 主题）；仅影响 Span 颜色，不重建解析状态。
+    pub fn set_palette(&mut self, palette: SyntaxPalette) {
+        self.palette = palette;
     }
 
     /// 已缓存的行状态数（诊断用）。
@@ -167,6 +231,7 @@ impl LineHighlighter {
             .parse_line(&with_newline, syntax_set())
             .unwrap_or_default();
         let iter = HighlightIterator::new(&mut highlight, &ops, &with_newline, &self.highlighter);
+        let palette = self.palette;
         let mut spans: Vec<(Span, usize)> = Vec::new();
         let mut remaining = content.len();
         for (style, piece) in iter {
@@ -178,9 +243,7 @@ impl LineHighlighter {
                 continue;
             }
             let span = Span {
-                color: u32::from(style.foreground.r) << 16
-                    | u32::from(style.foreground.g) << 8
-                    | u32::from(style.foreground.b),
+                color: palette.map_rgb(style.foreground.r, style.foreground.g, style.foreground.b),
                 bold: style.font_style.contains(FontStyle::BOLD),
                 italic: style.font_style.contains(FontStyle::ITALIC),
             };
@@ -201,6 +264,26 @@ impl LineHighlighter {
 mod tests {
     use super::*;
     use nn_core::{LANGUAGES, TextDocument};
+
+    #[test]
+    fn palette_maps_accent_colors_to_theme_tokens() {
+        let p = SyntaxPalette {
+            active: true,
+            fg: 0x11_11_11,
+            blue: 0x22_22_22,
+            green: 0x33_33_33,
+            red: 0x44_44_44,
+            muted: 0x55_55_55,
+        };
+        assert_eq!(p.map_rgb(0xb4, 0x8e, 0xad), 0x22_22_22); // 紫（关键字）→ 蓝
+        assert_eq!(p.map_rgb(0x65, 0x73, 0x7e), 0x55_55_55); // 注释 → muted
+        assert_eq!(p.map_rgb(0xa3, 0xbe, 0x8c), 0x33_33_33); // 绿 → green
+        // identity 保持原色（默认零回归）
+        assert_eq!(
+            SyntaxPalette::identity().map_rgb(0xb4, 0x8e, 0xad),
+            0xb4_8e_ad
+        );
+    }
 
     fn lang(id: &str) -> &'static Language {
         LANGUAGES.iter().find(|l| l.id == id).unwrap()

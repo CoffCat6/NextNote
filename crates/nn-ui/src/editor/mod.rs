@@ -481,6 +481,9 @@ impl CodeEditor {
             minimap_cache: std::cell::RefCell::new(None),
         };
         // 光标闪烁：约 530ms 翻转可见性并重绘；编辑 / 移动时在下方钩子处复位为可见。
+        editor
+            .hl
+            .set_palette(highlight::SyntaxPalette::from_theme(&editor.theme));
         editor.blink_task = Some(cx.spawn(async move |entity, cx| {
             loop {
                 cx.background_executor()
@@ -532,6 +535,8 @@ impl CodeEditor {
         }
         self.meta.language = language;
         self.hl = highlight::LineHighlighter::new(language, self.theme.is_dark());
+        self.hl
+            .set_palette(highlight::SyntaxPalette::from_theme(&self.theme));
         self.wrap = WrapLayout::default();
         self.pending_scroll_line = None;
         cx.notify();
@@ -544,6 +549,8 @@ impl CodeEditor {
             if dark_changed {
                 self.hl.set_dark(theme.is_dark());
             }
+            self.hl
+                .set_palette(highlight::SyntaxPalette::from_theme(&self.theme));
             cx.notify();
         }
     }
@@ -781,6 +788,8 @@ impl CodeEditor {
         if language.id != self.meta.language.id {
             self.meta.language = language;
             self.hl = highlight::LineHighlighter::new(language, self.theme.is_dark());
+            self.hl
+                .set_palette(highlight::SyntaxPalette::from_theme(&self.theme));
         }
         self.meta.path = Some(path);
         cx.notify();
