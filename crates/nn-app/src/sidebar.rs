@@ -58,6 +58,8 @@ pub(super) struct SidebarState {
     width: f32,
     /// 键盘导航 / 当前行；不是「正在编辑」的文件。
     selected: Option<PathBuf>,
+    /// 多选集合（Ctrl 点击切换 / Shift 区间）；`selected` 仍是键盘焦点行。
+    focus_paths: HashSet<PathBuf>,
     /// 下一次渲染把当前文件滚动到可见位置。
     scroll_to_active: bool,
     /// 拖拽调宽的起点（窗口 x / 起始宽度）。
@@ -148,6 +150,7 @@ impl SidebarState {
             scroll: ScrollHandle::new(),
             width: sanitize_width(width),
             selected: None,
+            focus_paths: HashSet::new(),
             scroll_to_active: false,
             drag_start_x: Cell::new(0.0),
             drag_start_width: Cell::new(DEFAULT_WIDTH),
@@ -440,9 +443,22 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         }
     }
 
+    let visible_paths = std::sync::Arc::new(
+        rows.iter()
+            .map(|row| row.path.clone())
+            .collect::<Vec<PathBuf>>(),
+    );
     let mut row_elements = Vec::with_capacity(rows.len());
     for (index, row) in rows.into_iter().enumerate() {
-        row_elements.push(row_element(root, theme, active.as_deref(), index, row, cx));
+        row_elements.push(row_element(
+            root,
+            theme,
+            active.as_deref(),
+            index,
+            row,
+            visible_paths.clone(),
+            cx,
+        ));
     }
 
     let header = gpui::div()
@@ -1321,16 +1337,23 @@ pub(super) fn render_prompt(
     )
 }
 
+/// 可见行序列里某路径的下标（Shift 区间选择用）。
+fn visible_index(paths: &[PathBuf], path: &Path) -> Option<usize> {
+    paths.iter().position(|p| p.as_path() == path)
+}
+
 fn row_element(
     root: &mut Root,
     theme: nn_ui::Theme,
     active: Option<&Path>,
     index: usize,
     row: Row,
+    visible_paths: std::sync::Arc<Vec<PathBuf>>,
     cx: &mut gpui::Context<Root>,
 ) -> gpui::Stateful<gpui::Div> {
     let is_active = !row.is_dir && active == Some(row.path.as_path());
     let is_selected = root.sidebar.selected.as_deref() == Some(row.path.as_path());
+    let is_multi = root.sidebar.focus_paths.contains(&row.path);
     let expanded = row.is_dir && root.sidebar.expanded.contains(&row.path);
     let icon = if row.is_dir {
         if expanded { "▾" } else { "▸" }
@@ -1355,7 +1378,7 @@ fn row_element(
         .h(px(ROW_HEIGHT))
         .pl(px(6. + row.depth as f32 * 12.))
         .pr_2()
-        .bg(rgb(if is_active || is_selected {
+        .bg(rgb(if is_active || is_selected || is_multi {
             theme.body_bg
         } else {
             theme.surface
@@ -1369,8 +1392,36 @@ fn row_element(
         .cursor(CursorStyle::PointingHand)
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+            cx.listener(move |root, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
+                // Ctrl：切换多选成员；Shift：按可见顺序选中区间；普通点击：单选并打开。
+                if event.modifiers.control {
+                    if !root.sidebar.focus_paths.insert(path.clone()) {
+                        root.sidebar.focus_paths.remove(&path);
+                    }
+                    root.sidebar.selected = Some(path.clone());
+                    cx.notify();
+                    return;
+                }
+                if event.modifiers.shift {
+                    let anchor = root.sidebar.selected.clone();
+                    if let Some(anchor) = anchor
+                        && let Some(a) = visible_index(visible_paths.as_slice(), &anchor)
+                        && let Some(b) = visible_index(visible_paths.as_slice(), &path)
+                    {
+                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                        root.sidebar.focus_paths = visible_paths
+                            .iter()
+                            .skip(lo)
+                            .take(hi - lo + 1)
+                            .cloned()
+                            .collect();
+                        root.sidebar.selected = Some(path.clone());
+                        cx.notify();
+                        return;
+                    }
+                }
+                root.sidebar.focus_paths.clear();
                 root.sidebar.selected = Some(path.clone());
                 if is_dir {
                     root.sidebar.toggle(&path);
@@ -1893,6 +1944,18 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visible_index_locates_paths_in_order() {
+        let paths = vec![
+            PathBuf::from("/a"),
+            PathBuf::from("/b"),
+            PathBuf::from("/c"),
+        ];
+        assert_eq!(visible_index(&paths, Path::new("/a")), Some(0));
+        assert_eq!(visible_index(&paths, Path::new("/c")), Some(2));
+        assert_eq!(visible_index(&paths, Path::new("/missing")), None);
+    }
 
     fn temp_project(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
