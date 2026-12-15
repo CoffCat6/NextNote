@@ -1743,6 +1743,25 @@ impl Root {
         .detach();
     }
 
+    /// 打开文件并跳到指定行（1 起），用于 diff 行 Alt+点击等跨面板跳转。
+    fn open_path_at_line(
+        &mut self,
+        path: PathBuf,
+        line1: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_path(path, cx) {
+            if let Some(editor) = self.active_editor() {
+                editor.update(cx, |editor, cx| {
+                    editor.restore_cursor(line1.saturating_sub(1), 0, cx)
+                });
+            }
+            self.focus_active(window, cx);
+            self.sync_window_title(window, cx);
+        }
+    }
+
     fn nav_current(&self, cx: &mut Context<Self>) -> Option<NavPos> {
         let tab = self.tabs.active_item()?;
         let id = tab.id;

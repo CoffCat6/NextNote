@@ -4602,6 +4602,12 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                     let in_sel = sel_lines.is_some_and(|(sf, sh, s, e)| {
                         sf == file_index && sh == hunk_index && line_index >= s && line_index <= e
                     });
+                    // Alt+点击跳转：把该行对应到工作区文件的行号（1 起）。
+                    let jump = line
+                        .new_line
+                        .map(|n| (file.path.clone(), n))
+                        .zip(root.git_panel.repo_root.clone())
+                        .map(|((path, line), repo)| (repo.join(path), line));
                     list = list.child(
                         gpui::div()
                             .flex()
@@ -4653,7 +4659,14 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |root, event: &MouseDownEvent, _, cx| {
+                                cx.listener(move |root, event: &MouseDownEvent, window, cx| {
+                                    if event.modifiers.alt
+                                        && let Some((path, line)) = jump.clone()
+                                    {
+                                        cx.stop_propagation();
+                                        root.open_path_at_line(path, line, window, cx);
+                                        return;
+                                    }
                                     let shift = event.modifiers.shift;
                                     let cur = root.git_panel.selected_lines;
                                     let next = match (shift, cur) {
