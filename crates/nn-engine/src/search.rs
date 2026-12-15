@@ -150,6 +150,39 @@ pub fn find_all(doc: &TextDocument, query: &str) -> Vec<Range<usize>> {
     find_all_with_search(doc, query, SearchOptions::default())
 }
 
+/// 大小写敏感的普通子串分块扫描：逐 Rope 块 + 尾部重叠窗口，跨块匹配不漏；
+/// 重叠区可能重复命中，排序去重后返回。**不复制全文**。
+fn find_all_chunked(doc: &TextDocument, query: &str) -> Vec<Range<usize>> {
+    let qlen = query.len();
+    if qlen == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<Range<usize>> = Vec::new();
+    let mut carry = String::new();
+    let mut carry_start = 0usize;
+    for chunk in doc.text_chunks() {
+        let mut buf = std::mem::take(&mut carry);
+        buf.push_str(chunk);
+        let mut cursor = 0usize;
+        while let Some(pos) = buf[cursor..].find(query) {
+            let start = cursor + pos;
+            let end = start + qlen;
+            out.push((carry_start + start)..(carry_start + end));
+            cursor = end;
+        }
+        // 尾部重叠窗口需落在字符边界上（否则切片 panic；CJK 查询尤甚）。
+        let mut keep = qlen.saturating_sub(1).min(buf.len());
+        while keep < buf.len() && !buf.is_char_boundary(buf.len() - keep) {
+            keep += 1;
+        }
+        carry_start += buf.len() - keep;
+        carry = buf[buf.len() - keep..].to_string();
+    }
+    out.sort_unstable_by_key(|range| range.start);
+    out.dedup();
+    out
+}
+
 /// 全文所有匹配（支持大小写敏感开关，UTF-8 安全）。
 pub fn find_all_with_options(
     doc: &TextDocument,
@@ -175,6 +208,10 @@ pub fn find_all_with_search(
 ) -> Vec<Range<usize>> {
     if query.is_empty() {
         return Vec::new();
+    }
+    // 大小写敏感的普通子串（最常见）：按 Rope 分块扫描，避免整文复制。
+    if !opts.use_regex && opts.case_sensitive && !opts.whole_word && opts.scope.is_none() {
+        return find_all_chunked(doc, query);
     }
     let text = doc.text();
     let mut out = Vec::new();
@@ -556,6 +593,33 @@ pub fn replace_all_with_search(
 mod tests {
     use super::*;
     use crate::history::History;
+
+    #[test]
+    fn chunked_search_matches_naive_scan_on_large_doc() {
+        let text = "alpha beta gamma beta ".repeat(2000);
+        let doc = TextDocument::new(&text);
+        let got = find_all_with_search(&doc, "beta", SearchOptions::default());
+        let mut expected = Vec::new();
+        let mut i = 0;
+        while let Some(p) = text[i..].find("beta") {
+            let s = i + p;
+            expected.push(s..s + 4);
+            i = s + 4;
+        }
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn chunked_search_handles_long_query() {
+        let unit = "abcdefghij".repeat(50); // 500 字节
+        let text = (unit.clone() + "|").repeat(200);
+        let doc = TextDocument::new(&text);
+        let got = find_all_with_search(&doc, &unit, SearchOptions::default());
+        assert_eq!(got.len(), text.matches(&unit).count());
+        for range in &got {
+            assert_eq!(&text[range.clone()], unit);
+        }
+    }
 
     fn t(ms: u64) -> std::time::Instant {
         std::time::Instant::now() + std::time::Duration::from_millis(ms)

@@ -79,6 +79,11 @@ impl TextDocument {
         self.text.to_string()
     }
 
+    /// 按 Rope 内部块切分迭代文本（不复制全文；大文档搜索用）。
+    pub fn text_chunks(&self) -> impl Iterator<Item = &str> {
+        self.text.chunks()
+    }
+
     /// 字数（不含空白字符；状态栏统计用。缓存值，insert/delete 增量维护）。
     pub fn char_count(&self) -> usize {
         self.char_count
