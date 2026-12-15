@@ -148,6 +148,18 @@ async fn smart_home_toggles_between_indent_and_col0(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn line_diff_marks_are_set_and_cleared(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "a\nb").await;
+    editor.update(&mut cx, |e, cx| e.set_line_diff(vec![0, 1], cx));
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.line_diff.clone()),
+        vec![0, 1]
+    );
+    editor.update(&mut cx, |e, cx| e.clear_line_diff(cx));
+    assert!(editor.read_with(&cx, |e, _| e.line_diff.is_empty()));
+}
+
+#[gpui::test]
 async fn typing_close_brace_dedents_whitespace_prefix(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "    ").await;
     cx.simulate_keystrokes("end");

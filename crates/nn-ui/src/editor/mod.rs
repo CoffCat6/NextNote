@@ -370,6 +370,8 @@ pub struct CodeEditor {
     pub(crate) mono_font: String,
     /// 滚动位置与上限（滚动条 / 滚轮 / 光标跟随共用）。
     pub(crate) scroll: ScrollState,
+    /// 逐行 diff 标记（0 无 / 1 新增 / 2 删除），供 gutter 画色条。
+    pub(crate) line_diff: Vec<u8>,
     /// 平滑滚动的目标偏移（None = 无动画）、以及动画是否在跑。
     pub(crate) scroll_anim_target: Cell<Option<f32>>,
     pub(crate) scroll_animting: Cell<bool>,
@@ -451,6 +453,7 @@ impl CodeEditor {
             font_size: 14.0,
             mono_font: "Maple Mono NF CN".to_string(),
             scroll: ScrollState::default(),
+            line_diff: Vec::new(),
             scroll_anim_target: Cell::new(None),
             scroll_animting: Cell::new(false),
             wrap: WrapLayout::default(),
@@ -1824,6 +1827,22 @@ impl CodeEditor {
     // ---- 视图 ----
 
     /// 缩进说明：空格宽度或 Tab（打开时检测到的风格优先于全局）。
+    /// 设置 gutter diff 标记（按逻辑行：0 无 / 1 新增 / 2 删除）。
+    pub fn set_line_diff(&mut self, marks: Vec<u8>, cx: &mut Context<Self>) {
+        if self.line_diff != marks {
+            self.line_diff = marks;
+            cx.notify();
+        }
+    }
+
+    /// 清除 gutter diff 标记（离开 diff 来源的标签时）。
+    pub fn clear_line_diff(&mut self, cx: &mut Context<Self>) {
+        if !self.line_diff.is_empty() {
+            self.line_diff.clear();
+            cx.notify();
+        }
+    }
+
     /// 当前缩进单位（跟随检测到的/设置的缩进风格：空格 N 个或一个 Tab）。
     fn indent_unit(&self) -> String {
         if self.prefs.insert_spaces {

@@ -444,6 +444,23 @@ impl Element for EditorElement {
                     )
                     .ok();
             }
+            // gutter diff 色条：右缘 3px 竖条（绿=新增 / 红=删除）。
+            if let Some(kind) = self.editor.read(cx).line_diff.get(layout.line).copied() {
+                let color = match kind {
+                    1 => Some(theme.green),
+                    2 => Some(theme.red),
+                    _ => None,
+                };
+                if let Some(color) = color {
+                    window.paint_quad(fill(
+                        Bounds::new(
+                            point(bounds.origin.x + px(gutter_w - 3.), top),
+                            gpui::size(px(3.), total_height),
+                        ),
+                        rgb(color),
+                    ));
+                }
+            }
             // 书签：gutter 左侧一个小圆点（仅逻辑行第一个视觉行）
             if self.editor.read(cx).bookmarks.contains(layout.line) {
                 let dot = 5.0;

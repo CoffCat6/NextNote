@@ -1121,6 +1121,36 @@ pub(super) fn fetch_log(root: &mut Root, cx: &mut gpui::Context<Root>) {
 }
 
 /// 打开某文件的工作区 / 暂存区差异。
+/// 把工作区 diff 的逐行标记写给已打开的同名文件编辑器（gutter 色条）。
+fn apply_diff_marks(root: &mut Root, files: &[DiffFile], cx: &mut gpui::Context<Root>) {
+    let Some(repo) = root.git_panel.repo_root.clone() else {
+        return;
+    };
+    for (rel, marks) in nn_git::changed_lines_map(files) {
+        let abs = repo.join(&rel);
+        let Some(index) = root.tabs.find_path(&abs) else {
+            continue;
+        };
+        let editor = root.tabs.get(index).expect("刚校验过").item.editor.clone();
+        let max = marks.iter().map(|(line, _)| *line).max().unwrap_or(0);
+        if max == 0 {
+            editor.update(cx, |editor, cx| editor.clear_line_diff(cx));
+            continue;
+        }
+        let mut values = vec![0u8; max];
+        for (line, tag) in marks {
+            let idx = line.saturating_sub(1);
+            if idx < values.len() {
+                let kind = if tag == nn_git::DiffTag::Insert { 1 } else { 2 };
+                if values[idx] == 0 || kind == 1 {
+                    values[idx] = kind;
+                }
+            }
+        }
+        editor.update(cx, |editor, cx| editor.set_line_diff(values, cx));
+    }
+}
+
 pub(super) fn open_diff(
     root: &mut Root,
     title: String,
@@ -1165,16 +1195,25 @@ pub(super) fn open_diff(
             match rx.try_recv() {
                 Ok(result) => {
                     let _ = this.update(cx, |root, cx| {
-                        let panel = &mut root.git_panel;
-                        if panel.diff_seq == seq
-                            && let Some(view) = panel.diff.as_mut()
+                        let mut marks: Option<Vec<DiffFile>> = None;
                         {
-                            view.loading = false;
-                            match result {
-                                Ok(files) => view.files = files,
-                                Err(err) => view.error = Some(err.to_string()),
+                            let panel = &mut root.git_panel;
+                            if panel.diff_seq == seq
+                                && let Some(view) = panel.diff.as_mut()
+                            {
+                                view.loading = false;
+                                match result {
+                                    Ok(files) => {
+                                        marks = Some(files.clone());
+                                        view.files = files;
+                                    }
+                                    Err(err) => view.error = Some(err.to_string()),
+                                }
+                                cx.notify();
                             }
-                            cx.notify();
+                        }
+                        if let Some(files) = marks {
+                            apply_diff_marks(root, &files, cx);
                         }
                     });
                     return;
