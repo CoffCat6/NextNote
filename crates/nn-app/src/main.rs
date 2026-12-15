@@ -57,6 +57,7 @@ actions!(
         NewTab,
         OpenTab,
         CloseTab,
+        ReopenClosedTab,
         NextTab,
         PrevTab,
         SaveAs,
@@ -262,6 +263,8 @@ struct Root {
     editor_menu: Option<editor_menu::EditorMenuState>,
     /// 标签右键菜单（固定 / 关闭）。
     tab_menu: Option<tab_menu::TabMenuState>,
+    /// 最近关闭的标签路径（Reopen Closed Editor，LIFO，上限 25）。
+    closed_tabs: Vec<PathBuf>,
     /// 分屏状态；`None` = 单 pane。
     split: Option<SplitPane>,
     /// 当前焦点所在 pane（单 pane 时恒为 `Pane::Main`）。
@@ -458,6 +461,7 @@ fn main() {
                         goto_line: None,
                         editor_menu: None,
                         tab_menu: None,
+                        closed_tabs: Vec::new(),
                         split: None,
                         focused_pane: Pane::Main,
                         global_search: None,
@@ -744,6 +748,7 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-2", FocusSplitPane, C),
         KeyBinding::new("secondary-s", SaveActive, C),
         KeyBinding::new("secondary-alt-s", SaveAll, C),
+        KeyBinding::new("secondary-alt-t", ReopenClosedTab, C),
         KeyBinding::new("secondary-q", QuitApp, C),
         KeyBinding::new("secondary-equal", ZoomIn, C),
         KeyBinding::new("secondary-=", ZoomIn, C),
@@ -1462,6 +1467,8 @@ impl Root {
                 e.text().trim().is_empty(),
             )
         };
+        // 关闭前记下可重开的路径（存在才记；用于 Reopen Closed Editor）。
+        let closed_path = path.clone().filter(|p| p.exists());
         if dirty && path.is_none() && !empty {
             // 未命名且非空：先另存为，成功后再关闭（取消则保留标签）
             self.start_save_as(id, true, cx);
@@ -1472,6 +1479,7 @@ impl Root {
             && !path.exists()
         {
             // 路径已被外部删除且用户选择关闭：不写回（写回等于悄悄重建）
+            self.record_closed(closed_path.clone());
             self.tabs.remove(index);
             storage::clear_recovery_doc(id);
             if self.tabs.is_empty() {
@@ -1486,6 +1494,7 @@ impl Root {
         {
             return None; // 写盘失败不关闭，避免丢内容
         }
+        self.record_closed(closed_path.clone());
         self.tabs.remove(index);
         // 内容已保存或用户明确关闭：这份标签的快照不再需要
         storage::clear_recovery_doc(id);
@@ -1494,6 +1503,28 @@ impl Root {
         }
         cx.notify();
         self.active_editor()
+    }
+
+    fn record_closed(&mut self, path: Option<PathBuf>) {
+        if let Some(p) = path {
+            self.closed_tabs.push(p);
+            let len = self.closed_tabs.len();
+            if len > 25 {
+                self.closed_tabs.drain(0..len - 25);
+            }
+        }
+    }
+
+    /// 重新打开最近关闭的标签（跳过已被删除的路径）。
+    fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(path) = self.closed_tabs.pop() {
+            if path.exists() {
+                self.open_path(path, cx);
+                self.focus_active(window, cx);
+                self.sync_window_title(window, cx);
+                return;
+            }
+        }
     }
 
     fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1908,6 +1939,15 @@ impl Root {
 
     fn on_save_all(&mut self, _: &SaveAll, _: &mut Window, cx: &mut Context<Self>) {
         self.save_all(cx);
+    }
+
+    fn on_reopen_closed_tab(
+        &mut self,
+        _: &ReopenClosedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reopen_closed_tab(window, cx);
     }
 
     /// 全部保存：有路径的脏标签逐个落盘；遇到未命名脏标签则触发其另存为并返回。
@@ -3575,6 +3615,7 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_toggle_settings))
             .on_action(cx.listener(Self::on_save_active))
             .on_action(cx.listener(Self::on_save_all))
+            .on_action(cx.listener(Self::on_reopen_closed_tab))
             .on_action(cx.listener(Self::on_quit_app))
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))

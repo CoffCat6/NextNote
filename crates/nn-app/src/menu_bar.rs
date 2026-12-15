@@ -76,6 +76,7 @@ pub(super) enum MenuCommand {
     SaveAll,
     ExportHtml,
     CloseTab,
+    ReopenClosed,
     Quit,
     Undo,
     Redo,
@@ -222,6 +223,11 @@ const FILE_MENU: &[MenuEntry] = &[
     item("全部保存", Some("Ctrl+Alt+S"), MenuCommand::SaveAll),
     item("导出为 HTML…", None, MenuCommand::ExportHtml),
     item_after_sep("关闭标签", Some("Ctrl+W"), MenuCommand::CloseTab),
+    item(
+        "重新打开关闭的标签",
+        Some("Ctrl+Alt+T"),
+        MenuCommand::ReopenClosed,
+    ),
     item("退出", Some("Ctrl+Q"), MenuCommand::Quit),
 ];
 
@@ -704,6 +710,7 @@ pub(super) fn execute(
         }
         MenuCommand::ExportHtml => root.export_active_html(cx),
         MenuCommand::CloseTab => root.close_active(window, cx),
+        MenuCommand::ReopenClosed => root.reopen_closed_tab(window, cx),
         MenuCommand::Quit => root.quit(window, cx),
         // 编辑命令走与快捷键相同的动作派发链路（沿焦点路径冒泡到处理器），
         // 菜单和键盘不会各维护一套实现。
