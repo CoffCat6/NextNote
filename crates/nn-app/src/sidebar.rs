@@ -360,6 +360,14 @@ fn delete_path(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// 用户删除：优先移到系统回收站，失败再永久删除（兜底保持原行为）。
+fn remove_user_path(path: &Path) -> std::io::Result<()> {
+    if nn_platform::move_to_trash(path) {
+        return Ok(());
+    }
+    delete_path(path)
+}
+
 /// 重命名目录后，把旧前缀下的路径映射到新前缀；不在其下返回 None。
 fn remap_child(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     path.strip_prefix(from).ok().map(|rest| to.join(rest))
@@ -1648,7 +1656,7 @@ impl Root {
             prompt_error(self, "目录内有未保存的标签，请先保存或关闭后再删除", cx);
             return;
         }
-        let result = delete_path(&target);
+        let result = remove_user_path(&target);
         if let Err(err) = result {
             prompt_error(self, format!("删除失败：{err}"), cx);
             return;

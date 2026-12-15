@@ -260,12 +260,86 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// 回收站（尽力而为；失败由调用方降级为永久删除）
+// ---------------------------------------------------------------------------
+
+/// 当前平台把路径移入回收站的候选命令（按优先级）。空 = 无内置方案。
+pub fn trash_candidates(path: &Path) -> Vec<(String, Vec<String>)> {
+    let p = path.display().to_string();
+    #[cfg(target_os = "linux")]
+    {
+        vec![
+            ("gio".to_string(), vec!["trash".to_string(), p.clone()]),
+            ("trash-put".to_string(), vec![p]),
+        ]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        vec![(
+            "osascript".to_string(),
+            vec![
+                "-e".to_string(),
+                format!("tell application \"Finder\" to delete POSIX file \"{p}\""),
+            ],
+        )]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        vec![(
+            "powershell".to_string(),
+            vec![
+                "-NoProfile".to_string(),
+                "-Command".to_string(),
+                format!(
+                    "Add-Type -AssemblyName Microsoft.VisualBasic;[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{p}','OnlyErrorDialogs','SendToRecycleBin')"
+                ),
+            ],
+        )]
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = p;
+        Vec::new()
+    }
+}
+
+/// 尝试把路径移到系统回收站；成功返回 true，否则 false（调用方降级永久删除）。
+pub fn move_to_trash(path: &Path) -> bool {
+    for (program, args) in trash_candidates(path) {
+        if let Ok(status) = std::process::Command::new(&program).args(&args).status()
+            && status.success()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trash_candidates_have_program_and_args() {
+        let candidates = trash_candidates(Path::new("/tmp/example.txt"));
+        assert!(!candidates.is_empty());
+        for (program, args) in &candidates {
+            assert!(!program.is_empty());
+            assert!(!args.is_empty());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            assert!(
+                candidates
+                    .iter()
+                    .any(|(p, _)| p == "gio" || p == "trash-put")
+            );
+        }
+    }
 
     #[test]
     fn validate_rejects_universal_bad_names() {
