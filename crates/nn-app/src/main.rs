@@ -24,6 +24,7 @@ mod global_search;
 mod goto_line;
 mod goto_symbol;
 mod i18n;
+mod keyrefs;
 mod language_picker;
 mod logging;
 mod menu_bar;
@@ -308,6 +309,9 @@ struct Root {
     snippets: Vec<(String, String)>,
     /// Zen 模式：隐藏菜单栏 / 侧栏 / 标签栏 / 面包屑 / 状态栏，只留正文。
     zen: bool,
+    /// 键位速查页是否打开。
+    keyrefs_open: bool,
+    keyrefs_scroll: gpui::ScrollHandle,
     /// 导航历史（Alt+←/→）：返回 / 前进栈。
     nav_back: Vec<NavPos>,
     nav_fwd: Vec<NavPos>,
@@ -527,6 +531,8 @@ fn main() {
                         next_toast_id: 0,
                         snippets: snippets::load(),
                         zen: false,
+                        keyrefs_open: false,
+                        keyrefs_scroll: gpui::ScrollHandle::new(),
                         nav_back: Vec::new(),
                         nav_fwd: Vec::new(),
                         split: None,
@@ -3945,6 +3951,7 @@ impl gpui::Render for Root {
         let language_picker = language_picker::render(self, cx);
         let command_palette = command_palette::render(self, cx);
         let goto_symbol = goto_symbol::render(self, cx);
+        let keyrefs = keyrefs::render(self, cx);
         let sidebar_menu = sidebar::render_menu(self, cx);
         let git_row_menu = git_panel::render_row_menu(self, cx);
         let git_commit_menu = git_panel::render_commit_menu(self, cx);
@@ -4111,6 +4118,7 @@ impl gpui::Render for Root {
             .children(language_picker)
             .children(command_palette)
             .children(goto_symbol)
+            .children(keyrefs)
             .children(sidebar_menu)
             .children(git_row_menu)
             .children(git_commit_menu)
@@ -4271,6 +4279,7 @@ impl Root {
             || self.language_picker.is_some()
             || self.command_palette.is_some()
             || self.goto_symbol.is_some()
+            || self.keyrefs_open
             || self.sidebar_prompt.is_some()
             || self.git_confirm.is_some()
             || self.git_prompt.is_some()

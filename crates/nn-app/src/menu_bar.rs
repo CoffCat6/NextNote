@@ -136,6 +136,8 @@ pub(super) enum MenuCommand {
     About,
     /// 在文件管理器中打开日志目录。
     OpenLogDir,
+    /// 帮助 → 键位速查页。
+    KeyRefs,
     /// 渲染时展开为「最近文件」动态列表（本身不可点击）。
     RecentPlaceholder,
     OpenRecent(usize),
@@ -357,6 +359,7 @@ const VIEW_MENU: &[MenuEntry] = &[
 
 const HELP_MENU: &[MenuEntry] = &[
     item("关于 NextNote", None, MenuCommand::About),
+    item("键位速查", None, MenuCommand::KeyRefs),
     item("打开日志目录", None, MenuCommand::OpenLogDir),
 ];
 
@@ -841,6 +844,7 @@ pub(super) fn execute(
                 });
             }
         }
+        MenuCommand::KeyRefs => crate::keyrefs::open(root, window, cx),
         MenuCommand::OpenLogDir => {
             crate::logging::reveal();
         }
