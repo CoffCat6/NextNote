@@ -383,8 +383,14 @@ fn main() {
         // 启动顺序骨架继承 nextmd：监视器 → 单实例 → 设置 → 键位 → 开窗
         watcher::init();
         if !single_instance::acquire() {
-            eprintln!("NextNote 已在运行（锁文件占用），本次启动退出");
+            if !selftest && !args.is_empty() {
+                single_instance::forward_args(&args);
+            }
+            eprintln!("NextNote 已在运行，已转发文件参数后退出");
             return;
+        }
+        if !selftest {
+            single_instance::start_listener();
         }
         let settings = Settings::load();
 
@@ -544,6 +550,7 @@ fn main() {
                     // 闭包里订阅会绑到尚不存在的实体上而静默失效）。
                     root.update(cx, |root, cx| {
                         root.open_initial(initial_tabs, initial_active, cx);
+                        root.start_inbox_poll(cx);
                         if git_panel::is_visible(root) {
                             git_panel::refresh(root, cx);
                         }
@@ -1726,6 +1733,27 @@ impl Root {
             self.nav_back.push(cur);
         }
         self.navigate_to_nav(target, window, cx);
+    }
+
+    fn start_inbox_poll(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                let batches = single_instance::drain_inbox();
+                if !batches.is_empty() {
+                    let _ = this.update(cx, |root, cx| {
+                        for batch in batches {
+                            for path in batch {
+                                root.open_path(path, cx);
+                            }
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     fn record_closed(&mut self, path: Option<PathBuf>) {
