@@ -36,12 +36,12 @@ impl CodeEditor {
         }
         let theme = self.theme;
         let query = cx.new(|cx| {
-            let mut input = TextInput::new("查找", cx);
+            let mut input = TextInput::new_compact("查找", cx);
             input.set_theme(theme, cx);
             input
         });
         let replacement = cx.new(|cx| {
-            let mut input = TextInput::new("替换为（留空即删除）", cx);
+            let mut input = TextInput::new_compact("替换为（留空即删除）", cx);
             input.set_theme(theme, cx);
             input
         });

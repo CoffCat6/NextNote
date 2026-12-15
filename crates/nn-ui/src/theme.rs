@@ -34,6 +34,8 @@ pub const FS_BODY: f32 = 12.0;
 pub const FS_EMPHASIS: f32 = 13.0;
 /// 字号：模态标题 / 关闭 ×。
 pub const FS_TITLE: f32 = 14.0;
+/// 字号：面板内紧凑输入框（TextInput compact 档）。
+pub const FS_COMPACT: f32 = 13.0;
 /// 字号：关于页标题（唯一大字号）。
 pub const FS_HERO: f32 = 20.0;
 

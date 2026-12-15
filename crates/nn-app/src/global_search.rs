@@ -90,22 +90,22 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
     }
     let theme = root.theme;
     let input = cx.new(|cx| {
-        let mut input = TextInput::new("搜索工作区…", cx);
+        let mut input = TextInput::new_compact("搜索工作区…", cx);
         input.set_theme(theme, cx);
         input
     });
     let replace_input = cx.new(|cx| {
-        let mut input = TextInput::new("替换为…", cx);
+        let mut input = TextInput::new_compact("替换为…", cx);
         input.set_theme(theme, cx);
         input
     });
     let include_input = cx.new(|cx| {
-        let mut input = TextInput::new("包含 glob（如 src/**/*.rs）", cx);
+        let mut input = TextInput::new_compact("包含 glob（如 src/**/*.rs）", cx);
         input.set_theme(theme, cx);
         input
     });
     let exclude_input = cx.new(|cx| {
-        let mut input = TextInput::new("排除 glob（如 **/*.lock）", cx);
+        let mut input = TextInput::new_compact("排除 glob（如 **/*.lock）", cx);
         input.set_theme(theme, cx);
         input
     });

@@ -56,7 +56,7 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
     let filtered = filter_items(&items, "");
     let theme = root.theme;
     let input = cx.new(|cx| {
-        let mut input = TextInput::new("输入文件名过滤…", cx);
+        let mut input = TextInput::new_compact("输入文件名过滤…", cx);
         input.set_theme(theme, cx);
         input
     });

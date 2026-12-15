@@ -135,7 +135,7 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
     let input2 = make_editor(&theme, &prefs, "", "input.txt", cx);
     let param = {
         cx.new(|cx| {
-            let mut field = TextInput::new("参数 / 子命令", cx);
+            let mut field = TextInput::new_compact("参数 / 子命令", cx);
             field.set_theme(theme, cx);
             field
         })

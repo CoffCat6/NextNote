@@ -84,7 +84,7 @@ impl Root {
         }
         let theme = self.theme;
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("过滤大纲…", cx);
+            let mut input = TextInput::new_compact("过滤大纲…", cx);
             input.set_theme(theme, cx);
             input
         });

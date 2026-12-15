@@ -64,6 +64,8 @@ pub struct TextInput {
     masked: bool,
     /// 解析后的完整主题（多主题注册表；由持同步方按设置与系统外观注入）。
     theme: crate::theme::Theme,
+    /// 紧凑档：面板内输入框用 13px / 行高 22 / 圆角 4。
+    compact: bool,
 }
 
 impl TextInput {
@@ -80,7 +82,15 @@ impl TextInput {
             is_selecting: false,
             masked: false,
             theme: crate::theme::theme_for(gpui::WindowAppearance::Light),
+            compact: false,
         }
+    }
+
+    /// 紧凑档输入框（面板/过滤栏用）：13px / 行高 22 / 圆角 4。
+    pub fn new_compact(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::new(placeholder, cx);
+        input.compact = true;
+        input
     }
 
     /// 注入解析后的主题（亮暗族按设置主题 id + 系统外观决定）。
@@ -485,6 +495,15 @@ impl Render for TextInput {
         let muted = rgb(theme.muted);
         let accent = rgb(theme.blue);
         let selection = rgba(theme.selection);
+        let (font_size, row_height, radius) = if self.compact {
+            (
+                crate::theme::FS_COMPACT,
+                crate::theme::BAR_THIN,
+                crate::theme::RADIUS_ROW,
+            )
+        } else {
+            (15.0, 24.0, 6.0)
+        };
 
         div()
             .flex()
@@ -514,12 +533,12 @@ impl Render for TextInput {
             .bg(bg)
             .border_1()
             .border_color(border)
-            .rounded_md()
-            .line_height(px(24.))
-            .text_size(px(15.))
+            .rounded(px(radius))
+            .line_height(px(row_height))
+            .text_size(px(font_size))
             .child(
                 div()
-                    .h(px(24. + 2. * 6.))
+                    .h(px(row_height + 2. * 6.))
                     .w_full()
                     .px(px(6.))
                     .child(TextElement {

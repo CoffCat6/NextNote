@@ -27,7 +27,7 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
         .map(|editor| editor.read(cx).line_col().0)
         .unwrap_or(1);
     let input = cx.new(|cx| {
-        let mut input = TextInput::new("行号，如 42", cx);
+        let mut input = TextInput::new_compact("行号，如 42", cx);
         input.set_theme(theme, cx);
         input.set_content(line.to_string(), cx);
         input

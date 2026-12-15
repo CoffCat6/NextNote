@@ -700,7 +700,7 @@ pub(super) fn open_rename_branch_prompt(
     let theme = root.theme;
     let initial = old.clone();
     let input = cx.new(move |cx| {
-        let mut input = TextInput::new("新分支名", cx);
+        let mut input = TextInput::new_compact("新分支名", cx);
         input.set_theme(theme, cx);
         input.set_content(initial, cx);
         input
@@ -721,7 +721,7 @@ pub(super) fn open_create_tag_prompt(
 ) {
     let theme = root.theme;
     let input = cx.new(move |cx| {
-        let mut input = TextInput::new("标签名", cx);
+        let mut input = TextInput::new_compact("标签名", cx);
         input.set_theme(theme, cx);
         input
     });
@@ -741,7 +741,7 @@ pub(super) fn open_create_annotated_tag_prompt(
 ) {
     let theme = root.theme;
     let input = cx.new(move |cx| {
-        let mut input = TextInput::new("标签名（同时作为注释）", cx);
+        let mut input = TextInput::new_compact("标签名（同时作为注释）", cx);
         input.set_theme(theme, cx);
         input
     });
@@ -763,7 +763,7 @@ pub(super) fn open_create_branch_at_prompt(
     let theme = root.theme;
     let initial = format!("branch-{}", &hash[..hash.len().min(7)]);
     let input = cx.new(move |cx| {
-        let mut input = TextInput::new("新分支名", cx);
+        let mut input = TextInput::new_compact("新分支名", cx);
         input.set_theme(theme, cx);
         input.set_content(initial, cx);
         input
@@ -1665,7 +1665,7 @@ fn ensure_branch_input(root: &mut Root, cx: &mut gpui::Context<Root>) {
     }
     let theme = root.theme;
     let input = cx.new(|cx| {
-        let mut input = TextInput::new("新分支名", cx);
+        let mut input = TextInput::new_compact("新分支名", cx);
         input.set_theme(theme, cx);
         input
     });
@@ -1713,7 +1713,7 @@ fn ensure_changes_filter(root: &mut Root, cx: &mut gpui::Context<Root>) {
     }
     let theme = root.theme;
     let input = cx.new(|cx| {
-        let mut input = TextInput::new("过滤文件…", cx);
+        let mut input = TextInput::new_compact("过滤文件…", cx);
         input.set_theme(theme, cx);
         input
     });
@@ -3612,7 +3612,7 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
 
     if !all.is_empty() && root.git_panel.history_filter.is_none() {
         let filter = cx.new(|cx| {
-            let mut input = TextInput::new("过滤提交（主题 / 作者 / 哈希）", cx);
+            let mut input = TextInput::new_compact("过滤提交（主题 / 作者 / 哈希）", cx);
             input.set_theme(theme, cx);
             input
         });
