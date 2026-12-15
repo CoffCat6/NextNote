@@ -44,6 +44,11 @@ pub fn move_home(doc: &TextDocument, sel: &mut Selection, extend: bool) {
     settled(sel, cursor::line_start(doc, sel.head), extend);
 }
 
+/// 智能 Home：缩进行首 ↔ 列 0 往返（见 [`cursor::smart_line_start`]）。
+pub fn move_smart_home(doc: &TextDocument, sel: &mut Selection, extend: bool) {
+    settled(sel, cursor::smart_line_start(doc, sel.head), extend);
+}
+
 pub fn move_end(doc: &TextDocument, sel: &mut Selection, extend: bool) {
     settled(sel, cursor::line_end(doc, sel.head), extend);
 }

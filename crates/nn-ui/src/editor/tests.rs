@@ -136,6 +136,18 @@ async fn delete_line_shortcut_removes_current_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn smart_home_toggles_between_indent_and_col0(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "    hello").await;
+    cx.simulate_keystrokes("end");
+    cx.simulate_keystrokes("home");
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_offset()), 4);
+    cx.simulate_keystrokes("home");
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_offset()), 0);
+    cx.simulate_keystrokes("home");
+    assert_eq!(editor.read_with(&cx, |e, _| e.cursor_offset()), 4);
+}
+
+#[gpui::test]
 async fn cjk_input_lands_as_whole_characters(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "").await;
     cx.simulate_input("你好");

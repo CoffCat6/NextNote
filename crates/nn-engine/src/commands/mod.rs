@@ -14,9 +14,9 @@ pub use editing::{
     SmartPairs, auto_indent, backspace, delete_forward, delete_line, delete_range,
     delete_word_left, delete_word_right, enter, indent_with, insert_smart_text, insert_text,
     move_document_end, move_document_start, move_down, move_end, move_home, move_left,
-    move_page_down, move_page_up, move_right, move_up, move_word_left, move_word_right,
-    outdent_with, paste, paste_rectangular, replace_range, select_all, select_line, selection_text,
-    settled, smart_backspace, toggle_line_comment,
+    move_page_down, move_page_up, move_right, move_smart_home, move_up, move_word_left,
+    move_word_right, outdent_with, paste, paste_rectangular, replace_range, select_all,
+    select_line, selection_text, settled, smart_backspace, toggle_line_comment,
 };
 pub use formatting::{
     CaseMode, dedupe_lines, duplicate_lines, move_lines_down, move_lines_up, remove_blank_lines,

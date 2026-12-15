@@ -141,6 +141,29 @@ pub fn line_start(doc: &TextDocument, offset: usize) -> usize {
     doc.line_start(doc.line_of(offset))
 }
 
+/// 智能 Home：在「行首缩进后第一个非空白」与「列 0」之间往返。
+///
+/// - 光标在缩进之后（正文中）→ 移到第一个非空白字符；
+/// - 光标在第一个非空白处 → 移到列 0；
+/// - 光标在列 0 → 移到第一个非空白处。
+///
+/// 无缩进行或空行退化为列 0。
+pub fn smart_line_start(doc: &TextDocument, offset: usize) -> usize {
+    let line = doc.line_of(offset.min(doc.len_bytes()));
+    let start = doc.line_start(line);
+    let end = doc.line_end(line);
+    let text = doc.text_slice(start..end);
+    let indent = text.len() - text.trim_start_matches([' ', '\t']).len();
+    let first = start + indent;
+    if offset > first {
+        first
+    } else if offset > start {
+        start
+    } else {
+        first
+    }
+}
+
 /// End：行内容末尾（不含换行）。
 pub fn line_end(doc: &TextDocument, offset: usize) -> usize {
     doc.line_end(doc.line_of(offset))
@@ -327,6 +350,23 @@ mod tests {
         // 空行没有可选的片段
         let empty = TextDocument::new("\n");
         assert_eq!(word_range(&empty, 0), None);
+    }
+
+    #[test]
+    fn smart_line_start_toggles_indent_and_col0() {
+        let d = TextDocument::new("    hi");
+        // 正文中 → 第一个非空白（offset 4）
+        assert_eq!(smart_line_start(&d, 6), 4);
+        // 已在第一个非空白 → 列 0
+        assert_eq!(smart_line_start(&d, 4), 0);
+        // 列 0 → 第一个非空白
+        assert_eq!(smart_line_start(&d, 0), 4);
+        // 无缩进行 → 列 0
+        let plain = TextDocument::new("hi");
+        assert_eq!(smart_line_start(&plain, 1), 0);
+        // 空行 → 列 0
+        let blank = TextDocument::new("\n");
+        assert_eq!(smart_line_start(&blank, 0), 0);
     }
 
     #[test]

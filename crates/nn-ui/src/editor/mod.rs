@@ -2483,7 +2483,12 @@ impl CodeEditor {
     }
 
     fn on_home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        commands::move_home(&self.doc, &mut self.sel, false);
+        let mut cursors = self.all_cursors();
+        for cursor in &mut cursors {
+            commands::move_smart_home(&self.doc, cursor, false);
+        }
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
         self.after_move(cx);
     }
 
@@ -2493,7 +2498,12 @@ impl CodeEditor {
     }
 
     fn on_select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
-        commands::move_home(&self.doc, &mut self.sel, true);
+        let mut cursors = self.all_cursors();
+        for cursor in &mut cursors {
+            commands::move_smart_home(&self.doc, cursor, true);
+        }
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
         self.after_move(cx);
     }
 
