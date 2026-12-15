@@ -97,6 +97,64 @@ const EN: &[(&str, &str)] = &[
     ("sidebar.files", "Files"),
     ("sidebar.outline", "Outline"),
     ("status.modified", "Modified"),
+    // 菜单项第一批（键即中文原文；ZH 表无需重复，zh_text 回落到键本身）
+    ("保存", "Save"),
+    ("编码…", "Encoding…"),
+    ("标题式大小写", "Title Case"),
+    ("侧边栏", "Sidebar"),
+    ("查找上一个", "Find Previous"),
+    ("查找下一个", "Find Next"),
+    ("长行标尺", "Ruler"),
+    ("撤销", "Undo"),
+    ("打开日志目录", "Open Log Folder"),
+    ("打开文件…", "Open File…"),
+    ("大纲", "Outline"),
+    ("导出为 HTML…", "Export as HTML…"),
+    ("反转行", "Reverse Lines"),
+    ("复制", "Copy"),
+    ("工具箱…", "Toolbox…"),
+    ("关于 NextNote", "About NextNote"),
+    ("换行符：CR", "Line Ending: CR"),
+    ("换行符：LF", "Line Ending: LF"),
+    ("键位速查", "Keyboard Shortcuts"),
+    ("交换窗格", "Swap Panes"),
+    ("空格缩进转 Tab", "Spaces to Tab"),
+    ("快速打开…", "Quick Open…"),
+    ("另存为…", "Save As…"),
+    ("粘贴", "Paste"),
+    ("切换行注释", "Toggle Line Comment"),
+    ("去重行", "Deduplicate Lines"),
+    ("全部保存", "Save All"),
+    ("全部展开", "Expand All"),
+    ("全部折叠", "Collapse All"),
+    ("全局搜索…", "Search Workspace…"),
+    ("全选", "Select All"),
+    ("删除空行", "Remove Empty Lines"),
+    ("上一个书签", "Previous Bookmark"),
+    ("设置…", "Settings…"),
+    ("缩略图", "Minimap"),
+    ("缩小字号", "Zoom Out"),
+    ("替换当前匹配", "Replace Current"),
+    ("跳转到行…", "Go to Line…"),
+    ("退出", "Quit"),
+    ("下一个书签", "Next Bookmark"),
+    ("新建标签", "New Tab"),
+    ("修剪行尾空白", "Trim Trailing Whitespace"),
+    ("语言模式…", "Language Mode…"),
+    ("展开当前区域", "Unfold Current"),
+    ("重做", "Redo"),
+    ("转为大写", "To Uppercase"),
+    ("转为小写", "To Lowercase"),
+    ("左右分屏", "Split Left/Right"),
+    ("查找", "Find"),
+    ("放大字号", "Zoom In"),
+    ("关闭标签", "Close Tab"),
+    ("剪切", "Cut"),
+    ("排序行", "Sort Lines"),
+    ("切换书签", "Toggle Bookmark"),
+    ("折叠当前区域", "Fold Current"),
+    ("最近文件", "Recent Files"),
+    ("Tab 缩进转空格", "Tab to Spaces"),
 ];
 
 #[cfg(test)]
@@ -123,6 +181,18 @@ mod tests {
         set_lang(Lang::En);
         assert_eq!(t("menu.file"), "File");
         assert_eq!(t("status.modified"), "Modified");
+        set_lang(Lang::Zh);
+    }
+
+    #[test]
+    fn migrated_menu_labels_translate() {
+        let _guard = serial();
+        set_lang(Lang::Zh);
+        assert_eq!(t("保存"), "保存");
+        set_lang(Lang::En);
+        assert_eq!(t("保存"), "Save");
+        assert_eq!(t("全部保存"), "Save All");
+        assert_eq!(t("最近文件"), "Recent Files");
         set_lang(Lang::Zh);
     }
 

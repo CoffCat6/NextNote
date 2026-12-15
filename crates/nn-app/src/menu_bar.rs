@@ -556,7 +556,7 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
         panel = panel.child(menu_row(
             theme,
             (kind.label(), index),
-            entry.label,
+            crate::i18n::t(entry.label),
             entry.shortcut,
             checked,
             entry.command,
