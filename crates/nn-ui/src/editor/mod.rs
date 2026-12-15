@@ -109,6 +109,7 @@ actions!(
         SelectDocumentEnd,
         SelectLine,
         SelectNextOccurrence,
+        SelectAllOccurrences,
         TransformUpper,
         TransformLower,
         TransformTitle,
@@ -1852,6 +1853,7 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_select_document_end))
             .on_action(cx.listener(Self::on_select_line))
             .on_action(cx.listener(Self::on_select_next_occurrence))
+            .on_action(cx.listener(Self::on_select_all_occurrences))
             .on_action(cx.listener(Self::on_transform_upper))
             .on_action(cx.listener(Self::on_transform_lower))
             .on_action(cx.listener(Self::on_transform_title))
@@ -2301,6 +2303,53 @@ impl CodeEditor {
     }
 
     /// Ctrl+D：无选区时选中光标所在词，再按一次把下一个相同文本加入多光标。
+    fn on_select_all_occurrences(
+        &mut self,
+        _: &SelectAllOccurrences,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 无选区时先选中光标处词；再把全部同词命中一次性变成多光标。
+        let text = if self.sel.is_empty() {
+            let Some(range) = cursor::word_range(&self.doc, self.sel.head) else {
+                return;
+            };
+            self.sel = Selection {
+                anchor: range.start,
+                head: range.end,
+            };
+            self.doc.text_slice(range)
+        } else {
+            self.doc.text_slice(self.sel.range())
+        };
+        if text.is_empty() {
+            return;
+        }
+        let opts = SearchOptions {
+            case_sensitive: true,
+            ..Default::default()
+        };
+        let mut cursors: Vec<Selection> =
+            nn_engine::search::find_all_with_search(&self.doc, &text, opts)
+                .into_iter()
+                .map(|range| Selection {
+                    anchor: range.start,
+                    head: range.end,
+                })
+                .collect();
+        if cursors.is_empty() {
+            self.after_move(cx);
+            return;
+        }
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
+        self.dedupe_cursors();
+        self.sync_desired_col();
+        self.unfold_cursor_if_hidden();
+        self.ensure_cursor_visible();
+        cx.notify();
+    }
+
     fn on_select_next_occurrence(
         &mut self,
         _: &SelectNextOccurrence,
@@ -2845,6 +2894,7 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("secondary-l", SelectLine, C),
         // 选中下一个相同词（首次按下选中光标处词）
         KeyBinding::new("secondary-d", SelectNextOccurrence, C),
+        KeyBinding::new("secondary-shift-l", SelectAllOccurrences, C),
         KeyBinding::new("shift-left", SelectLeft, C),
         KeyBinding::new("shift-right", SelectRight, C),
         KeyBinding::new("shift-up", SelectUp, C),

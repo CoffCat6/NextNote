@@ -156,6 +156,14 @@ async fn typing_bracket_wraps_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn select_all_occurrences_selects_every_match(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "foo bar foo baz foo").await;
+    cx.simulate_keystrokes("secondary-shift-l");
+    cx.simulate_input("x");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "x bar x baz x");
+}
+
+#[gpui::test]
 async fn multi_cursor_smart_pairs_each_cursor(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, " \n ").await;
     cx.simulate_keystrokes("secondary-alt-down");
