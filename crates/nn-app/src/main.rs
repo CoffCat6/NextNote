@@ -2636,6 +2636,16 @@ impl Root {
                                 root.swap_panes(window, cx);
                             }),
                         )
+                        .on_mouse_down(
+                            MouseButton::Middle,
+                            cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                if let Some(editor) = root.close_tab_by_id(tab_id, cx) {
+                                    editor.read(cx).focus(window);
+                                    root.sync_window_title(window, cx);
+                                }
+                            }),
+                        )
                         .when(pinned, |tab| {
                             tab.child(
                                 gpui::div()
@@ -2787,6 +2797,16 @@ impl Root {
                             root.swap_panes(window, cx);
                         }),
                     )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(editor) = root.close_tab_by_id(tab_id, cx) {
+                                editor.read(cx).focus(window);
+                                root.sync_window_title(window, cx);
+                            }
+                        }),
+                    )
                     .when(pinned, |tab| {
                         tab.child(
                             gpui::div()
@@ -2874,6 +2894,16 @@ impl Root {
                         cx.listener(move |root, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             tab_menu::open(root, index, event.position, window, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(editor) = root.close_tab_by_id(tab_id, cx) {
+                                editor.read(cx).focus(window);
+                                root.sync_window_title(window, cx);
+                            }
                         }),
                     )
                     .on_drag(TabDrag(index), |_, _, _, cx| cx.new(|_| TabDragGhost))
