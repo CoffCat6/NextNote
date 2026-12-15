@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use nn_git::{
-    BranchInfo, DiffFile, GitError, LogEntry, NumStat, RepoStatus, StashEntry, TagInfo, command,
-    parse_branches, parse_log, parse_numstat, parse_stash_list, parse_status_v2, parse_tags,
-    parse_unified_diff,
+    BranchInfo, DiffFile, GitError, LogEntry, MergeState, NumStat, RepoStatus, StashEntry, TagInfo,
+    command, parse_branches, parse_log, parse_numstat, parse_stash_list, parse_status_v2,
+    parse_tags, parse_unified_diff,
 };
 
 /// 一次刷新拿到的完整快照（仓库根 + 状态）。
@@ -100,6 +100,10 @@ pub trait GitWriter: Send + Sync {
     fn cherry_pick(&self, root: &Path, hash: &str) -> Result<(), GitError>;
     /// 还原提交（revert，创建反向提交）。
     fn revert(&self, root: &Path, hash: &str) -> Result<(), GitError>;
+    /// 继续多步操作（merge / rebase / cherry-pick / revert --continue）。
+    fn merge_state_continue(&self, root: &Path, state: MergeState) -> Result<(), GitError>;
+    /// 放弃多步操作（…--abort）。
+    fn merge_state_abort(&self, root: &Path, state: MergeState) -> Result<(), GitError>;
 }
 
 /// 系统 `git` CLI 实现。
@@ -119,7 +123,13 @@ impl GitClient for CliGitClient {
         }
         let repo_root = PathBuf::from(toplevel);
         let bytes = run_git(&command::argv_status(&repo_root), true)?;
-        let status = parse_status_v2(&bytes)?;
+        let mut status = parse_status_v2(&bytes)?;
+        // porcelain 只反映“有冲突的 merge”；无冲突的 rebase/cherry-pick/revert
+        // 需看 `.git` 结构，故用探测结果补齐（冲突 merge 也以探测为准）。
+        let detected = nn_git::detect_merge_state(&repo_root);
+        if detected.is_active() {
+            status.merge_state = detected;
+        }
         Ok(StatusSnapshot { repo_root, status })
     }
 }
@@ -439,6 +449,12 @@ impl GitWriter for CliGitClient {
     fn revert(&self, root: &Path, hash: &str) -> Result<(), GitError> {
         run_git(&command::argv_revert(root, hash), false).map(|_| ())
     }
+    fn merge_state_continue(&self, root: &Path, state: MergeState) -> Result<(), GitError> {
+        run_git(&command::argv_merge_state_continue(root, state), false).map(|_| ())
+    }
+    fn merge_state_abort(&self, root: &Path, state: MergeState) -> Result<(), GitError> {
+        run_git(&command::argv_merge_state_abort(root, state), false).map(|_| ())
+    }
 
     /// 检出任意 ref（分支 / 标签）。
     fn checkout(&self, root: &Path, name: &str) -> Result<(), GitError> {
@@ -581,6 +597,12 @@ impl GitWriter for FakeGitClient {
         Ok(())
     }
     fn fetch(&self, _root: &Path) -> Result<(), GitError> {
+        Ok(())
+    }
+    fn merge_state_continue(&self, _root: &Path, _state: MergeState) -> Result<(), GitError> {
+        Ok(())
+    }
+    fn merge_state_abort(&self, _root: &Path, _state: MergeState) -> Result<(), GitError> {
         Ok(())
     }
     fn pull(&self, _root: &Path) -> Result<(), GitError> {

@@ -23,4 +23,4 @@ pub use model::{
 };
 pub use numstat::{NumStat, parse_numstat};
 pub use stash::{StashEntry, parse_stash_list};
-pub use status::parse_status_v2;
+pub use status::{detect_merge_state, parse_status_v2};

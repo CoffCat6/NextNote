@@ -18,8 +18,8 @@ use nn_ui::text_input::TextInput;
 use nn_ui::{CodeEditor, DocumentMeta};
 
 use nn_git::{
-    BranchInfo, BranchStatus, DiffFile, FileEntry, LogEntry, NumStat, RepoStatus, TagInfo,
-    parse_unified_diff,
+    BranchInfo, BranchStatus, DiffFile, FileEntry, LogEntry, MergeState, NumStat, RepoStatus,
+    TagInfo, parse_unified_diff,
 };
 
 use crate::Root;
@@ -533,6 +533,10 @@ pub(super) enum GitAction {
     StashPop(String),
     StashDrop(String),
     AddToGitignore(Vec<String>),
+    /// 继续进行中的 merge / rebase / cherry-pick / revert。
+    MergeContinue(MergeState),
+    /// 放弃进行中的多步操作。
+    MergeAbort(MergeState),
 }
 
 impl GitAction {
@@ -562,7 +566,9 @@ impl GitAction {
             | GitAction::StashApply(_)
             | GitAction::StashPop(_)
             | GitAction::StashDrop(_)
-            | GitAction::AddToGitignore(_) => 0,
+            | GitAction::AddToGitignore(_)
+            | GitAction::MergeContinue(_)
+            | GitAction::MergeAbort(_) => 0,
         }
     }
 
@@ -600,6 +606,8 @@ impl GitAction {
                     format!("已添加 {} 条路径到 .gitignore", paths.len())
                 }
             }
+            GitAction::MergeContinue(_) => "已继续多步操作".into(),
+            GitAction::MergeAbort(_) => "已放弃多步操作".into(),
         }
     }
 }
@@ -773,6 +781,7 @@ pub(super) fn run_action(root: &mut Root, action: GitAction, cx: &mut gpui::Cont
             | GitAction::AmendCommit(_)
             | GitAction::CherryPick(_)
             | GitAction::Revert(_)
+            | GitAction::MergeContinue(_)
     );
     // 部分暂存会改变索引 → 完成后需要重取当前 diff 视图并清除行选择。
     let is_apply_hunk = matches!(action, GitAction::ApplyHunk { .. });
@@ -811,6 +820,8 @@ pub(super) fn run_action(root: &mut Root, action: GitAction, cx: &mut gpui::Cont
             GitAction::StashPop(selector) => writer.stash_pop(&repo_root, selector),
             GitAction::StashDrop(selector) => writer.stash_drop(&repo_root, selector),
             GitAction::AddToGitignore(paths) => writer.add_to_gitignore(&repo_root, paths),
+            GitAction::MergeContinue(state) => writer.merge_state_continue(&repo_root, *state),
+            GitAction::MergeAbort(state) => writer.merge_state_abort(&repo_root, *state),
         };
         let snapshot = client.refresh(&repo_root);
         let staged = browser.numstat(&repo_root, true).unwrap_or_default();
@@ -2085,16 +2096,53 @@ fn render_header(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div {
         .map(|status| status.merge_state)
         .filter(|state| state.is_active())
     {
-        left = left.child(
-            gpui::div()
-                .px_1()
-                .rounded(px(3.))
-                .bg(rgb(theme.body_bg))
-                .text_size(px(10.))
-                .text_color(rgb(theme.red))
-                .whitespace_nowrap()
-                .child(state.label()),
-        );
+        left = left
+            .child(
+                gpui::div()
+                    .px_1()
+                    .rounded(px(3.))
+                    .bg(rgb(theme.body_bg))
+                    .text_size(px(10.))
+                    .text_color(rgb(theme.red))
+                    .whitespace_nowrap()
+                    .child(state.label()),
+            )
+            .child(
+                gpui::div()
+                    .id("git-merge-continue")
+                    .px_1()
+                    .rounded(px(3.))
+                    .bg(rgb(theme.body_bg))
+                    .text_size(px(10.))
+                    .text_color(rgb(theme.blue))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            run_action(root, GitAction::MergeContinue(state), cx);
+                        }),
+                    )
+                    .child("继续"),
+            )
+            .child(
+                gpui::div()
+                    .id("git-merge-abort")
+                    .px_1()
+                    .rounded(px(3.))
+                    .bg(rgb(theme.body_bg))
+                    .text_size(px(10.))
+                    .text_color(rgb(theme.muted))
+                    .cursor(CursorStyle::PointingHand)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |root, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            run_action(root, GitAction::MergeAbort(state), cx);
+                        }),
+                    )
+                    .child("放弃"),
+            );
     }
 
     let mut right = gpui::div().flex().items_center().gap_1();

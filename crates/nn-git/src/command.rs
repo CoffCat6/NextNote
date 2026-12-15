@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::model::MergeState;
+
 /// 会劫持仓库 / 索引位置的变量；执行层必须对子进程 `env_remove` 它们，
 /// 防止从设置了这些变量的 shell（CI、别名、容器）启动时读写作用到错误仓库。
 pub const HIJACK_ENV_VARS: [&str; 4] = [
@@ -340,6 +342,25 @@ pub fn argv_switch_c(root: &Path, branch: &str) -> Vec<String> {
     extend(common(root), ["switch", "-c", branch])
 }
 
+/// 多步操作继续：按 MergeState 选 `merge/rebase/cherry-pick/revert --continue`。
+pub fn argv_merge_state_continue(root: &Path, state: MergeState) -> Vec<String> {
+    extend(common(root), [merge_state_subcommand(state), "--continue"])
+}
+
+/// 多步操作放弃：`…--abort`。
+pub fn argv_merge_state_abort(root: &Path, state: MergeState) -> Vec<String> {
+    extend(common(root), [merge_state_subcommand(state), "--abort"])
+}
+
+fn merge_state_subcommand(state: MergeState) -> &'static str {
+    match state {
+        MergeState::Rebase => "rebase",
+        MergeState::CherryPick => "cherry-pick",
+        MergeState::Revert => "revert",
+        _ => "merge",
+    }
+}
+
 /// 公共 argv 前缀：`git` + `-C <root>` + 关闭路径转义。
 fn common(root: &Path) -> Vec<String> {
     vec![
@@ -367,6 +388,18 @@ mod tests {
 
     fn root() -> &'static Path {
         Path::new("/tmp/example-repo")
+    }
+
+    #[test]
+    fn merge_state_continue_abort_builders() {
+        let c = argv_merge_state_continue(root(), MergeState::Rebase);
+        assert!(c.iter().any(|a| a == "rebase"));
+        assert!(c.iter().any(|a| a == "--continue"));
+        let a = argv_merge_state_abort(root(), MergeState::CherryPick);
+        assert!(a.iter().any(|a| a == "cherry-pick"));
+        assert!(a.iter().any(|a| a == "--abort"));
+        let m = argv_merge_state_abort(root(), MergeState::Merge);
+        assert!(m.iter().any(|a| a == "merge"));
     }
 
     #[test]

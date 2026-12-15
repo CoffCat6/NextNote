@@ -13,7 +13,7 @@
 //! ```
 //! 无 NUL 时按行解析（兼容不带 `-z` 的人工调用）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::error::GitError;
 use crate::model::{BranchStatus, FileEntry, MergeState, RepoStatus, StatusKind};
@@ -143,6 +143,51 @@ pub fn parse_status_v2(output: &[u8]) -> Result<RepoStatus, GitError> {
         merge_state,
         truncated: false,
     })
+}
+
+/// 探测工作区是否处于多步操作中（rebase / cherry-pick / revert / merge / bisect）。
+///
+/// porcelain 只能反映“有冲突的 merge”；无冲突的 rebase / cherry-pick / revert
+/// 需直接看 `.git` 结构，故本函数探测 `.git` 下的标记文件。
+pub fn detect_merge_state(root: &Path) -> MergeState {
+    let git_dir = resolve_git_dir(root);
+    if !git_dir.exists() {
+        return MergeState::None;
+    }
+    // rebase 优先（rebase 过程中可能同时存在 MERGE_HEAD）。
+    if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+        return MergeState::Rebase;
+    }
+    if git_dir.join("CHERRY_PICK_HEAD").exists() {
+        return MergeState::CherryPick;
+    }
+    if git_dir.join("REVERT_HEAD").exists() {
+        return MergeState::Revert;
+    }
+    if git_dir.join("MERGE_HEAD").exists() {
+        return MergeState::Merge;
+    }
+    if git_dir.join("BISECT_START").exists() {
+        return MergeState::Bisect;
+    }
+    MergeState::None
+}
+
+/// 解析 `.git` 目录：普通仓库是 `.git/`；worktree / submodule 可能是
+/// 内容为 `gitdir: <path>` 的文件。
+fn resolve_git_dir(root: &Path) -> PathBuf {
+    let dot_git = root.join(".git");
+    if dot_git.is_dir() {
+        return dot_git;
+    }
+    if dot_git.is_file()
+        && let Ok(content) = std::fs::read_to_string(&dot_git)
+        && let Some(rest) = content.trim().strip_prefix("gitdir:")
+    {
+        let p = PathBuf::from(rest.trim());
+        return if p.is_absolute() { p } else { root.join(p) };
+    }
+    dot_git
 }
 
 const STATUS_NUM_FIELDS: usize = 6; // sub + 5 个度量值
@@ -307,6 +352,32 @@ mod tests {
         assert_eq!(status.entries[0].worktree, Some(StatusKind::Unmerged));
         assert_eq!(status.entries[0].index, Some(StatusKind::Unmerged));
         assert!(status.merge_state.is_active());
+    }
+
+    #[test]
+    fn detect_merge_state_from_git_markers() {
+        let base = std::env::temp_dir().join(format!("nn-git-merge-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join(".git")).unwrap();
+
+        assert_eq!(detect_merge_state(&base), MergeState::None);
+
+        std::fs::write(base.join(".git/MERGE_HEAD"), "abc").unwrap();
+        assert_eq!(detect_merge_state(&base), MergeState::Merge);
+        std::fs::remove_file(base.join(".git/MERGE_HEAD")).unwrap();
+
+        std::fs::write(base.join(".git/CHERRY_PICK_HEAD"), "abc").unwrap();
+        assert_eq!(detect_merge_state(&base), MergeState::CherryPick);
+        std::fs::remove_file(base.join(".git/CHERRY_PICK_HEAD")).unwrap();
+
+        std::fs::write(base.join(".git/REVERT_HEAD"), "abc").unwrap();
+        assert_eq!(detect_merge_state(&base), MergeState::Revert);
+        std::fs::remove_file(base.join(".git/REVERT_HEAD")).unwrap();
+
+        std::fs::create_dir_all(base.join(".git/rebase-merge")).unwrap();
+        assert_eq!(detect_merge_state(&base), MergeState::Rebase);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
