@@ -85,6 +85,8 @@ pub trait GitWriter: Send + Sync {
     fn delete_branch(&self, root: &Path, branch: &str) -> Result<(), GitError>;
     fn rename_branch(&self, root: &Path, old: &str, new: &str) -> Result<(), GitError>;
     fn create_tag(&self, root: &Path, name: &str) -> Result<(), GitError>;
+    /// 新建注释标签（`git tag -a <name> -m <message>`）。
+    fn create_tag_annotated(&self, root: &Path, name: &str, message: &str) -> Result<(), GitError>;
     fn delete_tag(&self, root: &Path, name: &str) -> Result<(), GitError>;
     /// 获取远程更新（fetch）。
     fn fetch(&self, root: &Path) -> Result<(), GitError>;
@@ -421,6 +423,13 @@ impl GitWriter for CliGitClient {
     fn create_tag(&self, root: &Path, name: &str) -> Result<(), GitError> {
         run_git(&command::argv_tag_create(root, name), false).map(|_| ())
     }
+    fn create_tag_annotated(&self, root: &Path, name: &str, message: &str) -> Result<(), GitError> {
+        run_git(
+            &command::argv_tag_create_annotated(root, name, message),
+            false,
+        )
+        .map(|_| ())
+    }
 
     fn delete_tag(&self, root: &Path, name: &str) -> Result<(), GitError> {
         run_git(&command::argv_tag_delete(root, name), false).map(|_| ())
@@ -626,6 +635,14 @@ impl GitWriter for FakeGitClient {
         Ok(())
     }
     fn create_tag(&self, _root: &Path, _name: &str) -> Result<(), GitError> {
+        Ok(())
+    }
+    fn create_tag_annotated(
+        &self,
+        _root: &Path,
+        _name: &str,
+        _message: &str,
+    ) -> Result<(), GitError> {
         Ok(())
     }
     fn delete_tag(&self, _root: &Path, _name: &str) -> Result<(), GitError> {

@@ -346,6 +346,11 @@ pub fn argv_push_upstream(root: &Path, branch: &str) -> Vec<String> {
     extend(common(root), ["push", "-u", "origin", branch])
 }
 
+/// 新建注释标签（`git tag -a <name> -m <message>`）。
+pub fn argv_tag_create_annotated(root: &Path, name: &str, message: &str) -> Vec<String> {
+    extend(common(root), ["tag", "-a", name, "-m", message])
+}
+
 /// 新建轻量标签（`git tag <name>`）。
 pub fn argv_tag_create(root: &Path, name: &str) -> Vec<String> {
     extend(common(root), ["tag", name])
@@ -407,6 +412,15 @@ mod tests {
 
     fn root() -> &'static Path {
         Path::new("/tmp/example-repo")
+    }
+
+    #[test]
+    fn annotated_tag_builder_has_a_and_m() {
+        let argv = argv_tag_create_annotated(root(), "v1", "release");
+        assert!(argv.iter().any(|a| a == "-a"));
+        assert!(argv.iter().any(|a| a == "-m"));
+        assert!(argv.iter().any(|a| a == "v1"));
+        assert!(argv.iter().any(|a| a == "release"));
     }
 
     #[test]

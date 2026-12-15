@@ -18,6 +18,8 @@ pub struct BranchInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagInfo {
     pub name: String,
+    /// 注释标签（annotated tag，objecttype = `tag`）；轻量标签为 false。
+    pub annotated: bool,
 }
 
 /// 解析分支记录流。
@@ -67,8 +69,10 @@ pub fn parse_tags(output: &[u8]) -> Vec<TagInfo> {
             continue;
         };
         if !name.is_empty() {
+            let annotated = fields.next().is_some_and(|kind| kind.trim() == "tag");
             tags.push(TagInfo {
                 name: name.to_string(),
+                annotated,
             });
         }
     }
@@ -95,5 +99,19 @@ mod tests {
     #[test]
     fn empty_output_is_empty() {
         assert!(parse_branches(b"").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::parse_tags;
+
+    #[test]
+    fn parse_tags_marks_annotated_by_objecttype() {
+        let out = b"v1\x1ftag\x1ev2\x1fcommit\x1e";
+        let tags = parse_tags(out);
+        assert_eq!(tags.len(), 2);
+        assert!(tags[0].annotated, "objecttype=tag 视为注释标签");
+        assert!(!tags[1].annotated, "objecttype=commit 视为轻量标签");
     }
 }

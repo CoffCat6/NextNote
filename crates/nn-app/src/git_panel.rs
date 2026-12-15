@@ -515,6 +515,8 @@ pub(super) enum GitAction {
     RenameBranch(String, String),
     CheckoutTag(String),
     CreateTag(String),
+    /// 新建注释标签（名称 + 注释）。
+    CreateTagAnnotated(String, String),
     DeleteTag(String),
     Fetch,
     Pull,
@@ -559,6 +561,7 @@ impl GitAction {
             | GitAction::RenameBranch(_, _)
             | GitAction::CheckoutTag(_)
             | GitAction::CreateTag(_)
+            | GitAction::CreateTagAnnotated(_, _)
             | GitAction::DeleteTag(_)
             | GitAction::Fetch
             | GitAction::Pull
@@ -591,6 +594,7 @@ impl GitAction {
             GitAction::RenameBranch(_, new) => format!("已重命名为 {new}"),
             GitAction::CheckoutTag(name) => format!("已检出标签 {name}"),
             GitAction::CreateTag(name) => format!("已新建标签 {name}"),
+            GitAction::CreateTagAnnotated(name, _) => format!("已新建注释标签 {name}"),
             GitAction::DeleteTag(name) => format!("已删除标签 {name}"),
             GitAction::Fetch => "已获取远程更新".into(),
             GitAction::Pull => "已拉取远程更新".into(),
@@ -648,6 +652,8 @@ pub(super) struct GitConfirmState {
 pub(super) enum GitPromptKind {
     RenameBranch(String),
     CreateTag,
+    /// 新建注释标签（单行输入作为标签名，注释取同名）。
+    CreateTagAnnotated,
     CreateBranchAt(String),
 }
 
@@ -725,6 +731,26 @@ pub(super) fn open_create_tag_prompt(
     cx.notify();
 }
 
+/// 打开「新建注释标签」提示弹窗（名称即注释）。
+pub(super) fn open_create_annotated_tag_prompt(
+    root: &mut Root,
+    window: &mut Window,
+    cx: &mut gpui::Context<Root>,
+) {
+    let theme = root.theme;
+    let input = cx.new(move |cx| {
+        let mut input = TextInput::new("标签名（同时作为注释）", cx);
+        input.set_theme(theme, cx);
+        input
+    });
+    input.read(cx).focus(window);
+    root.git_prompt = Some(GitPromptState {
+        kind: GitPromptKind::CreateTagAnnotated,
+        input,
+    });
+    cx.notify();
+}
+
 /// 打开「从此提交建分支」提示弹窗（预填建议分支名）。
 pub(super) fn open_create_branch_at_prompt(
     root: &mut Root,
@@ -784,7 +810,10 @@ pub(super) fn run_action(root: &mut Root, action: GitAction, cx: &mut gpui::Cont
             | GitAction::RenameBranch(_, _)
     );
     // 标签增删：菜单保持打开，重新拉取分支 + 标签列表以即时反映。
-    let refreshes_tags = matches!(action, GitAction::CreateTag(_) | GitAction::DeleteTag(_));
+    let refreshes_tags = matches!(
+        action,
+        GitAction::CreateTag(_) | GitAction::CreateTagAnnotated(_, _) | GitAction::DeleteTag(_)
+    );
     // 会新增/改写提交的操作：成功后历史缓存必须失效（否则「最近提交」看不到刚提交的那一条）。
     let refreshes_log = matches!(
         action,
@@ -810,6 +839,9 @@ pub(super) fn run_action(root: &mut Root, action: GitAction, cx: &mut gpui::Cont
             GitAction::RenameBranch(old, new) => writer.rename_branch(&repo_root, old, new),
             GitAction::CheckoutTag(name) => writer.checkout(&repo_root, name),
             GitAction::CreateTag(name) => writer.create_tag(&repo_root, name),
+            GitAction::CreateTagAnnotated(name, message) => {
+                writer.create_tag_annotated(&repo_root, name, message)
+            }
             GitAction::DeleteTag(name) => writer.delete_tag(&repo_root, name),
             GitAction::Fetch => writer.fetch(&repo_root),
             GitAction::Pull => writer.pull(&repo_root),
@@ -2504,6 +2536,24 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
                         cx.listener(|root, _, window, cx| {
                             open_create_tag_prompt(root, window, cx);
                         }),
+                    )
+                    .child(" ")
+                    .child(
+                        gpui::div()
+                            .id("git-tag-create-annotated")
+                            .px_1()
+                            .text_size(px(10.))
+                            .text_color(rgb(theme.blue))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.text_color(rgb(theme.fg)))
+                            .child("+ 注释")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|root, _, window, cx| {
+                                    cx.stop_propagation();
+                                    open_create_annotated_tag_prompt(root, window, cx);
+                                }),
+                            ),
                     ),
             ),
     );
@@ -2534,6 +2584,7 @@ fn render_branch_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::An
                     .hover(|style| style.bg(rgb(theme.surface)))
                     .child(" ")
                     .child(tag.name.clone())
+                    .child(if tag.annotated { "·注释" } else { "" })
                     .child(
                         gpui::div()
                             .id(ElementId::Name(
@@ -4992,6 +5043,7 @@ pub(super) fn render_prompt(root: &mut Root, cx: &mut gpui::Context<Root>) -> Op
     let title = match &kind {
         GitPromptKind::RenameBranch(old) => format!("重命名分支 {old}"),
         GitPromptKind::CreateTag => "新建标签".to_string(),
+        GitPromptKind::CreateTagAnnotated => "新建注释标签".to_string(),
         GitPromptKind::CreateBranchAt(hash) => format!("从此提交建分支（{hash}）"),
     };
     let input_for_ok = input.clone();
@@ -5072,6 +5124,18 @@ pub(super) fn render_prompt(root: &mut Root, cx: &mut gpui::Context<Root>) -> Op
                                         }
                                         root.git_prompt = None;
                                         run_action(root, GitAction::CreateTag(name), cx);
+                                    }
+                                    GitPromptKind::CreateTagAnnotated => {
+                                        if !is_valid_branch_name(&name) {
+                                            return;
+                                        }
+                                        let message = name.clone();
+                                        root.git_prompt = None;
+                                        run_action(
+                                            root,
+                                            GitAction::CreateTagAnnotated(name, message),
+                                            cx,
+                                        );
                                     }
                                     GitPromptKind::CreateBranchAt(hash) => {
                                         if !is_valid_branch_name(&name) {
