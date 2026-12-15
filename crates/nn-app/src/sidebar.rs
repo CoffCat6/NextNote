@@ -94,6 +94,12 @@ struct SidebarDrag;
 /// 拖拽调宽时的空预览（尺寸为 0，不遮挡界面）。
 struct DragGhost;
 
+/// 文件树拖拽载荷：被拖动的文件/目录（多选时为整批）。
+#[derive(Clone)]
+struct FileDrag {
+    paths: Vec<PathBuf>,
+}
+
 impl gpui::Render for DragGhost {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         gpui::div().size(px(0.))
@@ -360,6 +366,40 @@ fn delete_path(path: &Path) -> std::io::Result<()> {
         std::fs::remove_dir_all(path)
     } else {
         std::fs::remove_file(path)
+    }
+}
+
+/// 把文件移动到目标目录，返回最终路径（重名自动避让；跨设备复制后删除）。
+fn move_into_dir(src: &Path, dest_dir: &Path) -> std::io::Result<PathBuf> {
+    let Some(name) = src.file_name() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "缺少文件名",
+        ));
+    };
+    let mut target = dest_dir.join(name);
+    let mut n = 1;
+    while target.exists() && n < 1000 {
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ext = src
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        target = dest_dir.join(format!("{stem}({n}){ext}"));
+        n += 1;
+    }
+    match std::fs::rename(src, &target) {
+        Ok(()) => Ok(target),
+        Err(_) if src.is_file() => {
+            // 跨设备：复制后删除源文件（目录跨设备暂不支持）。
+            std::fs::copy(src, &target)?;
+            std::fs::remove_file(src)?;
+            Ok(target)
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -1354,6 +1394,19 @@ fn row_element(
     let is_active = !row.is_dir && active == Some(row.path.as_path());
     let is_selected = root.sidebar.selected.as_deref() == Some(row.path.as_path());
     let is_multi = root.sidebar.focus_paths.contains(&row.path);
+    let entity = cx.entity().downgrade();
+    let drag_paths: Vec<PathBuf> = if root.sidebar.focus_paths.contains(&row.path) {
+        let mut paths: Vec<PathBuf> = root.sidebar.focus_paths.iter().cloned().collect();
+        paths.sort();
+        paths
+    } else {
+        vec![row.path.clone()]
+    };
+    let drop_dest = if row.is_dir {
+        row.path.clone()
+    } else {
+        row.path.parent().map(Path::to_path_buf).unwrap_or_default()
+    };
     let expanded = row.is_dir && root.sidebar.expanded.contains(&row.path);
     let icon = if row.is_dir {
         if expanded { "▾" } else { "▸" }
@@ -1433,6 +1486,16 @@ fn row_element(
                 cx.notify();
             }),
         )
+        .on_drag(FileDrag { paths: drag_paths }, |_, _, _, cx| {
+            cx.new(|_| DragGhost)
+        })
+        .on_drop::<FileDrag>(move |drag: &FileDrag, _window, cx| {
+            if let Some(entity) = entity.upgrade() {
+                let paths = drag.paths.clone();
+                let dest = drop_dest.clone();
+                entity.update(cx, |root, cx| root.move_paths_into(paths, dest, cx));
+            }
+        })
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |root, event: &MouseDownEvent, window, cx| {
@@ -1756,6 +1819,36 @@ impl Root {
         }
     }
 
+    /// 把拖动的文件/目录移动到目标目录（同目录/拖进自身子目录跳过）。
+    fn move_paths_into(
+        &mut self,
+        paths: Vec<PathBuf>,
+        dest_dir: PathBuf,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if !dest_dir.is_dir() {
+            return;
+        }
+        let mut moved = 0usize;
+        for src in paths {
+            if src.parent() == Some(dest_dir.as_path()) {
+                continue;
+            }
+            if src.is_dir() && dest_dir.starts_with(&src) {
+                continue;
+            }
+            if let Ok(target) = move_into_dir(&src, &dest_dir) {
+                self.remap_open_paths(&src, &target, cx);
+                moved += 1;
+            }
+        }
+        if moved > 0 {
+            self.sidebar.refresh();
+            self.toast(format!("已移动 {moved} 项"), crate::ToastKind::Success, cx);
+        }
+        cx.notify();
+    }
+
     fn sidebar_status(&self, message: impl Into<String>, cx: &mut gpui::Context<Self>) {
         if let Some(editor) = self.active_editor() {
             editor.update(cx, |editor, cx| editor.set_status(message, cx));
@@ -1944,6 +2037,25 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_into_dir_moves_file_and_avoids_conflict() {
+        let base = std::env::temp_dir().join(format!("nn-sidebar-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("sub")).unwrap();
+        std::fs::write(base.join("a.txt"), "1").unwrap();
+        std::fs::write(base.join("sub/a.txt"), "old").unwrap();
+
+        let target = move_into_dir(&base.join("a.txt"), &base.join("sub")).unwrap();
+        assert!(!base.join("a.txt").exists(), "源文件应被移走");
+        assert!(target.exists());
+        assert_eq!(
+            target.file_name().unwrap().to_string_lossy(),
+            "a(1).txt",
+            "重名应自动避让"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn visible_index_locates_paths_in_order() {
