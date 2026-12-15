@@ -537,7 +537,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .flex()
         .items_center()
         .gap_1()
-        .h(px(30.))
+        .h(px(nn_ui::theme::BAR_HEADER))
         .px_2()
         .border_b_1()
         .border_color(rgb(theme.overlay))

@@ -12,6 +12,72 @@
 
 use gpui::WindowAppearance;
 
+// ---- 视觉统一 token（跨 crate 共用；调用点不得再写裸魔法数）----
+/// 圆角：圆点 / 滑块。
+pub const RADIUS_DOT: f32 = 2.0;
+/// 圆角：列表行 / 菜单条目 / chip / 小按钮 / 输入框。
+pub const RADIUS_ROW: f32 = 4.0;
+/// 圆角：上下文菜单 / 浮层小卡片。
+pub const RADIUS_MENU: f32 = 6.0;
+/// 圆角：模态与浮层卡片（唯一模态档）。
+pub const RADIUS_CARD: f32 = 8.0;
+/// 圆角：关于页大徽标等唯一 hero 特例，其余场景禁用。
+pub const RADIUS_HERO: f32 = 12.0;
+
+/// 字号：快捷键 / chip / 弱提示。
+pub const FS_CAPTION: f32 = 10.0;
+/// 字号：空态 / 分区标题 / 面板正文 / 警示文案。
+pub const FS_LABEL: f32 = 11.0;
+/// 字号：列表主文本 / 菜单条目 / 按钮。
+pub const FS_BODY: f32 = 12.0;
+/// 字号：列表强调文本（仅历史提交主题）。
+pub const FS_EMPHASIS: f32 = 13.0;
+/// 字号：模态标题 / 关闭 ×。
+pub const FS_TITLE: f32 = 14.0;
+/// 字号：关于页标题（唯一大字号）。
+pub const FS_HERO: f32 = 20.0;
+
+/// 横条高度：面包屑 / 状态栏。
+pub const BAR_THIN: f32 = 22.0;
+/// 横条高度：菜单栏 / 文件树头部。
+pub const BAR_HEADER: f32 = 28.0;
+/// 横条高度：标签条。
+pub const BAR_TAB: f32 = 32.0;
+
+/// 结果类浮层距窗口顶部的对齐距离。
+pub const MODAL_TOP: f32 = 64.0;
+/// 上下文菜单统一宽度。
+pub const MENU_W: f32 = 200.0;
+/// 菜单 / 列表行高。
+pub const ROW_H: f32 = 26.0;
+/// 图标按钮边长。
+pub const ICON_BTN: f32 = 22.0;
+
+/// 实心强调色按钮上的前景色：按对比度在白 / 近黑之间取更高者。
+///
+/// 亮色族的强调色偏浅，直接写主题 `bg` 会对比不足（如 Rose Pine Dawn
+/// 的蓝底白字约 3.1:1），因此按 WCAG 相对亮度就地选择。
+pub fn on_accent(accent: u32) -> u32 {
+    fn lin(c: f32) -> f32 {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    let r = lin(((accent >> 16) & 0xff) as f32 / 255.0);
+    let g = lin(((accent >> 8) & 0xff) as f32 / 255.0);
+    let b = lin((accent & 0xff) as f32 / 255.0);
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let contrast_white = 1.05 / (lum + 0.05);
+    let contrast_black = (lum + 0.05) / 0.05;
+    if contrast_white >= contrast_black {
+        0xffffff
+    } else {
+        0x111111
+    }
+}
+
 /// 语义色 token 集。
 /// - 纯色 token 为 `0x00RRGGBB`，经 `gpui::rgb()` 使用；
 /// - 半透明阴影/遮罩/高亮 token 为 `0xRRGGBBAA`，经 `rgba()` 使用。
@@ -804,5 +870,17 @@ mod tests {
                 assert!(t.bg > t.surface, "{} 层次失序", entry.name);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    #[test]
+    fn on_accent_prefers_readable_contrast() {
+        assert_eq!(on_accent(0x1e66f5), 0xffffff, "深蓝底用白字");
+        assert_eq!(on_accent(0xebcb8b), 0x111111, "浅黄底用深字");
+        assert_eq!(on_accent(0x8fa1b3), 0x111111, "浅蓝底用深字");
     }
 }

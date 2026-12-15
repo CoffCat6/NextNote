@@ -117,7 +117,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
         .id("goto-line")
         .key_context("GoToLine")
         .w(px(340.))
-        .p_3()
+        .p_4()
         .rounded(px(8.))
         .bg(rgb(theme.surface))
         .border_1()

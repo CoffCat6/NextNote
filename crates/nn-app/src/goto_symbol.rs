@@ -285,6 +285,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                 } else {
                     theme.surface
                 }))
+                .hover(|style| style.bg(rgb(theme.body_bg)))
                 .cursor(CursorStyle::PointingHand)
                 .on_mouse_down(
                     MouseButton::Left,
@@ -341,7 +342,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
             cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
         )
         .child(
-            gpui::div().p_2().child(state.input.clone()).child(
+            gpui::div().p_4().child(state.input.clone()).child(
                 gpui::div()
                     .pt_1()
                     .text_size(px(10.))

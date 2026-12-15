@@ -3333,6 +3333,7 @@ impl Root {
                             .px_1()
                             .text_color(rgb(theme.muted))
                             .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(rgb(theme.body_bg)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |root, _: &MouseDownEvent, window, cx| {
@@ -3442,6 +3443,7 @@ impl Root {
                             .px_1()
                             .text_color(rgb(theme.muted))
                             .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(rgb(theme.body_bg)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |root, _: &MouseDownEvent, window, cx| {
@@ -4272,12 +4274,12 @@ impl Root {
             None => gpui::div().flex_none(),
         };
         gpui::div()
-            .h(px(24.))
+            .h(px(nn_ui::theme::BAR_THIN))
             .px_2()
             .bg(rgb(theme.surface))
             .flex()
             .items_center()
-            .gap_3()
+            .gap_2()
             .border_t_1()
             .border_color(rgb(theme.overlay))
             .child(left)

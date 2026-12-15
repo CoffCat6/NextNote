@@ -115,7 +115,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<AnyEle
     for (group, items) in GROUPS {
         body = body.child(
             gpui::div()
-                .text_size(px(12.))
+                .text_size(px(nn_ui::theme::FS_LABEL))
                 .text_color(rgb(theme.blue))
                 .child((*group).to_string()),
         );
@@ -125,9 +125,9 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<AnyEle
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_2()
-                    .py(px(2.))
-                    .rounded(px(3.))
+                    .px_3()
+                    .py_1()
+                    .rounded(px(nn_ui::theme::RADIUS_ROW))
                     .hover(|style| style.bg(rgb(theme.body_bg)))
                     .text_size(px(11.))
                     .text_color(rgb(theme.fg))
@@ -145,7 +145,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<AnyEle
         .w(px(560.))
         .h(relative(0.85))
         .p_4()
-        .rounded(px(10.))
+        .rounded(px(nn_ui::theme::RADIUS_CARD))
         .bg(rgb(theme.surface))
         .border_1()
         .border_color(rgb(theme.overlay))

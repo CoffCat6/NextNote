@@ -880,6 +880,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                 } else {
                     theme.surface
                 }))
+                .hover(|style| style.bg(rgb(theme.body_bg)))
                 .border_l_2()
                 .border_color(rgb(if selected { theme.blue } else { theme.surface }))
                 .cursor(CursorStyle::PointingHand)
@@ -967,7 +968,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
         )
         .child(
             gpui::div()
-                .p_2()
+                .p_4()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -989,9 +990,9 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                         .child(
                             gpui::div()
                                 .id("gs-replace-all")
-                                .px_2()
-                                .py(px(2.))
-                                .rounded(px(3.))
+                                .px_3()
+                                .py_1()
+                                .rounded(px(nn_ui::theme::RADIUS_ROW))
                                 .border_1()
                                 .border_color(rgb(theme.overlay))
                                 .bg(rgb(if state.confirm_replace {
@@ -999,9 +1000,9 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                                 } else {
                                     theme.body_bg
                                 }))
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .text_color(rgb(if state.confirm_replace {
-                                    theme.bg
+                                    nn_ui::theme::on_accent(theme.red)
                                 } else {
                                     theme.fg
                                 }))

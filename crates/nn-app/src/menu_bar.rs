@@ -593,7 +593,7 @@ fn menu_row(
         .id(id)
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap_2()
         .px_2()
         .py_1()
         .rounded(px(3.))

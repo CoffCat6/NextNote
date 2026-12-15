@@ -64,7 +64,7 @@ pub(super) fn render(
         .justify_between()
         .child(
             gpui::div()
-                .text_size(px(15.))
+                .text_size(px(nn_ui::theme::FS_TITLE))
                 .text_color(rgb(theme.fg))
                 .child("设置"),
         )
@@ -195,7 +195,7 @@ pub(super) fn render(
         .h(relative(0.9))
         .max_h(px(760.))
         .p_4()
-        .rounded(px(10.))
+        .rounded(px(nn_ui::theme::RADIUS_CARD))
         .bg(rgb(theme.surface))
         .border_1()
         .border_color(rgb(theme.overlay))
@@ -737,7 +737,7 @@ fn step_button(theme: Theme, label: &'static str) -> gpui::Div {
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(3.))
+        .rounded(px(nn_ui::theme::RADIUS_ROW))
         .border_1()
         .border_color(rgb(theme.overlay))
         .bg(rgb(theme.body_bg))
