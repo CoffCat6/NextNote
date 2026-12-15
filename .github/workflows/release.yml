@@ -49,6 +49,12 @@ jobs:
       - name: Build AppImage
         run: ./scripts/package-appimage.sh
 
+      - name: Checksums (Linux)
+        run: |
+          sha256sum target/debian/*.deb \
+                    target/rpm/RPMS/x86_64/*.rpm \
+                    target/nextnote-*-x86_64.AppImage > target/SHA256SUMS-linux.txt
+
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
@@ -56,6 +62,7 @@ jobs:
             target/debian/*.deb
             target/rpm/RPMS/x86_64/*.rpm
             target/nextnote-*-x86_64.AppImage
+            target/SHA256SUMS-linux.txt
 
   macos:
     runs-on: macos-latest
@@ -71,10 +78,15 @@ jobs:
       - name: Build universal .app
         run: ./scripts/package-macos.sh
 
+      - name: Checksums (macOS)
+        run: shasum -a 256 target/NextNote-*.app.tar.gz > target/SHA256SUMS-macos.txt
+
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
-          files: target/NextNote-*.app.tar.gz
+          files: |
+            target/NextNote-*.app.tar.gz
+            target/SHA256SUMS-macos.txt
 
   windows:
     runs-on: windows-latest
@@ -89,7 +101,16 @@ jobs:
         shell: pwsh
         run: ./scripts/package-windows.ps1
 
+      - name: Checksums (Windows)
+        shell: pwsh
+        run: |
+          Get-FileHash target/nextnote-*-windows-x64.zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Out-File target/SHA256SUMS-windows.txt
+
       - name: Upload to release
         uses: softprops/action-gh-release@v2
         with:
-          files: target/nextnote-*-windows-x64.zip
+          files: |
+            target/nextnote-*-windows-x64.zip
+            target/SHA256SUMS-windows.txt
