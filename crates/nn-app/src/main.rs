@@ -403,6 +403,7 @@ fn main() {
         cx.bind_keys(goto_line_keybindings());
         cx.bind_keys(global_search_keybindings());
         cx.bind_keys(text_input_keybindings());
+        apply_keybinding_overrides(cx);
 
         let session = (!selftest && settings.restore_session)
             .then(storage::load_session)
@@ -751,6 +752,72 @@ fn main() {
 }
 
 /// 应用级键位（上下文 `Root`，编辑器聚焦时作为祖先上下文同样生效）。
+/// 把 `config_dir/keybindings.json` 里的用户覆盖应用到应用级（Root 上下文）动作。
+///
+/// 格式：`[{"keys": "ctrl-shift-u", "action": "save"}]`。按键字符串交给 gpui 解析。
+/// 采用「叠加」策略（在默认键位之后追加）；同一按键在文件中重复则跳过并告警，
+/// 未知动作名忽略并告警，JSON 损坏则整体忽略——任何情况下都不 panic、不影响启动。
+fn apply_keybinding_overrides(cx: &mut App) {
+    let path = nn_platform::config_dir().join("keybindings.json");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&text) else {
+        tracing::warn!("keybindings.json 解析失败，已忽略");
+        return;
+    };
+    const C: Option<&str> = Some("Root");
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out: Vec<KeyBinding> = Vec::new();
+    for entry in &entries {
+        let (Some(keys), Some(action)) = (
+            entry.get("keys").and_then(|v| v.as_str()),
+            entry.get("action").and_then(|v| v.as_str()),
+        ) else {
+            continue;
+        };
+        if !seen.insert(keys.to_lowercase()) {
+            tracing::warn!(keys, "keybindings.json 中重复按键，已跳过");
+            continue;
+        }
+        match app_action_binding(keys, action, C) {
+            Some(binding) => out.push(binding),
+            None => tracing::warn!(action, "keybindings.json 中未知动作，已跳过"),
+        }
+    }
+    if !out.is_empty() {
+        let count = out.len();
+        cx.bind_keys(out);
+        tracing::info!(count, "已应用 keybindings.json 覆盖");
+    }
+}
+
+/// 动作名 → 应用级动作绑定（仅 Root 上下文；便于单测）。
+fn app_action_binding(keys: &str, action: &str, ctx: Option<&str>) -> Option<KeyBinding> {
+    let binding = match action {
+        "new_tab" => KeyBinding::new(keys, NewTab, ctx),
+        "close_tab" => KeyBinding::new(keys, CloseTab, ctx),
+        "save" => KeyBinding::new(keys, SaveActive, ctx),
+        "save_all" => KeyBinding::new(keys, SaveAll, ctx),
+        "save_as" => KeyBinding::new(keys, SaveAs, ctx),
+        "reopen_closed" => KeyBinding::new(keys, ReopenClosedTab, ctx),
+        "nav_back" => KeyBinding::new(keys, NavBack, ctx),
+        "nav_forward" => KeyBinding::new(keys, NavForward, ctx),
+        "command_palette" => KeyBinding::new(keys, CommandPalette, ctx),
+        "goto_symbol" => KeyBinding::new(keys, GotoSymbol, ctx),
+        "quick_open" => KeyBinding::new(keys, QuickOpen, ctx),
+        "global_search" => KeyBinding::new(keys, GlobalSearch, ctx),
+        "toggle_toolbox" => KeyBinding::new(keys, ToggleToolbox, ctx),
+        "toggle_git_panel" => KeyBinding::new(keys, ToggleGitPanel, ctx),
+        "toggle_settings" => KeyBinding::new(keys, ToggleSettings, ctx),
+        "zoom_in" => KeyBinding::new(keys, ZoomIn, ctx),
+        "zoom_out" => KeyBinding::new(keys, ZoomOut, ctx),
+        "quit" => KeyBinding::new(keys, QuitApp, ctx),
+        _ => return None,
+    };
+    Some(binding)
+}
+
 fn app_keybindings() -> Vec<KeyBinding> {
     const C: Option<&str> = Some("Root");
     vec![
@@ -4883,6 +4950,13 @@ fn demo() -> LoadedFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keybinding_override_action_lookup() {
+        assert!(app_action_binding("secondary-shift-u", "save", Some("Root")).is_some());
+        assert!(app_action_binding("secondary-shift-u", "command_palette", Some("Root")).is_some());
+        assert!(app_action_binding("secondary-shift-u", "no_such_action", Some("Root")).is_none());
+    }
 
     #[test]
     fn recovered_snapshot_prefers_saved_encoding_and_eol() {
