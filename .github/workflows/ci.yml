@@ -122,3 +122,36 @@ jobs:
         with:
           name: selftest-report
           path: target/selftest-report.txt
+
+  # 纯逻辑性能基准：确保 bench 可编译可跑，并留存结果供对比。
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libfontconfig1-dev libfreetype-dev \
+            libvulkan-dev libwayland-dev libx11-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run pure-logic benchmarks
+        run: |
+          cargo bench -p nn-core --bench core_bench | tee target/bench-core.txt
+          cargo bench -p nn-engine --bench editor_bench | tee target/bench-engine.txt
+
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: |
+            target/bench-core.txt
+            target/bench-engine.txt
