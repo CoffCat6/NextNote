@@ -22,6 +22,7 @@ mod git_client;
 mod git_panel;
 mod global_search;
 mod goto_line;
+mod goto_symbol;
 mod i18n;
 mod language_picker;
 mod logging;
@@ -79,6 +80,9 @@ actions!(
         CommandPalette,
         CommandPaletteAccept,
         CommandPaletteCancel,
+        GotoSymbol,
+        GotoSymbolAccept,
+        GotoSymbolCancel,
         QuickOpen,
         QuickOpenAccept,
         QuickOpenCancel,
@@ -312,6 +316,8 @@ struct Root {
     language_picker: Option<language_picker::LanguagePickerState>,
     /// 命令面板（`Ctrl+Shift+P`）。
     command_palette: Option<command_palette::CommandPaletteState>,
+    /// Go to Symbol（`Ctrl+T`）。
+    goto_symbol: Option<goto_symbol::GotoSymbolState>,
     /// 文件树侧栏（数据与展开状态）。
     sidebar: sidebar::SidebarState,
     /// 右侧 Git 面板（状态 / 刷新 / 调宽）。
@@ -386,6 +392,7 @@ fn main() {
         cx.bind_keys(app_keybindings());
         cx.bind_keys(quick_open_keybindings());
         cx.bind_keys(command_palette_keybindings());
+        cx.bind_keys(goto_symbol_keybindings());
         cx.bind_keys(sidebar_prompt_keybindings());
         cx.bind_keys(goto_line_keybindings());
         cx.bind_keys(global_search_keybindings());
@@ -511,6 +518,7 @@ fn main() {
                         encoding_picker: None,
                         language_picker: None,
                         command_palette: None,
+                        goto_symbol: None,
                         sidebar: sidebar::SidebarState::new(workspace_root.clone(), sidebar_width),
                         git_panel: git_panel::GitPanelState::new(),
                         sidebar_open,
@@ -751,6 +759,7 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-comma", ToggleSettings, C),
         KeyBinding::new("secondary-p", QuickOpen, C),
         KeyBinding::new("secondary-shift-p", CommandPalette, C),
+        KeyBinding::new("secondary-t", GotoSymbol, C),
         KeyBinding::new("secondary-g", GoToLine, C),
         KeyBinding::new("secondary-shift-f", GlobalSearch, C),
         KeyBinding::new("secondary-shift-t", ToggleToolbox, C),
@@ -883,6 +892,29 @@ fn quick_open_keybindings() -> Vec<KeyBinding> {
 }
 
 /// 侧栏文件操作对话框的键位：Enter 确认 / Esc 取消 + 单行输入编辑。
+fn goto_symbol_keybindings() -> Vec<KeyBinding> {
+    const C: Option<&str> = Some("GotoSymbol");
+    use nn_ui::text_input as ti;
+    vec![
+        KeyBinding::new("enter", GotoSymbolAccept, C),
+        KeyBinding::new("escape", GotoSymbolCancel, C),
+        KeyBinding::new("up", ti::Up, C),
+        KeyBinding::new("down", ti::Down, C),
+        KeyBinding::new("backspace", ti::Backspace, C),
+        KeyBinding::new("delete", ti::Delete, C),
+        KeyBinding::new("left", ti::Left, C),
+        KeyBinding::new("right", ti::Right, C),
+        KeyBinding::new("shift-left", ti::SelectLeft, C),
+        KeyBinding::new("shift-right", ti::SelectRight, C),
+        KeyBinding::new("home", ti::Home, C),
+        KeyBinding::new("end", ti::End, C),
+        KeyBinding::new("secondary-a", ti::SelectAll, C),
+        KeyBinding::new("secondary-c", ti::Copy, C),
+        KeyBinding::new("secondary-x", ti::Cut, C),
+        KeyBinding::new("secondary-v", ti::Paste, C),
+    ]
+}
+
 fn command_palette_keybindings() -> Vec<KeyBinding> {
     const C: Option<&str> = Some("CommandPalette");
     use nn_ui::text_input as ti;
@@ -3752,6 +3784,7 @@ impl gpui::Render for Root {
         let encoding_picker = encoding_picker::render(self, cx);
         let language_picker = language_picker::render(self, cx);
         let command_palette = command_palette::render(self, cx);
+        let goto_symbol = goto_symbol::render(self, cx);
         let sidebar_menu = sidebar::render_menu(self, cx);
         let git_row_menu = git_panel::render_row_menu(self, cx);
         let git_commit_menu = git_panel::render_commit_menu(self, cx);
@@ -3824,6 +3857,9 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_command_palette))
             .on_action(cx.listener(Self::on_command_palette_accept))
             .on_action(cx.listener(Self::on_command_palette_cancel))
+            .on_action(cx.listener(Self::on_goto_symbol))
+            .on_action(cx.listener(Self::on_goto_symbol_accept))
+            .on_action(cx.listener(Self::on_goto_symbol_cancel))
             .on_action(cx.listener(Self::on_goto_line))
             .on_action(cx.listener(Self::on_goto_line_accept))
             .on_action(cx.listener(Self::on_goto_line_cancel))
@@ -3910,6 +3946,7 @@ impl gpui::Render for Root {
             .children(encoding_picker)
             .children(language_picker)
             .children(command_palette)
+            .children(goto_symbol)
             .children(sidebar_menu)
             .children(git_row_menu)
             .children(git_commit_menu)
@@ -4069,6 +4106,7 @@ impl Root {
             || self.encoding_picker.is_some()
             || self.language_picker.is_some()
             || self.command_palette.is_some()
+            || self.goto_symbol.is_some()
             || self.sidebar_prompt.is_some()
             || self.git_confirm.is_some()
             || self.git_prompt.is_some()
@@ -4416,6 +4454,28 @@ impl Root {
 
     fn on_open_menu_help(&mut self, _: &OpenMenuHelp, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_menu(menu_bar::MenuKind::Help, cx);
+    }
+
+    fn on_goto_symbol(&mut self, _: &GotoSymbol, window: &mut Window, cx: &mut Context<Self>) {
+        goto_symbol::open(self, window, cx);
+    }
+
+    fn on_goto_symbol_accept(
+        &mut self,
+        _: &GotoSymbolAccept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        goto_symbol::accept(self, window, cx);
+    }
+
+    fn on_goto_symbol_cancel(
+        &mut self,
+        _: &GotoSymbolCancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        goto_symbol::close(self, window, cx);
     }
 
     fn on_command_palette(
