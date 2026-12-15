@@ -294,7 +294,15 @@ fn run_search(root: &mut Root, _window: &mut gpui::Window, cx: &mut gpui::Contex
         return;
     };
     let query = state.query.clone();
-    let workspace = root.sidebar.root().to_path_buf();
+    let Some(workspace) = root.sidebar.root().map(|path| path.to_path_buf()) else {
+        state.results.clear();
+        state.filtered.clear();
+        state.selected = 0;
+        state.progress = None;
+        state.message = Some("未打开文件夹：请先在文件树中打开一个文件夹".into());
+        cx.notify();
+        return;
+    };
     let opts = SearchOptions {
         case_sensitive: state.case_sensitive,
         whole_word: state.whole_word,
@@ -415,7 +423,9 @@ pub(super) fn presearch_sync(
         preserve_case: state.preserve_case,
         scope: None,
     };
-    let workspace = root.sidebar.root().to_path_buf();
+    let Some(workspace) = root.sidebar.root().map(|path| path.to_path_buf()) else {
+        return;
+    };
     let results = search_workspace(&workspace, query, &opts);
     if let Some(state) = root.global_search.as_mut() {
         state.filtered = (0..results.len()).collect();
@@ -843,10 +853,10 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let detail = hit
-            .path
-            .strip_prefix(root.sidebar.root())
-            .ok()
+        let detail = root
+            .sidebar
+            .root()
+            .and_then(|base| hit.path.strip_prefix(base).ok())
             .map(|relative| relative.display().to_string())
             .filter(|relative| *relative != file_name)
             .unwrap_or_else(|| {

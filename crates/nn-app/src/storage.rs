@@ -516,6 +516,9 @@ pub struct SessionState {
     /// 侧边栏的工作区根目录（旧文件为 None）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<PathBuf>,
+    /// 用户是否主动关闭了文件夹（区分「关闭」与「旧会话未记录」）。
+    #[serde(default)]
+    pub workspace_closed: bool,
     /// 侧边栏宽度（像素，旧文件为 None，由侧栏钳制到允许范围）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<f32>,
@@ -596,6 +599,7 @@ impl SessionState {
             window: None,
             sidebar_open: default_sidebar_open(),
             workspace_root: None,
+            workspace_closed: false,
             sidebar_width: None,
             git_panel_open: false,
         }
@@ -920,6 +924,13 @@ mod tests {
     // --- 会话 ---
 
     #[test]
+    fn legacy_session_without_workspace_closed_defaults_false() {
+        let session: SessionState = serde_json::from_str(r#"{"open_paths":[]}"#).unwrap();
+        assert!(!session.workspace_closed, "旧会话缺字段应默认「未关闭」");
+        assert!(session.workspace_root.is_none());
+    }
+
+    #[test]
     fn session_roundtrip_and_sanitized_geometry() {
         let dir = temp_dir("session");
         let state = SessionState {
@@ -938,6 +949,7 @@ mod tests {
             }),
             sidebar_open: true,
             workspace_root: None,
+            workspace_closed: false,
             sidebar_width: None,
             git_panel_open: false,
         };
@@ -1118,6 +1130,7 @@ mod tests {
             }),
             sidebar_open: true,
             workspace_root: Some(PathBuf::from("/tmp/项目")),
+            workspace_closed: false,
             sidebar_width: Some(312.0),
             git_panel_open: true,
         };

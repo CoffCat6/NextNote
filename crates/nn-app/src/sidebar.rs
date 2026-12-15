@@ -51,7 +51,8 @@ const MAX_WIDTH: f32 = 720.0;
 const ROW_HEIGHT: f32 = 22.0;
 
 pub(super) struct SidebarState {
-    root: PathBuf,
+    /// 工作区根；关闭文件夹后为 None（侧栏显示「未打开文件夹」空态）。
+    root: Option<PathBuf>,
     expanded: HashSet<PathBuf>,
     dirs: HashMap<PathBuf, Vec<Entry>>,
     scroll: ScrollHandle,
@@ -149,7 +150,19 @@ impl SidebarPromptMode {
 
 impl SidebarState {
     pub(super) fn new(root: PathBuf, width: Option<f32>) -> Self {
-        let mut state = Self {
+        let mut state = Self::build(Some(root.clone()), width);
+        state.expanded.insert(root.clone());
+        state.load(&root);
+        state
+    }
+
+    /// 无工作区（关闭文件夹后）的空侧栏。
+    pub(super) fn without_root(width: Option<f32>) -> Self {
+        Self::build(None, width)
+    }
+
+    fn build(root: Option<PathBuf>, width: Option<f32>) -> Self {
+        Self {
             root,
             expanded: HashSet::new(),
             dirs: HashMap::new(),
@@ -160,14 +173,11 @@ impl SidebarState {
             scroll_to_active: false,
             drag_start_x: Cell::new(0.0),
             drag_start_width: Cell::new(DEFAULT_WIDTH),
-        };
-        state.expanded.insert(state.root.clone());
-        state.load(&state.root.clone());
-        state
+        }
     }
 
-    pub(super) fn root(&self) -> &Path {
-        &self.root
+    pub(super) fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
     pub(super) fn width(&self) -> f32 {
@@ -185,18 +195,32 @@ impl SidebarState {
     }
 
     pub(super) fn set_root(&mut self, root: PathBuf) {
-        self.root = root;
+        self.root = Some(root.clone());
         self.expanded.clear();
         self.dirs.clear();
         self.selected = None;
-        self.expanded.insert(self.root.clone());
-        self.load(&self.root.clone());
+        self.focus_paths.clear();
+        self.expanded.insert(root.clone());
+        self.load(&root);
         self.scroll_to_active = true;
+    }
+
+    /// 关闭当前文件夹：清空工作区根与全部目录缓存，侧栏进入空态。
+    pub(super) fn close_root(&mut self) {
+        self.root = None;
+        self.expanded.clear();
+        self.dirs.clear();
+        self.selected = None;
+        self.focus_paths.clear();
+        self.scroll_to_active = false;
     }
 
     /// 清空目录缓存并重新读取已展开的目录。
     pub(super) fn refresh(&mut self) {
         self.dirs.clear();
+        let Some(root) = self.root.clone() else {
+            return;
+        };
         let expanded: Vec<PathBuf> = self.expanded.iter().cloned().collect();
         for dir in expanded {
             if dir.is_dir() {
@@ -205,7 +229,7 @@ impl SidebarState {
                 self.expanded.remove(&dir);
             }
         }
-        self.load(&self.root.clone());
+        self.load(&root);
     }
 
     pub(super) fn toggle(&mut self, dir: &Path) {
@@ -219,9 +243,12 @@ impl SidebarState {
 
     /// 收起所有目录（保留工作区根展开）。
     pub(super) fn collapse_all(&mut self) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
         self.expanded.clear();
-        self.expanded.insert(self.root.clone());
-        self.load(&self.root.clone());
+        self.expanded.insert(root.clone());
+        self.load(&root);
         self.scroll_to_active = true;
     }
 
@@ -245,10 +272,13 @@ impl SidebarState {
 
     /// 展开 `path` 的所有祖先（打开文件 / 快速打开后定位）。
     pub(super) fn reveal(&mut self, path: &Path) {
-        let Ok(relative) = path.strip_prefix(&self.root) else {
+        let Some(root) = self.root.clone() else {
             return;
         };
-        let mut current = self.root.clone();
+        let Ok(relative) = path.strip_prefix(&root) else {
+            return;
+        };
+        let mut current = root;
         self.expanded.insert(current.clone());
         self.load(&current);
         for component in relative.components() {
@@ -298,8 +328,9 @@ impl SidebarState {
     /// 当前展开状态下的扁平可见行（目录在前、文件在后）。
     fn visible(&mut self) -> Vec<Row> {
         let mut rows = Vec::new();
-        let root = self.root.clone();
-        self.walk(&root, 0, &mut rows);
+        if let Some(root) = self.root.clone() {
+            self.walk(&root, 0, &mut rows);
+        }
         rows
     }
 
@@ -463,12 +494,13 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
     let active = root
         .active_editor()
         .and_then(|editor| editor.read(cx).meta().path.clone());
-    let root_name = root
-        .sidebar
-        .root()
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| root.sidebar.root().display().to_string());
+    let root_name = match root.sidebar.root() {
+        Some(path) => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string()),
+        None => "未打开文件夹".to_string(),
+    };
     let rows = root.sidebar.visible();
     let scroll = root.sidebar.scroll.clone();
     let focus = root.sidebar_focus.clone();
@@ -548,6 +580,18 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
                 cx.listener(|_, _: &MouseDownEvent, _, cx| prompt_open_folder(cx)),
             ),
         )
+        .when(root.sidebar.root().is_some(), |header| {
+            header.child(
+                header_button(theme, "sidebar-close-folder", "⊘")
+                    .tooltip(nn_ui::simple_tooltip("关闭文件夹", theme))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                            root.close_workspace_root(cx);
+                        }),
+                    ),
+            )
+        })
         .child(header_button(theme, "sidebar-close", "×").on_mouse_down(
             MouseButton::Left,
             cx.listener(|root, _: &MouseDownEvent, window, cx| {
@@ -574,7 +618,9 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(|root, event: &MouseDownEvent, window, cx| {
-                let root_path = root.sidebar.root.clone();
+                let Some(root_path) = root.sidebar.root.clone() else {
+                    return;
+                };
                 open_sidebar_menu(root, event.position, root_path, true, true, window, cx);
             }),
         )
@@ -586,7 +632,11 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::Div
                 .py_2()
                 .text_size(px(11.))
                 .text_color(rgb(theme.muted))
-                .child("空目录（可点击 ⟳ 刷新）"),
+                .child(if root.sidebar.root().is_some() {
+                    "空目录（可点击 ⟳ 刷新）"
+                } else {
+                    "未打开文件夹（点击 … 打开）"
+                }),
         );
     }
     list = list.children(row_elements);
@@ -1150,9 +1200,10 @@ pub(super) fn render_menu(
         cx,
         move |root, window, cx| {
             close_sidebar_menu(root, cx);
-            let relative = copy_target
-                .strip_prefix(root.sidebar.root())
-                .ok()
+            let relative = root
+                .sidebar
+                .root()
+                .and_then(|base| copy_target.strip_prefix(base).ok())
                 .map(|path| path.display().to_string())
                 .filter(|path| !path.is_empty())
                 .unwrap_or_else(|| ".".to_string());
@@ -1500,7 +1551,7 @@ fn row_element(
             MouseButton::Right,
             cx.listener(move |root, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                let is_root = menu_path == root.sidebar.root;
+                let is_root = root.sidebar.root.as_deref() == Some(menu_path.as_path());
                 open_sidebar_menu(
                     root,
                     event.position,
@@ -1621,6 +1672,16 @@ impl Root {
         {
             self.sidebar.reveal(&path);
         }
+        cx.notify();
+    }
+
+    /// 关闭当前文件夹（侧栏进入「未打开文件夹」空态；已打开标签不受影响）。
+    pub(super) fn close_workspace_root(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.sidebar.root().is_none() {
+            return;
+        }
+        self.sidebar.close_root();
+        self.sidebar_status("已关闭文件夹", cx);
         cx.notify();
     }
 
@@ -1905,7 +1966,9 @@ impl Root {
         }
         let index = self.sidebar.selected_index(&rows).unwrap_or(0);
         let row = rows[index].clone();
-        if row.is_dir && self.sidebar.expanded.contains(&row.path) && row.path != self.sidebar.root
+        if row.is_dir
+            && self.sidebar.expanded.contains(&row.path)
+            && self.sidebar.root.as_deref() != Some(row.path.as_path())
         {
             self.sidebar.toggle(&row.path);
         } else if let Some(parent) = row.path.parent()
@@ -2055,6 +2118,29 @@ mod tests {
             "重名应自动避让"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn close_root_empties_tree_and_clears_selection() {
+        let dir = temp_project("close-root");
+        let mut sidebar = SidebarState::new(dir.clone(), None);
+        assert!(sidebar.root().is_some());
+        assert!(!sidebar.visible().is_empty());
+        sidebar.selected = Some(dir.join("README.md"));
+
+        sidebar.close_root();
+        assert!(sidebar.root().is_none(), "关闭后不应再有工作区根");
+        assert!(sidebar.visible().is_empty(), "关闭后文件树为空");
+        assert!(sidebar.selected.is_none());
+        assert!(sidebar.expanded.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn without_root_starts_empty() {
+        let mut sidebar = SidebarState::without_root(None);
+        assert!(sidebar.root().is_none());
+        assert!(sidebar.visible().is_empty());
     }
 
     #[test]

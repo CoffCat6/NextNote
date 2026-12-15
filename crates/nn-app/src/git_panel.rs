@@ -454,7 +454,9 @@ pub(super) fn refresh(root: &mut Root, cx: &mut gpui::Context<Root>) {
     if root.git_panel.busy {
         return;
     }
-    let start = root.sidebar.root().to_path_buf();
+    let Some(start) = root.sidebar.root().map(|path| path.to_path_buf()) else {
+        return; // 文件夹已关闭：没有工作区可刷新
+    };
     tracing::info!(root = %start.display(), "git 刷新开始");
     let generation = {
         let panel = &mut root.git_panel;

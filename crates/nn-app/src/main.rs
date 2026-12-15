@@ -458,20 +458,28 @@ fn main() {
                 .and_then(|path| path.parent())
                 .map(Path::to_path_buf)
         });
-        let workspace_root = if args.is_empty() {
+        // 上次会话主动关闭过文件夹（且本次没有命令行文件）→ 保持关闭，不再回退到当前目录。
+        let session_closed = session
+            .as_ref()
+            .map(|session| session.workspace_closed)
+            .unwrap_or(false);
+        let workspace_root: Option<PathBuf> = if !args.is_empty() {
+            first_file_dir
+                .or_else(|| {
+                    session
+                        .as_ref()
+                        .and_then(|session| session.workspace_root.clone())
+                })
+                .or_else(|| std::env::current_dir().ok())
+        } else if session_closed {
+            None
+        } else {
             session
                 .as_ref()
                 .and_then(|session| session.workspace_root.clone())
                 .or(first_file_dir)
-        } else {
-            first_file_dir.or_else(|| {
-                session
-                    .as_ref()
-                    .and_then(|session| session.workspace_root.clone())
-            })
-        }
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
+                .or_else(|| std::env::current_dir().ok())
+        };
         let sidebar_open = session
             .as_ref()
             .map(|session| session.sidebar_open)
@@ -543,7 +551,10 @@ fn main() {
                         language_picker: None,
                         command_palette: None,
                         goto_symbol: None,
-                        sidebar: sidebar::SidebarState::new(workspace_root.clone(), sidebar_width),
+                        sidebar: match workspace_root.clone() {
+                            Some(root) => sidebar::SidebarState::new(root, sidebar_width),
+                            None => sidebar::SidebarState::without_root(sidebar_width),
+                        },
                         git_panel: git_panel::GitPanelState::new(),
                         sidebar_open,
                         sidebar_pane: if git_panel_open {
@@ -3045,7 +3056,9 @@ impl Root {
         session.sidebar_open = self.sidebar_open;
         session.sidebar_width = Some(self.sidebar.width());
         session.git_panel_open = self.sidebar_pane == SidebarPane::Git;
-        session.workspace_root = Some(self.sidebar.root().to_path_buf());
+        let workspace_root = self.sidebar.root().map(|path| path.to_path_buf());
+        session.workspace_closed = workspace_root.is_none();
+        session.workspace_root = workspace_root;
         session.window = width
             .zip(height)
             .map(|(width, height)| nextnote::storage::WindowState {

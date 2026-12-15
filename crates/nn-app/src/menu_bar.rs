@@ -69,6 +69,10 @@ impl MenuKind {
 pub(super) enum MenuCommand {
     NewTab,
     Open,
+    /// 打开文件夹…（切换工作区根）。
+    OpenFolder,
+    /// 关闭文件夹（侧栏进入空态）。
+    CloseFolder,
     QuickOpen,
     Encoding,
     Save,
@@ -218,6 +222,8 @@ const fn check_item(
 const FILE_MENU: &[MenuEntry] = &[
     item("新建标签", Some("Ctrl+N"), MenuCommand::NewTab),
     item("打开文件…", Some("Ctrl+O"), MenuCommand::Open),
+    item("打开文件夹…", None, MenuCommand::OpenFolder),
+    item("关闭文件夹", None, MenuCommand::CloseFolder),
     item("快速打开…", Some("Ctrl+P"), MenuCommand::QuickOpen),
     item_after_sep("最近文件", None, MenuCommand::RecentPlaceholder),
     item("编码…", None, MenuCommand::Encoding),
@@ -704,6 +710,8 @@ pub(super) fn execute(
     match command {
         MenuCommand::NewTab => root.new_tab(window, cx),
         MenuCommand::Open => root.prompt_open(cx),
+        MenuCommand::OpenFolder => crate::sidebar::prompt_open_folder(cx),
+        MenuCommand::CloseFolder => root.close_workspace_root(cx),
         MenuCommand::QuickOpen => crate::quick_open::open(root, window, cx),
         MenuCommand::Encoding => crate::encoding_picker::open(root, window, cx),
         MenuCommand::Language => crate::language_picker::open(root, window, cx),

@@ -1275,7 +1275,12 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
 
     // 4d) 侧栏文件操作对话框：新建目录 → 重命名 → 删除
     {
-        let original_root = root.read(cx).sidebar.root().to_path_buf();
+        let original_root = root
+            .read(cx)
+            .sidebar
+            .root()
+            .map(|path| path.to_path_buf())
+            .expect("selftest must have workspace");
         let temp = std::env::temp_dir().join(format!("nn-sidebar-ops-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&temp);
         std::fs::create_dir_all(&temp).unwrap();
@@ -1512,7 +1517,12 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("a.txt");
         std::fs::write(&file, "foo bar\nfoo\n").unwrap();
-        let original_root = root.read(cx).sidebar.root().to_path_buf();
+        let original_root = root
+            .read(cx)
+            .sidebar
+            .root()
+            .map(|path| path.to_path_buf())
+            .expect("selftest must have workspace");
         root.update(cx, |root, cx| root.set_workspace_root(dir.clone(), cx));
         root.update(cx, |root, cx| crate::global_search::open(root, window, cx));
         root.update(cx, |root, cx| {
