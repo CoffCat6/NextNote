@@ -537,6 +537,8 @@ pub(super) enum GitAction {
     MergeContinue(MergeState),
     /// 放弃进行中的多步操作。
     MergeAbort(MergeState),
+    /// 删除未跟踪文件 / 目录（设计文档 §3.3 承诺）。
+    DeleteUntracked(Vec<String>),
 }
 
 impl GitAction {
@@ -545,6 +547,7 @@ impl GitAction {
             GitAction::Stage(paths) | GitAction::Unstage(paths) | GitAction::Discard(paths) => {
                 paths.len()
             }
+            GitAction::DeleteUntracked(paths) => paths.len(),
             GitAction::Commit(_)
             | GitAction::AmendCommit(_)
             | GitAction::SwitchBranch(_)
@@ -608,6 +611,9 @@ impl GitAction {
             }
             GitAction::MergeContinue(_) => "已继续多步操作".into(),
             GitAction::MergeAbort(_) => "已放弃多步操作".into(),
+            GitAction::DeleteUntracked(_) => {
+                format!("已删除 {} 个未跟踪文件", self.path_count())
+            }
         }
     }
 }
@@ -625,6 +631,8 @@ pub(super) enum GitConfirmKind {
     CherryPick(String),
     /// 还原提交（破坏性：生成反向提交，需二次确认）。
     Revert(String),
+    /// 删除未跟踪文件（破坏性：直接删盘，需二次确认）。
+    DeleteUntracked(Vec<String>),
 }
 
 /// 写操作前的确认弹窗状态。
@@ -822,6 +830,7 @@ pub(super) fn run_action(root: &mut Root, action: GitAction, cx: &mut gpui::Cont
             GitAction::AddToGitignore(paths) => writer.add_to_gitignore(&repo_root, paths),
             GitAction::MergeContinue(state) => writer.merge_state_continue(&repo_root, *state),
             GitAction::MergeAbort(state) => writer.merge_state_abort(&repo_root, *state),
+            GitAction::DeleteUntracked(paths) => writer.delete_untracked(&repo_root, paths),
         };
         let snapshot = client.refresh(&repo_root);
         let staged = browser.numstat(&repo_root, true).unwrap_or_default();
@@ -4785,6 +4794,14 @@ pub(super) fn render_confirm(root: &mut Root, cx: &mut gpui::Context<Root>) -> O
             "将创建一个反向提交来撤销该提交的改动；如遇冲突需手动解决。".to_string(),
             "还原".to_string(),
         ),
+        GitConfirmKind::DeleteUntracked(paths) => (
+            "删除未跟踪文件？".to_string(),
+            format!(
+                "以下未跟踪文件 / 目录将被永久删除（不进入系统回收站）：\n{}",
+                paths.join("\n")
+            ),
+            "删除".to_string(),
+        ),
     };
     // 拣选用强调蓝，其余（丢弃/删除/还原等破坏性）用红。
     let confirm_bg = if matches!(confirm.kind, GitConfirmKind::CherryPick(_)) {
@@ -4878,6 +4895,9 @@ pub(super) fn render_confirm(root: &mut Root, cx: &mut gpui::Context<Root>) -> O
                                     }
                                     GitConfirmKind::Revert(hash) => {
                                         run_action(root, GitAction::Revert(hash), cx);
+                                    }
+                                    GitConfirmKind::DeleteUntracked(paths) => {
+                                        run_action(root, GitAction::DeleteUntracked(paths), cx);
                                     }
                                 }
                             }),
@@ -5218,6 +5238,34 @@ pub(super) fn render_row_menu(root: &mut Root, cx: &mut gpui::Context<Root>) -> 
                 },
             ));
         }
+    }
+
+    if any_untracked {
+        let unt_paths: Vec<String> = targets
+            .iter()
+            .filter(|(_, _, _, untracked)| *untracked)
+            .map(|(display, _, _, _)| display.clone())
+            .collect();
+        let label_delete = if unt_paths.len() > 1 {
+            format!("删除 {} 个未跟踪文件", unt_paths.len())
+        } else {
+            "删除未跟踪文件".to_string()
+        };
+        card = card.child(row_menu_entry(
+            theme,
+            "grm-delete-untracked",
+            label_delete,
+            true,
+            cx,
+            move |root, window, cx| {
+                close_git_row_menu(root, cx);
+                root.git_confirm = Some(GitConfirmState {
+                    kind: GitConfirmKind::DeleteUntracked(unt_paths.clone()),
+                });
+                window.focus(&root.modal_focus);
+                cx.notify();
+            },
+        ));
     }
 
     let paths: Vec<String> = targets.iter().map(|(d, _, _, _)| d.clone()).collect();

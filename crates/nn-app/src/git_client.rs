@@ -104,6 +104,8 @@ pub trait GitWriter: Send + Sync {
     fn merge_state_continue(&self, root: &Path, state: MergeState) -> Result<(), GitError>;
     /// 放弃多步操作（…--abort）。
     fn merge_state_abort(&self, root: &Path, state: MergeState) -> Result<(), GitError>;
+    /// 删除未跟踪文件 / 目录（仅传工作区相对路径；不含 `..` 越界）。
+    fn delete_untracked(&self, root: &Path, paths: &[String]) -> Result<(), GitError>;
 }
 
 /// 系统 `git` CLI 实现。
@@ -455,6 +457,25 @@ impl GitWriter for CliGitClient {
     fn merge_state_abort(&self, root: &Path, state: MergeState) -> Result<(), GitError> {
         run_git(&command::argv_merge_state_abort(root, state), false).map(|_| ())
     }
+    fn delete_untracked(&self, root: &Path, paths: &[String]) -> Result<(), GitError> {
+        let io_err = |e: std::io::Error| GitError::CommandFailed {
+            code: None,
+            stderr: e.to_string(),
+        };
+        for path in paths {
+            // 防越界：拒绝含 `..` 的路径段。
+            if path.split(['/', '\\']).any(|seg| seg == "..") {
+                continue;
+            }
+            let abs = root.join(path);
+            match std::fs::symlink_metadata(&abs) {
+                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&abs).map_err(io_err)?,
+                Ok(_) => std::fs::remove_file(&abs).map_err(io_err)?,
+                Err(_) => {} // 已不存在，忽略
+            }
+        }
+        Ok(())
+    }
 
     /// 检出任意 ref（分支 / 标签）。
     fn checkout(&self, root: &Path, name: &str) -> Result<(), GitError> {
@@ -605,6 +626,9 @@ impl GitWriter for FakeGitClient {
     fn merge_state_abort(&self, _root: &Path, _state: MergeState) -> Result<(), GitError> {
         Ok(())
     }
+    fn delete_untracked(&self, _root: &Path, _paths: &[String]) -> Result<(), GitError> {
+        Ok(())
+    }
     fn pull(&self, _root: &Path) -> Result<(), GitError> {
         Ok(())
     }
@@ -665,6 +689,29 @@ mod tests {
             .output()
             .map(|out| out.status.success())
             .unwrap_or(false)
+    }
+
+    /// 删除未跟踪文件 / 目录；含 `..` 的越界路径被忽略。
+    #[test]
+    fn delete_untracked_removes_files_and_dirs() {
+        let base = std::env::temp_dir().join(format!("nn-del-untracked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("sub")).unwrap();
+        fs::write(base.join("a.txt"), "x").unwrap();
+        fs::write(base.join("sub/b.txt"), "y").unwrap();
+
+        CliGitClient
+            .delete_untracked(&base, &["a.txt".to_string(), "sub".to_string()])
+            .unwrap();
+        assert!(!base.join("a.txt").exists());
+        assert!(!base.join("sub").exists());
+
+        // 越界路径被忽略，不 panic。
+        CliGitClient
+            .delete_untracked(&base, &["../evil".to_string()])
+            .unwrap();
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     /// 真实 git 端到端：临时仓库 → 未跟踪文件 → 状态快照。
