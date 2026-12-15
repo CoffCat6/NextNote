@@ -161,6 +161,16 @@ pub(super) fn render(
                 .items_center()
                 .gap_2()
                 .child(
+                    pill(theme, "打开 settings.json", false)
+                        .id("settings-open-json")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                                root.open_settings_file(window, cx)
+                            }),
+                        ),
+                )
+                .child(
                     pill(theme, "恢复默认", false)
                         .id("settings-reset")
                         .on_mouse_down(

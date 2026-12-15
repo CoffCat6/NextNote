@@ -1999,6 +1999,18 @@ impl Root {
         cx.notify();
     }
 
+    /// 关闭设置面板并用编辑器打开 settings.json 手编（内存 Settings 不回灌，
+    /// 下次启动或再次进入设置面板时按其内容重载）。
+    fn open_settings_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = Settings::path();
+        if !path.exists() {
+            // 尚未保存过设置：先落一份当前值，保证随后能打开到有效文件。
+            let _ = self.settings.save();
+        }
+        self.close_settings(window, cx);
+        self.open_path(path, cx);
+    }
+
     /// 把 `Settings` 应用到所有标签并落盘（设置面板每次改动后调用）。
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
         self.settings.sanitize();
