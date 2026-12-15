@@ -3773,24 +3773,74 @@ impl Root {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "（未保存）".to_string());
                 let dirty = if snap.dirty { " ●" } else { "" };
+                let next_eol = match snap.eol.as_str() {
+                    "LF" => LineEnding::Crlf,
+                    "CRLF" => LineEnding::Cr,
+                    _ => LineEnding::Lf,
+                };
                 gpui::div()
                     .flex()
                     .items_center()
                     .flex_none()
+                    .gap_2()
                     .text_size(px(11.))
                     .text_color(rgb(theme.muted))
                     .whitespace_nowrap()
-                    .child(format!(
-                        "{name}{dirty} · 行 {}, 列 {} · {} · {} · {} · {} · {} 行 · {} B",
-                        snap.line,
-                        snap.col,
-                        snap.language,
-                        snap.encoding,
-                        snap.eol,
-                        snap.indent,
-                        snap.line_count,
-                        snap.bytes
-                    ))
+                    .child(format!("{name}{dirty}"))
+                    .child(format!("行 {}, 列 {}", snap.line, snap.col))
+                    // 语言 chip：点击切换语言模式
+                    .child(
+                        gpui::div()
+                            .id("sb-language")
+                            .px_1()
+                            .rounded(px(3.))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(rgb(theme.body_bg)))
+                            .text_color(rgb(theme.fg))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                                    crate::language_picker::open(root, window, cx)
+                                }),
+                            )
+                            .child(snap.language.clone()),
+                    )
+                    // 编码 chip：点击打开编码选择器
+                    .child(
+                        gpui::div()
+                            .id("sb-encoding")
+                            .px_1()
+                            .rounded(px(3.))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(rgb(theme.body_bg)))
+                            .text_color(rgb(theme.fg))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                                    crate::encoding_picker::open(root, window, cx)
+                                }),
+                            )
+                            .child(snap.encoding.clone()),
+                    )
+                    // EOL chip：点击循环 LF → CRLF → CR
+                    .child(
+                        gpui::div()
+                            .id("sb-eol")
+                            .px_1()
+                            .rounded(px(3.))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|style| style.bg(rgb(theme.body_bg)))
+                            .text_color(rgb(theme.fg))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |root, _: &MouseDownEvent, _window, cx| {
+                                    root.set_active_eol(next_eol, cx)
+                                }),
+                            )
+                            .child(snap.eol.clone()),
+                    )
+                    .child(snap.indent.clone())
+                    .child(format!("{} 行 · {} B", snap.line_count, snap.bytes))
             }
             None => gpui::div().flex_none(),
         };
