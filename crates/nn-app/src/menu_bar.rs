@@ -74,6 +74,7 @@ pub(super) enum MenuCommand {
     Save,
     SaveAs,
     SaveAll,
+    Language,
     ExportHtml,
     CloseTab,
     ReopenClosed,
@@ -218,6 +219,7 @@ const FILE_MENU: &[MenuEntry] = &[
     item("快速打开…", Some("Ctrl+P"), MenuCommand::QuickOpen),
     item_after_sep("最近文件", None, MenuCommand::RecentPlaceholder),
     item("编码…", None, MenuCommand::Encoding),
+    item("语言模式…", None, MenuCommand::Language),
     item("保存", Some("Ctrl+S"), MenuCommand::Save),
     item("另存为…", Some("Ctrl+Shift+S"), MenuCommand::SaveAs),
     item("全部保存", Some("Ctrl+Alt+S"), MenuCommand::SaveAll),
@@ -701,6 +703,7 @@ pub(super) fn execute(
         MenuCommand::Open => root.prompt_open(cx),
         MenuCommand::QuickOpen => crate::quick_open::open(root, window, cx),
         MenuCommand::Encoding => crate::encoding_picker::open(root, window, cx),
+        MenuCommand::Language => crate::language_picker::open(root, window, cx),
         MenuCommand::Save => root.save_active(cx),
         MenuCommand::SaveAll => root.save_all(cx),
         MenuCommand::SaveAs => {

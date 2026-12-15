@@ -148,6 +148,16 @@ async fn smart_home_toggles_between_indent_and_col0(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn set_language_updates_meta(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "fn main() {}").await;
+    let before = editor.read_with(&cx, |e, _| e.meta().language.id);
+    editor.update(&mut cx, |e, cx| e.set_language(nn_core::PLAIN, cx));
+    let after = editor.read_with(&cx, |e, _| e.meta().language.id);
+    assert_ne!(before, after);
+    assert_eq!(after, nn_core::PLAIN.id);
+}
+
+#[gpui::test]
 async fn typing_bracket_wraps_selection(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "word").await;
     cx.simulate_keystrokes("secondary-a");

@@ -520,6 +520,18 @@ impl CodeEditor {
         window.focus(&self.focus_handle.clone());
     }
 
+    /// 手动切换语言模式（Change Language Mode）：切换 meta.language 并重建高亮器。
+    pub fn set_language(&mut self, language: &'static Language, cx: &mut Context<Self>) {
+        if language.id == self.meta.language.id {
+            return;
+        }
+        self.meta.language = language;
+        self.hl = highlight::LineHighlighter::new(language, self.theme.is_dark());
+        self.wrap = WrapLayout::default();
+        self.pending_scroll_line = None;
+        cx.notify();
+    }
+
     pub fn set_theme(&mut self, theme: Theme, cx: &mut Context<Self>) {
         if self.theme != theme {
             let dark_changed = self.theme.is_dark() != theme.is_dark();

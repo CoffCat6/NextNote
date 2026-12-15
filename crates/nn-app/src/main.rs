@@ -22,6 +22,7 @@ mod git_panel;
 mod global_search;
 mod goto_line;
 mod i18n;
+mod language_picker;
 mod logging;
 mod menu_bar;
 mod outline;
@@ -275,6 +276,8 @@ struct Root {
     toolbox: Option<toolbox::ToolboxState>,
     /// 编码选择面板。
     encoding_picker: Option<encoding_picker::EncodingPickerState>,
+    /// 语言模式选择面板（Change Language Mode）。
+    language_picker: Option<language_picker::LanguagePickerState>,
     /// 文件树侧栏（数据与展开状态）。
     sidebar: sidebar::SidebarState,
     /// 右侧 Git 面板（状态 / 刷新 / 调宽）。
@@ -467,6 +470,7 @@ fn main() {
                         global_search: None,
                         toolbox: None,
                         encoding_picker: None,
+                        language_picker: None,
                         sidebar: sidebar::SidebarState::new(workspace_root.clone(), sidebar_width),
                         git_panel: git_panel::GitPanelState::new(),
                         sidebar_open,
@@ -3555,6 +3559,7 @@ impl gpui::Render for Root {
         let global_search = global_search::render(self, cx);
         let toolbox = toolbox::render(self, cx);
         let encoding_picker = encoding_picker::render(self, cx);
+        let language_picker = language_picker::render(self, cx);
         let sidebar_menu = sidebar::render_menu(self, cx);
         let git_row_menu = git_panel::render_row_menu(self, cx);
         let git_commit_menu = git_panel::render_commit_menu(self, cx);
@@ -3706,6 +3711,7 @@ impl gpui::Render for Root {
             .children(global_search)
             .children(toolbox)
             .children(encoding_picker)
+            .children(language_picker)
             .children(sidebar_menu)
             .children(git_row_menu)
             .children(git_commit_menu)
@@ -3812,6 +3818,7 @@ impl Root {
             || self.global_search.is_some()
             || self.toolbox.is_some()
             || self.encoding_picker.is_some()
+            || self.language_picker.is_some()
             || self.sidebar_prompt.is_some()
             || self.git_confirm.is_some()
             || self.git_prompt.is_some()
