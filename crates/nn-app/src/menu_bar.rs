@@ -73,6 +73,7 @@ pub(super) enum MenuCommand {
     Encoding,
     Save,
     SaveAs,
+    SaveAll,
     ExportHtml,
     CloseTab,
     Quit,
@@ -218,6 +219,7 @@ const FILE_MENU: &[MenuEntry] = &[
     item("编码…", None, MenuCommand::Encoding),
     item("保存", Some("Ctrl+S"), MenuCommand::Save),
     item("另存为…", Some("Ctrl+Shift+S"), MenuCommand::SaveAs),
+    item("全部保存", Some("Ctrl+Alt+S"), MenuCommand::SaveAll),
     item("导出为 HTML…", None, MenuCommand::ExportHtml),
     item_after_sep("关闭标签", Some("Ctrl+W"), MenuCommand::CloseTab),
     item("退出", Some("Ctrl+Q"), MenuCommand::Quit),
@@ -694,6 +696,7 @@ pub(super) fn execute(
         MenuCommand::QuickOpen => crate::quick_open::open(root, window, cx),
         MenuCommand::Encoding => crate::encoding_picker::open(root, window, cx),
         MenuCommand::Save => root.save_active(cx),
+        MenuCommand::SaveAll => root.save_all(cx),
         MenuCommand::SaveAs => {
             if let Some(id) = root.tabs.active_item().map(|tab| tab.id) {
                 root.start_save_as(id, false, cx);

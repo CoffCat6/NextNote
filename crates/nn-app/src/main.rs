@@ -62,6 +62,7 @@ actions!(
         SaveAs,
         ToggleSettings,
         SaveActive,
+        SaveAll,
         QuitApp,
         ZoomIn,
         ZoomOut,
@@ -742,6 +743,7 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-1", FocusMainPane, C),
         KeyBinding::new("secondary-2", FocusSplitPane, C),
         KeyBinding::new("secondary-s", SaveActive, C),
+        KeyBinding::new("secondary-alt-s", SaveAll, C),
         KeyBinding::new("secondary-q", QuitApp, C),
         KeyBinding::new("secondary-equal", ZoomIn, C),
         KeyBinding::new("secondary-=", ZoomIn, C),
@@ -1902,6 +1904,60 @@ impl Root {
         if let Some(id) = id {
             self.save_tab(id, cx);
         }
+    }
+
+    fn on_save_all(&mut self, _: &SaveAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.save_all(cx);
+    }
+
+    /// 全部保存：有路径的脏标签逐个落盘；遇到未命名脏标签则触发其另存为并返回。
+    fn save_all(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self.tabs.iter().map(|entry| entry.item.id).collect();
+        let mut saved = 0usize;
+        let mut first_unnamed_dirty: Option<u64> = None;
+        for id in ids {
+            let Some(index) = self.tab_index(id) else {
+                continue;
+            };
+            let editor = self.tabs.get(index).expect("刚校验过").item.editor.clone();
+            let (dirty, path) = {
+                let e = editor.read(cx);
+                (e.is_dirty(), e.meta().path.clone())
+            };
+            if !dirty {
+                continue;
+            }
+            match path {
+                Some(path) => {
+                    if self.write_editor(id, &editor, &path, cx) {
+                        saved += 1;
+                    }
+                }
+                None => {
+                    if first_unnamed_dirty.is_none() {
+                        first_unnamed_dirty = Some(id);
+                    }
+                }
+            }
+        }
+        if let Some(id) = first_unnamed_dirty {
+            if let Some(index) = self.tab_index(id) {
+                let editor = self.tabs.get(index).expect("刚校验过").item.editor.clone();
+                editor.update(cx, |e, cx| {
+                    e.set_status("全部保存：请先为未命名文档另存为…", cx)
+                });
+            }
+            self.save_tab(id, cx);
+            return;
+        }
+        if saved > 0
+            && let Some(editor) = self.active_editor()
+        {
+            editor.update(cx, |e, cx| {
+                e.set_status(format!("已保存 {saved} 个文件"), cx)
+            });
+        }
+        cx.notify();
     }
 
     /// 切换活动标签保存时使用的换行符（内存始终 LF）。
@@ -3518,6 +3574,7 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_save_as))
             .on_action(cx.listener(Self::on_toggle_settings))
             .on_action(cx.listener(Self::on_save_active))
+            .on_action(cx.listener(Self::on_save_all))
             .on_action(cx.listener(Self::on_quit_app))
             .on_action(cx.listener(Self::on_zoom_in))
             .on_action(cx.listener(Self::on_zoom_out))
