@@ -458,6 +458,10 @@ pub(super) fn request_replace(
         .unwrap_or(false);
     if !confirm {
         if let Some(state) = root.global_search.as_mut() {
+            let (matches, files) = replace_preview(&state.results);
+            state.message = Some(format!(
+                "预览：将替换 {matches} 处 / {files} 个文件（尚未写盘）；再次点击「全部替换」确认执行"
+            ));
             state.confirm_replace = true;
         }
         cx.notify();
@@ -539,6 +543,12 @@ fn replace_all(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Contex
     }
     run_search(root, window, cx);
     cx.notify();
+}
+
+/// 替换预览：将被替换的（总匹配数, 涉及文件数）。
+fn replace_preview(results: &[SearchHit]) -> (usize, usize) {
+    let matches = results.iter().map(|hit| hit.matches.len()).sum();
+    (matches, collect_targets(results).len())
 }
 
 /// 去重收集结果涉及的文件的路径（保持首次出现顺序）。
@@ -1070,6 +1080,18 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_preview_counts_matches_and_files() {
+        let hit = |path: &str, n: usize| SearchHit {
+            path: PathBuf::from(path),
+            line: 0,
+            line_text: String::new(),
+            matches: (0..n).map(|i| i..i + 1).collect(),
+        };
+        let results = vec![hit("a.rs", 2), hit("a.rs", 1), hit("b.rs", 3)];
+        assert_eq!(replace_preview(&results), (6, 2));
+    }
 
     #[test]
     fn include_and_exclude_globs_filter_files() {
