@@ -52,6 +52,7 @@ actions!(
         Delete,
         DeleteWordBack,
         DeleteWordForward,
+        DeleteLine,
         Left,
         Right,
         Up,
@@ -1737,6 +1738,7 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_delete_word_back))
             .on_action(cx.listener(Self::on_delete_word_forward))
+            .on_action(cx.listener(Self::on_delete_line))
             .on_action(cx.listener(Self::on_left))
             .on_action(cx.listener(Self::on_right))
             .on_action(cx.listener(Self::on_up))
@@ -2397,6 +2399,25 @@ impl CodeEditor {
         });
     }
 
+    fn on_delete_line(&mut self, _: &DeleteLine, _: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        // 同行多光标只保留一个，避免同一行被删两次。
+        let mut seen = std::collections::HashSet::new();
+        let mut cursors: Vec<Selection> = self
+            .all_cursors()
+            .into_iter()
+            .filter(|sel| seen.insert(self.doc.line_of(sel.head)))
+            .collect();
+        self.sel = cursors.remove(0);
+        self.extra_cursors = cursors;
+        let now = self.now();
+        self.edit_all(cx, |doc, sel, history| {
+            commands::delete_line(doc, sel, history, now);
+        });
+    }
+
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         let mut cursors = self.all_cursors();
         for cursor in &mut cursors {
@@ -2707,6 +2728,7 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("delete", Delete, C),
         KeyBinding::new("secondary-backspace", DeleteWordBack, C),
         KeyBinding::new("secondary-delete", DeleteWordForward, C),
+        KeyBinding::new("secondary-shift-k", DeleteLine, C),
         KeyBinding::new("left", Left, C),
         KeyBinding::new("right", Right, C),
         KeyBinding::new("up", Up, C),

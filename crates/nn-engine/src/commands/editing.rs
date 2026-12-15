@@ -383,6 +383,25 @@ pub fn delete_word_right(
     delete_range(doc, sel, history, sel.head..end, now);
 }
 
+/// 删除光标所在整行（Ctrl+Shift+K）。多行时删掉整行含行尾换行；
+/// 末行删掉其前的换行，避免留下多余空行；唯一行则清空内容。
+pub fn delete_line(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) {
+    let line = doc.line_of(sel.head.min(doc.len_bytes()));
+    let range = if line + 1 < doc.line_count() {
+        doc.line_start(line)..doc.line_start(line + 1)
+    } else if line > 0 {
+        doc.line_end(line - 1)..doc.line_end(line)
+    } else {
+        0..doc.line_end(0)
+    };
+    delete_range(doc, sel, history, range, now);
+}
+
 /// 用文本替换给定区间，整批记录事务（选区替换 / IME 提交共用）。
 pub fn replace_range(
     doc: &mut TextDocument,
@@ -789,5 +808,32 @@ mod tests {
         assert_eq!(text(&d), "hello ");
         h.undo(&mut d);
         assert_eq!(text(&d), "hello world");
+    }
+
+    #[test]
+    fn delete_line_removes_middle_line_with_newline() {
+        let mut d = TextDocument::new("a\nb\nc");
+        let mut sel = Selection::collapsed(d.line_start(1));
+        let mut h = History::new();
+        delete_line(&mut d, &mut sel, &mut h, Instant::now());
+        assert_eq!(text(&d), "a\nc");
+    }
+
+    #[test]
+    fn delete_line_last_line_removes_preceding_newline() {
+        let mut d = TextDocument::new("a\nb");
+        let mut sel = Selection::collapsed(d.line_start(1));
+        let mut h = History::new();
+        delete_line(&mut d, &mut sel, &mut h, Instant::now());
+        assert_eq!(text(&d), "a");
+    }
+
+    #[test]
+    fn delete_line_only_line_clears() {
+        let mut d = TextDocument::new("abc");
+        let mut sel = Selection::collapsed(0);
+        let mut h = History::new();
+        delete_line(&mut d, &mut sel, &mut h, Instant::now());
+        assert_eq!(text(&d), "");
     }
 }

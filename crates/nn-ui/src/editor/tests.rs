@@ -129,6 +129,13 @@ async fn cut_with_selection_deletes_only_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn delete_line_shortcut_removes_current_line(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "a\nb\nc").await;
+    cx.simulate_keystrokes("secondary-shift-k");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "b\nc");
+}
+
+#[gpui::test]
 async fn cjk_input_lands_as_whole_characters(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "").await;
     cx.simulate_input("你好");
