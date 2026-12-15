@@ -1427,10 +1427,13 @@ impl Root {
     }
 
     /// 当前活动标签的面包屑文本（根 → 光标所在符号，最多 4 层）。
-    fn breadcrumb_text(&self, cx: &App) -> Option<String> {
-        let cursor = self.active_editor()?.read(cx).cursor_line();
-        let labels = outline::breadcrumb_labels(self.outline.items(), cursor);
-        (!labels.is_empty()).then(|| labels.join(" › "))
+    /// 面包屑分段（行号 + 标签），供可点击跳转。
+    fn breadcrumb_targets(&self, cx: &App) -> Vec<(usize, String)> {
+        let Some(editor) = self.active_editor() else {
+            return Vec::new();
+        };
+        let cursor = editor.read(cx).cursor_line();
+        outline::breadcrumb_targets(self.outline.items(), cursor)
     }
 
     /// 切换侧栏分区（文件树 / 大纲），并顺带刷新大纲。
@@ -3872,21 +3875,43 @@ impl gpui::Render for Root {
             self.render_tab_strip(cx).into_any_element()
         };
         let breadcrumb_theme = self.theme;
-        let breadcrumb = self.breadcrumb_text(cx).map(move |text| {
-            gpui::div()
+        let breadcrumb_targets = self.breadcrumb_targets(cx);
+        let breadcrumb = (!breadcrumb_targets.is_empty()).then(|| {
+            let mut row = gpui::div()
                 .flex()
                 .items_center()
                 .h(px(22.))
                 .px_3()
+                .gap_1()
                 .text_size(px(11.))
                 .text_color(rgb(breadcrumb_theme.muted))
                 .bg(rgb(breadcrumb_theme.surface))
                 .border_b_1()
                 .border_color(rgb(breadcrumb_theme.overlay))
                 .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(text)
+                .whitespace_nowrap();
+            for (depth, (line, label)) in breadcrumb_targets.into_iter().enumerate() {
+                if depth > 0 {
+                    row = row.child(gpui::div().child("›"));
+                }
+                row = row.child(
+                    gpui::div()
+                        .id(("breadcrumb", depth))
+                        .px_1()
+                        .rounded(px(3.))
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(rgb(breadcrumb_theme.body_bg)))
+                        .text_color(rgb(breadcrumb_theme.fg))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |root, _: &MouseDownEvent, window, cx| {
+                                root.jump_to_outline_line(line, window, cx);
+                            }),
+                        )
+                        .child(label),
+                );
+            }
+            row
         });
         let conflicts = self.render_conflict_panel(cx);
         let quick_open = quick_open::render(self, cx);

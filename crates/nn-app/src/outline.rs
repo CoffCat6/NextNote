@@ -337,7 +337,19 @@ mod tests {
 ///
 /// 采用"光标行之前最近一条 + 逐级找更浅 depth"的启发式；非符号/无子项时为空。
 /// 最多保留最后 4 层，避免深层嵌套撑满界面。
+#[cfg(test)]
 pub(super) fn breadcrumb_labels(items: &[OutlineItem], cursor_line: usize) -> Vec<String> {
+    breadcrumb_targets(items, cursor_line)
+        .into_iter()
+        .map(|(_, label)| label)
+        .collect()
+}
+
+/// 同 [`breadcrumb_labels`]，但每段额外带上跳转行号（面包屑可点击用）。
+pub(super) fn breadcrumb_targets(
+    items: &[OutlineItem],
+    cursor_line: usize,
+) -> Vec<(usize, String)> {
     let Some(mut index) = items.iter().rposition(|item| item.line <= cursor_line) else {
         return Vec::new();
     };
@@ -367,14 +379,26 @@ pub(super) fn breadcrumb_labels(items: &[OutlineItem], cursor_line: usize) -> Ve
     let start = chain.len().saturating_sub(4);
     chain[start..]
         .iter()
-        .map(|&item| items[item].label.clone())
+        .map(|&item| (items[item].line, items[item].label.clone()))
         .collect()
 }
 
 #[cfg(test)]
 mod breadcrumb_tests {
-    use super::breadcrumb_labels;
+    use super::{breadcrumb_labels, breadcrumb_targets};
     use nn_core::outline;
+
+    #[test]
+    fn breadcrumb_targets_carry_line_numbers() {
+        let text = "impl Config {\n    fn new() {\n        let x = 1;\n    }\n}\n";
+        let items = outline(text, "rust", 4, nn_core::MAX_ITEMS);
+        let targets = breadcrumb_targets(&items, 2);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].1, "impl Config");
+        assert_eq!(targets[1].1, "new");
+        // 行号可用于跳转（0 起，与大纲一致）
+        assert!(targets.iter().all(|(line, _)| *line < 5));
+    }
 
     #[test]
     fn breadcrumb_walks_ancestors_for_cursor_inside_fn() {
