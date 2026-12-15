@@ -796,7 +796,7 @@ pub(super) fn activity_bar(root: &Root, cx: &mut gpui::Context<Root>) -> gpui::A
                             .rounded(px(6.))
                             .bg(rgb(theme.blue))
                             .text_size(px(8.))
-                            .text_color(rgb(theme.bg))
+                            .text_color(rgb(nn_ui::theme::on_accent(theme.blue)))
                             .child(text),
                     );
                 }
@@ -1339,7 +1339,7 @@ pub(super) fn render_prompt(
         .key_context("SidebarPrompt")
         .w(px(420.))
         .p_4()
-        .rounded(px(8.))
+        .rounded(px(nn_ui::theme::RADIUS_CARD))
         .bg(rgb(theme.surface))
         .border_1()
         .border_color(rgb(theme.overlay))
@@ -1375,6 +1375,7 @@ pub(super) fn render_prompt(
                         .text_size(px(12.))
                         .text_color(rgb(theme.fg))
                         .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(rgb(theme.body_bg)))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|root, _: &MouseDownEvent, window, cx| {
@@ -1395,7 +1396,11 @@ pub(super) fn render_prompt(
                             theme.blue
                         }))
                         .text_size(px(12.))
-                        .text_color(rgb(theme.bg))
+                        .text_color(rgb(nn_ui::theme::on_accent(if mode.is_delete() {
+                            theme.red
+                        } else {
+                            theme.blue
+                        })))
                         .cursor(CursorStyle::PointingHand)
                         .on_mouse_down(
                             MouseButton::Left,

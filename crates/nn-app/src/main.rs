@@ -3653,7 +3653,7 @@ impl Root {
         let card = gpui::div()
             .w(px(520.))
             .p_4()
-            .rounded(px(10.))
+            .rounded(px(nn_ui::theme::RADIUS_CARD))
             .bg(rgb(theme.surface))
             .border_1()
             .border_color(rgb(theme.overlay))
@@ -3719,7 +3719,7 @@ impl Root {
                             .rounded(px(4.))
                             .bg(rgb(theme.blue))
                             .text_size(px(12.))
-                            .text_color(rgb(theme.bg))
+                            .text_color(rgb(nn_ui::theme::on_accent(theme.blue)))
                             .cursor(CursorStyle::PointingHand)
                             .on_mouse_down(
                                 MouseButton::Left,

@@ -302,14 +302,14 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
             .child(
                 gpui::div()
                     .id("encoding-reload")
-                    .px_2()
+                    .px_3()
                     .py_1()
-                    .rounded(px(3.))
+                    .rounded(px(nn_ui::theme::RADIUS_ROW))
                     .border_1()
                     .border_color(rgb(theme.blue))
                     .bg(rgb(theme.blue))
-                    .text_size(px(11.))
-                    .text_color(rgb(theme.bg))
+                    .text_size(px(nn_ui::theme::FS_BODY))
+                    .text_color(rgb(nn_ui::theme::on_accent(theme.blue)))
                     .cursor(gpui::CursorStyle::PointingHand)
                     .on_mouse_down(
                         MouseButton::Left,

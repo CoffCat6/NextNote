@@ -1149,7 +1149,7 @@ impl CodeEditor {
             },
             move |bounds, (lines, vp, thickness), window, _| {
                 // 底色（先铺满，再叠线条与视口框）
-                window.paint_quad(gpui::fill(bounds, gpui::rgb(theme.code_bg)));
+                window.paint_quad(gpui::fill(bounds, gpui::rgb(theme.surface)));
                 let base_x = bounds.origin.x;
                 let base_y = bounds.origin.y;
                 for line in lines {

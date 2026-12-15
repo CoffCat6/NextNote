@@ -147,7 +147,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                     .rounded(px(4.))
                     .bg(rgb(theme.blue))
                     .text_size(px(12.))
-                    .text_color(rgb(theme.bg))
+                    .text_color(rgb(nn_ui::theme::on_accent(theme.blue)))
                     .cursor(CursorStyle::PointingHand)
                     .on_mouse_down(
                         MouseButton::Left,

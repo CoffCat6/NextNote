@@ -3631,13 +3631,13 @@ fn render_history(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyEle
     }
 
     if loading && all.is_empty() {
-        list = list.child(
-            gpui::div()
-                .p_3()
-                .text_size(px(11.))
-                .text_color(rgb(secondary_text(theme)))
-                .child("读取历史…"),
-        );
+        list = list.child(nn_ui::components::empty_state(
+            theme,
+            "⟳",
+            secondary_text(theme),
+            "正在读取历史",
+            "稍候…",
+        ));
     } else if entries.is_empty() {
         list = list.child(empty_state(
             theme,
@@ -4648,7 +4648,7 @@ fn render_diff(root: &mut Root, cx: &mut gpui::Context<Root>) -> gpui::AnyElemen
                                 .py_1()
                                 .rounded(px(4.))
                                 .bg(rgb(theme.blue))
-                                .text_color(rgb(theme.bg))
+                                .text_color(rgb(nn_ui::theme::on_accent(theme.blue)))
                                 .cursor(CursorStyle::PointingHand)
                                 .hover(|style| style.bg(gpui::rgba(theme.blue << 8 | 0xE6)))
                                 .child(if reverse {
@@ -4966,6 +4966,7 @@ pub(super) fn render_confirm(root: &mut Root, cx: &mut gpui::Context<Root>) -> O
                         .text_size(px(12.))
                         .text_color(rgb(theme.fg))
                         .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(rgb(theme.body_bg)))
                         .child("取消")
                         .on_mouse_down(
                             MouseButton::Left,
@@ -4983,7 +4984,7 @@ pub(super) fn render_confirm(root: &mut Root, cx: &mut gpui::Context<Root>) -> O
                         .rounded(px(4.))
                         .bg(rgb(confirm_bg))
                         .text_size(px(12.))
-                        .text_color(rgb(theme.bg))
+                        .text_color(rgb(nn_ui::theme::on_accent(confirm_bg)))
                         .cursor(CursorStyle::PointingHand)
                         .child(confirm_label)
                         .on_mouse_down(
@@ -5096,6 +5097,7 @@ pub(super) fn render_prompt(root: &mut Root, cx: &mut gpui::Context<Root>) -> Op
                         .text_size(px(12.))
                         .text_color(rgb(theme.fg))
                         .cursor(CursorStyle::PointingHand)
+                        .hover(|style| style.bg(rgb(theme.body_bg)))
                         .child("取消")
                         .on_mouse_down(
                             MouseButton::Left,
@@ -5114,7 +5116,7 @@ pub(super) fn render_prompt(root: &mut Root, cx: &mut gpui::Context<Root>) -> Op
                         .rounded(px(4.))
                         .bg(rgb(theme.blue))
                         .text_size(px(12.))
-                        .text_color(rgb(theme.bg))
+                        .text_color(rgb(nn_ui::theme::on_accent(theme.blue)))
                         .cursor(CursorStyle::PointingHand)
                         .child("确定")
                         .on_mouse_down(

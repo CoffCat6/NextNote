@@ -748,11 +748,11 @@ fn action_button(
     gpui::div()
         .id(id)
         .px_2()
-        .py(px(2.))
-        .rounded(px(3.))
+        .py_1()
+        .rounded(px(nn_ui::theme::RADIUS_ROW))
         .border_1()
         .border_color(rgb(theme.overlay))
-        .text_size(px(11.))
+        .text_size(px(nn_ui::theme::FS_BODY))
         .text_color(rgb(theme.fg))
         .cursor(CursorStyle::PointingHand)
         .hover(|style| style.bg(rgb(theme.body_bg)))
@@ -844,9 +844,9 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         tabs = tabs.child(
             gpui::div()
                 .id(("toolbox-tab", index))
-                .px_2()
+                .px_3()
                 .py_1()
-                .rounded(px(3.))
+                .rounded(px(nn_ui::theme::RADIUS_ROW))
                 .text_size(px(12.))
                 .text_color(rgb(if selected { theme.blue } else { theme.muted }))
                 .bg(rgb(if selected {
@@ -894,7 +894,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         gpui::div()
             .flex_1()
             .min_h(px(0.))
-            .rounded(px(4.))
+            .rounded(px(nn_ui::theme::RADIUS_ROW))
             .border_1()
             .border_color(rgb(theme.overlay))
             .overflow_hidden()
@@ -980,12 +980,12 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
                 .id("toolbox-run")
                 .px_3()
                 .py_1()
-                .rounded(px(4.))
+                .rounded(px(nn_ui::theme::RADIUS_ROW))
                 .bg(rgb(theme.blue))
                 .text_size(px(12.))
-                .text_color(rgb(theme.bg))
+                .text_color(rgb(nn_ui::theme::on_accent(theme.blue)))
                 .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.opacity(0.9))
+                .hover(|style| style.bg(rgb(theme.blue)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|root, _: &MouseDownEvent, _, cx| {
@@ -999,7 +999,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
                 .id("toolbox-insert")
                 .px_3()
                 .py_1()
-                .rounded(px(4.))
+                .rounded(px(nn_ui::theme::RADIUS_ROW))
                 .border_1()
                 .border_color(rgb(theme.overlay))
                 .text_size(px(12.))
@@ -1022,7 +1022,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
                 .id("toolbox-copy")
                 .px_3()
                 .py_1()
-                .rounded(px(4.))
+                .rounded(px(nn_ui::theme::RADIUS_ROW))
                 .border_1()
                 .border_color(rgb(theme.overlay))
                 .text_size(px(12.))
@@ -1049,7 +1049,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
                 .id("toolbox-load")
                 .px_3()
                 .py_1()
-                .rounded(px(4.))
+                .rounded(px(nn_ui::theme::RADIUS_ROW))
                 .border_1()
                 .border_color(rgb(theme.overlay))
                 .text_size(px(12.))
@@ -1069,7 +1069,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
                 .id("toolbox-clear")
                 .px_3()
                 .py_1()
-                .rounded(px(4.))
+                .rounded(px(nn_ui::theme::RADIUS_ROW))
                 .border_1()
                 .border_color(rgb(theme.overlay))
                 .text_size(px(12.))
@@ -1122,13 +1122,13 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
                 gpui::div()
                     .h(px(5.))
                     .w_full()
-                    .rounded(px(2.5))
+                    .rounded(px(nn_ui::theme::RADIUS_DOT))
                     .bg(rgb(theme.overlay))
                     .child(
                         gpui::div()
                             .h_full()
                             .w(relative(ratio))
-                            .rounded(px(2.5))
+                            .rounded(px(nn_ui::theme::RADIUS_DOT))
                             .bg(rgb(theme.blue)),
                     ),
             )
@@ -1201,7 +1201,7 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         .overflow_y_scroll()
         .track_scroll(&output_scroll)
         .p_2()
-        .rounded(px(4.))
+        .rounded(px(nn_ui::theme::RADIUS_ROW))
         .bg(rgb(if is_error {
             theme.surface
         } else {
@@ -1242,21 +1242,12 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         )
         .child(gpui::div().flex_1())
         .child(
-            gpui::div()
-                .id("toolbox-close")
-                .px_2()
-                .rounded(px(3.))
-                .text_size(px(16.))
-                .text_color(rgb(theme.muted))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|style| style.bg(rgb(theme.body_bg)).text_color(rgb(theme.fg)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|root, _: &MouseDownEvent, window, cx| {
-                        close(root, window, cx);
-                    }),
-                )
-                .child("×"),
+            nn_ui::components::close_button(theme, "toolbox-close").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|root, _: &MouseDownEvent, window, cx| {
+                    close(root, window, cx);
+                }),
+            ),
         );
 
     let body = gpui::div()
@@ -1279,8 +1270,8 @@ pub(super) fn render(root: &mut Root, cx: &mut gpui::Context<Root>) -> Option<gp
         .id("toolbox")
         .w(px(820.))
         .h(px(640.))
-        .p_3()
-        .rounded(px(8.))
+        .p_4()
+        .rounded(px(nn_ui::theme::RADIUS_CARD))
         .bg(rgb(theme.surface))
         .border_1()
         .border_color(rgb(theme.overlay))
