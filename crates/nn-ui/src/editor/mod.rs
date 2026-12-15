@@ -2266,6 +2266,35 @@ impl CodeEditor {
     }
 
     /// 去掉与主光标或彼此重合的附加光标。
+    /// 多光标行操作：所有光标均塌缩（无选区）时才走按行映射的批量实现。
+    fn multi_line_ready(&self) -> bool {
+        !self.read_only
+            && !self.extra_cursors.is_empty()
+            && self.all_cursors().iter().all(|sel| sel.is_empty())
+    }
+
+    /// 用多光标引擎函数执行编辑，并统一回收光标 / 脏标记 / 重绘。
+    fn multi_line_op(
+        &mut self,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut TextDocument, &mut [Selection], &mut History),
+    ) {
+        if self.read_only {
+            return;
+        }
+        let mut cursors = self.all_cursors();
+        run(&mut self.doc, &mut cursors, &mut self.history);
+        cursors.sort_by_key(|sel| sel.start());
+        let mut sels = cursors;
+        self.sel = sels.remove(0);
+        self.extra_cursors = sels;
+        self.dedupe_cursors();
+        self.dirty = true;
+        self.invalidate_from_edit_log();
+        cx.emit(EditorEvent::Changed);
+        self.after_move(cx);
+    }
+
     fn dedupe_cursors(&mut self) {
         let primary = self.sel.start();
         let mut seen = std::collections::HashSet::from([primary]);
@@ -3017,23 +3046,41 @@ impl CodeEditor {
 
     fn on_move_lines_up(&mut self, _: &MoveLinesUp, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
-        self.edit(cx, |doc, sel, history| {
-            commands::move_lines_up(doc, sel, history, now);
-        });
+        if self.multi_line_ready() {
+            self.multi_line_op(cx, |doc, cursors, history| {
+                commands::move_lines_up_multi(doc, cursors, history, now)
+            });
+        } else {
+            self.edit(cx, |doc, sel, history| {
+                commands::move_lines_up(doc, sel, history, now);
+            });
+        }
     }
 
     fn on_move_lines_down(&mut self, _: &MoveLinesDown, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
-        self.edit(cx, |doc, sel, history| {
-            commands::move_lines_down(doc, sel, history, now);
-        });
+        if self.multi_line_ready() {
+            self.multi_line_op(cx, |doc, cursors, history| {
+                commands::move_lines_down_multi(doc, cursors, history, now)
+            });
+        } else {
+            self.edit(cx, |doc, sel, history| {
+                commands::move_lines_down(doc, sel, history, now);
+            });
+        }
     }
 
     fn on_duplicate_lines(&mut self, _: &DuplicateLines, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
-        self.edit(cx, |doc, sel, history| {
-            commands::duplicate_lines(doc, sel, history, now);
-        });
+        if self.multi_line_ready() {
+            self.multi_line_op(cx, |doc, cursors, history| {
+                commands::duplicate_lines_multi(doc, cursors, history, now)
+            });
+        } else {
+            self.edit(cx, |doc, sel, history| {
+                commands::duplicate_lines(doc, sel, history, now);
+            });
+        }
     }
 
     fn on_toggle_comment(&mut self, _: &ToggleComment, _: &mut Window, cx: &mut Context<Self>) {
@@ -3043,7 +3090,18 @@ impl CodeEditor {
             return;
         };
         let now = self.now();
-        self.edit(cx, |doc, sel, history| {
+        // 多光标：同一行只保留一个光标（否则同行两次切换会互相抵消）。
+        if !self.extra_cursors.is_empty() {
+            let mut seen = std::collections::HashSet::new();
+            let mut cursors: Vec<Selection> = self
+                .all_cursors()
+                .into_iter()
+                .filter(|sel| seen.insert(self.doc.line_of(sel.head)))
+                .collect();
+            self.sel = cursors.remove(0);
+            self.extra_cursors = cursors;
+        }
+        self.edit_all(cx, |doc, sel, history| {
             commands::toggle_line_comment(doc, sel, history, prefix, now);
         });
     }

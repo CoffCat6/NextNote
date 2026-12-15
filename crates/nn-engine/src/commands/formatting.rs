@@ -489,3 +489,203 @@ pub fn spaces_to_tabs(
             .collect()
     })
 }
+
+// ---------------------------------------------------------------------------
+// 多光标整行操作（按行映射，游标升降后按行列还原）
+// ---------------------------------------------------------------------------
+
+fn line_col_chars(doc: &TextDocument, offset: usize) -> (usize, usize) {
+    let offset = offset.min(doc.len_bytes());
+    let line = doc.line_of(offset);
+    let start = doc.line_start(line);
+    (line, doc.text_slice(start..offset).chars().count())
+}
+
+fn distinct_blocks(lines: &[usize]) -> Vec<(usize, usize)> {
+    let mut blocks = Vec::new();
+    if lines.is_empty() {
+        return blocks;
+    }
+    let mut a = lines[0];
+    let mut b = a;
+    for &l in &lines[1..] {
+        if l == b + 1 {
+            b = l;
+        } else {
+            blocks.push((a, b));
+            a = l;
+            b = l;
+        }
+    }
+    blocks.push((a, b));
+    blocks
+}
+
+fn restore_cursors(
+    doc: &TextDocument,
+    cursors: &mut [Selection],
+    originals: &[(usize, usize)],
+    map: &std::collections::HashMap<usize, usize>,
+) {
+    for (i, sel) in cursors.iter_mut().enumerate() {
+        let (line, col) = originals[i];
+        let new_line = map.get(&line).copied().unwrap_or(line);
+        let offset = doc.offset_at_col(new_line, col);
+        *sel = Selection::collapsed(offset);
+    }
+}
+
+/// 多光标整行上移：相邻光标行合并为块整体上移，光标按行列还原。
+pub fn move_lines_up_multi(
+    doc: &mut TextDocument,
+    cursors: &mut [Selection],
+    history: &mut History,
+    now: std::time::Instant,
+) {
+    let originals: Vec<(usize, usize)> = cursors
+        .iter()
+        .map(|sel| line_col_chars(doc, sel.head))
+        .collect();
+    let mut lines: Vec<usize> = originals.iter().map(|(line, _)| *line).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    let mut map = std::collections::HashMap::new();
+    for (a, b) in distinct_blocks(&lines) {
+        if a == 0 {
+            continue;
+        }
+        let prev_ls = doc.line_start(a - 1);
+        let prev_le = doc.line_end(a - 1);
+        let block_ls = doc.line_start(a);
+        let block_le = doc.line_end(b);
+        let prev_text = doc.text_slice(prev_ls..prev_le);
+        let block_text = doc.text_slice(block_ls..block_le);
+        let replacement = format!("{block_text}\n{prev_text}");
+        let mut tmp = Selection::collapsed(0);
+        replace_range(doc, &mut tmp, history, prev_ls..block_le, &replacement, now);
+        let block_len = b - a + 1;
+        for line in a..=b {
+            map.insert(line, line - 1);
+        }
+        map.insert(a - 1, a - 1 + block_len);
+    }
+    restore_cursors(doc, cursors, &originals, &map);
+}
+
+/// 多光标整行下移：从下往上处理块，光标按行列还原。
+pub fn move_lines_down_multi(
+    doc: &mut TextDocument,
+    cursors: &mut [Selection],
+    history: &mut History,
+    now: std::time::Instant,
+) {
+    let originals: Vec<(usize, usize)> = cursors
+        .iter()
+        .map(|sel| line_col_chars(doc, sel.head))
+        .collect();
+    let mut lines: Vec<usize> = originals.iter().map(|(line, _)| *line).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    let mut map = std::collections::HashMap::new();
+    for (a, b) in distinct_blocks(&lines).into_iter().rev() {
+        if b + 1 >= doc.line_count() {
+            continue;
+        }
+        let cur_ls = doc.line_start(a);
+        let cur_le = doc.line_end(b);
+        let next_ls = doc.line_start(b + 1);
+        let next_le = doc.line_end(b + 1);
+        let cur_text = doc.text_slice(cur_ls..cur_le);
+        let next_text = doc.text_slice(next_ls..next_le);
+        let replacement = format!("{next_text}\n{cur_text}");
+        let mut tmp = Selection::collapsed(0);
+        replace_range(doc, &mut tmp, history, cur_ls..next_le, &replacement, now);
+        for line in a..=b {
+            map.insert(line, line + 1);
+        }
+        map.insert(b + 1, a);
+    }
+    restore_cursors(doc, cursors, &originals, &map);
+}
+
+/// 多光标复制行：每个不同行下方插入一份副本；光标留在原行（下方副本不抢光标）。
+pub fn duplicate_lines_multi(
+    doc: &mut TextDocument,
+    cursors: &mut [Selection],
+    history: &mut History,
+    now: std::time::Instant,
+) {
+    let originals: Vec<(usize, usize)> = cursors
+        .iter()
+        .map(|sel| line_col_chars(doc, sel.head))
+        .collect();
+    let mut lines: Vec<usize> = originals.iter().map(|(line, _)| *line).collect();
+    lines.sort_unstable();
+    lines.dedup();
+    let ascending = lines.clone();
+    for &line in lines.iter().rev() {
+        let ls = doc.line_start(line);
+        let le = doc.line_end(line);
+        let text = doc.text_slice(ls..le);
+        let mut tmp = Selection::collapsed(le);
+        replace_range(doc, &mut tmp, history, le..le, &format!("\n{text}"), now);
+    }
+    let mut map = std::collections::HashMap::new();
+    for (line, _) in &originals {
+        let below = ascending.iter().filter(|&&x| x < *line).count();
+        map.insert(*line, line + below);
+    }
+    restore_cursors(doc, cursors, &originals, &map);
+}
+
+#[cfg(test)]
+mod multi_line_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn text(d: &TextDocument) -> String {
+        d.text_slice(0..d.len_bytes())
+    }
+
+    fn cursors_at(doc: &TextDocument, lines: &[usize]) -> Vec<Selection> {
+        lines
+            .iter()
+            .map(|line| Selection::collapsed(doc.line_start(*line)))
+            .collect()
+    }
+
+    #[test]
+    fn move_up_moves_two_cursor_lines_as_block() {
+        let mut d = TextDocument::new("a\nb\nc\n");
+        let mut cursors = cursors_at(&d, &[1, 2]);
+        let mut h = History::new();
+        move_lines_up_multi(&mut d, &mut cursors, &mut h, Instant::now());
+        assert_eq!(text(&d), "b\nc\na\n");
+        // 两个光标跟到第 0、1 行
+        assert_eq!(cursors[0].head, d.line_start(0));
+        assert_eq!(cursors[1].head, d.line_start(1));
+    }
+
+    #[test]
+    fn move_down_moves_block_down() {
+        let mut d = TextDocument::new("a\nb\nc\n");
+        let mut cursors = cursors_at(&d, &[0, 1]);
+        let mut h = History::new();
+        move_lines_down_multi(&mut d, &mut cursors, &mut h, Instant::now());
+        assert_eq!(text(&d), "c\na\nb\n");
+        assert_eq!(cursors[0].head, d.line_start(1));
+        assert_eq!(cursors[1].head, d.line_start(2));
+    }
+
+    #[test]
+    fn duplicate_two_cursor_lines_keeps_cursors_on_originals() {
+        let mut d = TextDocument::new("a\nb\nc\n");
+        let mut cursors = cursors_at(&d, &[1, 2]);
+        let mut h = History::new();
+        duplicate_lines_multi(&mut d, &mut cursors, &mut h, Instant::now());
+        assert_eq!(text(&d), "a\nb\nb\nc\nc\n");
+        // 原第 1 行仍在（光标 line1），原第 2 行因上方多出一行而下移到 line3
+        assert_eq!(cursors[0].head, d.line_start(1));
+        assert_eq!(cursors[1].head, d.line_start(3));
+    }
+}

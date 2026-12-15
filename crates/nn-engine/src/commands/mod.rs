@@ -19,9 +19,10 @@ pub use editing::{
     select_all, select_line, selection_text, settled, smart_backspace, toggle_line_comment,
 };
 pub use formatting::{
-    CaseMode, dedupe_lines, duplicate_lines, move_lines_down, move_lines_up, remove_blank_lines,
-    reverse_lines, sort_lines, spaces_to_tabs, tabs_to_spaces, transform_case,
-    trim_trailing_whitespace, wrap_or_insert_pair, wrap_selection,
+    CaseMode, dedupe_lines, duplicate_lines, duplicate_lines_multi, move_lines_down,
+    move_lines_down_multi, move_lines_up, move_lines_up_multi, remove_blank_lines, reverse_lines,
+    sort_lines, spaces_to_tabs, tabs_to_spaces, transform_case, trim_trailing_whitespace,
+    wrap_or_insert_pair, wrap_selection,
 };
 
 #[cfg(test)]
