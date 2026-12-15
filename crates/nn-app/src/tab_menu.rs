@@ -10,7 +10,7 @@ use gpui::{
 
 use crate::Root;
 
-const MENU_WIDTH: f32 = 168.0;
+const MENU_WIDTH: f32 = nn_ui::theme::MENU_W;
 const ITEM_HEIGHT: f32 = 26.0;
 
 pub(super) struct TabMenuState {
@@ -143,8 +143,9 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
             .flex()
             .items_center()
             .h(px(ITEM_HEIGHT))
-            .px_3()
-            .text_size(px(12.))
+            .px_2()
+            .rounded(px(nn_ui::theme::RADIUS_ROW))
+            .text_size(px(nn_ui::theme::FS_BODY))
             .text_color(rgb(theme.fg))
             .cursor(CursorStyle::PointingHand)
             .hover(|style| style.bg(rgb(theme.body_bg)))

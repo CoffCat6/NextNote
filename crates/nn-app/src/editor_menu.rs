@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::{Root, menu_bar};
 
-const MENU_WIDTH: f32 = 208.0;
+const MENU_WIDTH: f32 = nn_ui::theme::MENU_W;
 const ITEM_HEIGHT: f32 = 26.0;
 const MENU_HEIGHT: f32 = 386.0;
 
@@ -233,7 +233,7 @@ fn menu_item(
         .gap_2()
         .h(px(ITEM_HEIGHT))
         .px_2()
-        .rounded(px(3.))
+        .rounded(px(nn_ui::theme::RADIUS_ROW))
         .text_size(px(12.))
         .text_color(rgb(if enabled { theme.fg } else { theme.muted }))
         .child(label);

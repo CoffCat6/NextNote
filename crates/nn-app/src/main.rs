@@ -1742,13 +1742,13 @@ impl Root {
                 gpui::div()
                     .px_3()
                     .py_2()
-                    .rounded(px(6.))
+                    .rounded(px(nn_ui::theme::RADIUS_MENU))
                     .bg(rgb(theme.surface))
                     .border_1()
                     .border_color(rgb(theme.overlay))
                     .shadow_lg()
                     .max_w(px(380.))
-                    .text_size(px(12.))
+                    .text_size(px(nn_ui::theme::FS_BODY))
                     .text_color(rgb(color))
                     .child(toast.text.clone()),
             );
@@ -3758,12 +3758,16 @@ fn panel_button(theme: Theme, label: &str, primary: bool) -> gpui::Div {
     gpui::div()
         .px_2()
         .py_1()
-        .rounded(px(3.))
+        .rounded(px(nn_ui::theme::RADIUS_ROW))
         .border_1()
         .border_color(rgb(if primary { theme.blue } else { theme.overlay }))
         .bg(rgb(if primary { theme.blue } else { theme.body_bg }))
-        .text_size(px(11.))
-        .text_color(rgb(if primary { theme.bg } else { theme.fg }))
+        .text_size(px(nn_ui::theme::FS_BODY))
+        .text_color(rgb(if primary {
+            nn_ui::theme::on_accent(theme.blue)
+        } else {
+            theme.fg
+        }))
         .cursor(CursorStyle::PointingHand)
         .child(label.to_string())
 }
