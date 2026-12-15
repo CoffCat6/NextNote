@@ -73,6 +73,8 @@ actions!(
         ZoomOut,
         ZoomReset,
         ToggleWordWrap,
+        ToggleFullscreen,
+        ToggleZen,
         OpenMenuFile,
         OpenMenuEdit,
         OpenMenuText,
@@ -304,6 +306,8 @@ struct Root {
     next_toast_id: u64,
     /// 用户代码片段（前缀, 模板），新建标签时注入编辑器。
     snippets: Vec<(String, String)>,
+    /// Zen 模式：隐藏菜单栏 / 侧栏 / 标签栏 / 面包屑 / 状态栏，只留正文。
+    zen: bool,
     /// 导航历史（Alt+←/→）：返回 / 前进栈。
     nav_back: Vec<NavPos>,
     nav_fwd: Vec<NavPos>,
@@ -522,6 +526,7 @@ fn main() {
                         toasts: Vec::new(),
                         next_toast_id: 0,
                         snippets: snippets::load(),
+                        zen: false,
                         nav_back: Vec::new(),
                         nav_fwd: Vec::new(),
                         split: None,
@@ -894,6 +899,8 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary--", ZoomOut, C),
         KeyBinding::new("secondary-0", ZoomReset, C),
         KeyBinding::new("alt-z", ToggleWordWrap, C),
+        KeyBinding::new("f11", ToggleFullscreen, C),
+        KeyBinding::new("f12", ToggleZen, C),
         // 菜单加速键（与常见桌面应用一致）
         KeyBinding::new("alt-f", OpenMenuFile, C),
         KeyBinding::new("alt-e", OpenMenuEdit, C),
@@ -3927,6 +3934,7 @@ impl gpui::Render for Root {
             row
         });
         let conflicts = self.render_conflict_panel(cx);
+        let status_bar = self.render_status_bar(cx);
         let quick_open = quick_open::render(self, cx);
         let goto_line = goto_line::render(self, cx);
         let editor_menu = editor_menu::render(self, cx);
@@ -4005,6 +4013,8 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_zoom_out))
             .on_action(cx.listener(Self::on_zoom_reset))
             .on_action(cx.listener(Self::on_toggle_word_wrap))
+            .on_action(cx.listener(Self::on_toggle_fullscreen))
+            .on_action(cx.listener(Self::on_toggle_zen))
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_quick_open_accept))
             .on_action(cx.listener(Self::on_quick_open_cancel))
@@ -4071,13 +4081,13 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_open_menu_text))
             .on_action(cx.listener(Self::on_open_menu_view))
             .on_action(cx.listener(Self::on_open_menu_help))
-            .child(bar)
+            .when(!self.zen, |d| d.child(bar))
             .child(
                 gpui::div()
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .children(sidebar)
+                    .when(!self.zen, |d| d.children(sidebar))
                     .child(
                         gpui::div()
                             .flex_1()
@@ -4085,8 +4095,8 @@ impl gpui::Render for Root {
                             .min_h(px(0.))
                             .flex()
                             .flex_col()
-                            .child(strip)
-                            .children(breadcrumb)
+                            .when(!self.zen, |d| d.child(strip))
+                            .when(!self.zen, |d| d.children(breadcrumb))
                             .child(pane_area),
                     ),
             )
@@ -4108,7 +4118,7 @@ impl gpui::Render for Root {
             .children(sidebar_prompt)
             .children(backdrop)
             .children(dropdown)
-            .child(self.render_status_bar(cx))
+            .when(!self.zen, |d| d.child(status_bar))
             .children(modal)
             .children(self.render_toasts(cx))
     }
@@ -4605,6 +4615,23 @@ impl Root {
         }
         self.settings.word_wrap = !self.settings.word_wrap;
         self.apply_settings(cx);
+    }
+
+    fn on_toggle_fullscreen(
+        &mut self,
+        _: &ToggleFullscreen,
+        window: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        window.toggle_fullscreen();
+    }
+
+    fn on_toggle_zen(&mut self, _: &ToggleZen, _: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open() {
+            return;
+        }
+        self.zen = !self.zen;
+        cx.notify();
     }
 
     fn on_open_menu_file(&mut self, _: &OpenMenuFile, _: &mut Window, cx: &mut Context<Self>) {
