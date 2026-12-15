@@ -860,9 +860,32 @@ pub(super) fn shortcut_label(shortcut: Option<&str>) -> String {
     }
 }
 
+/// 全部可执行命令（命令面板用）：扁平化五张菜单表，跳过动态占位项与分隔项。
+pub(super) fn all_commands() -> Vec<(&'static str, Option<&'static str>, MenuCommand)> {
+    [FILE_MENU, EDIT_MENU, TEXT_MENU, VIEW_MENU, HELP_MENU]
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            !matches!(entry.command, MenuCommand::RecentPlaceholder) && !entry.label.is_empty()
+        })
+        .map(|entry| (entry.label, entry.shortcut, entry.command))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_commands_flat_list_is_nonempty_and_excludes_placeholder() {
+        let commands = all_commands();
+        assert!(commands.len() > 20, "命令面板应汇总大量菜单项");
+        assert!(
+            commands.iter().all(|(label, _, cmd)| !label.is_empty()
+                && !matches!(cmd, MenuCommand::RecentPlaceholder))
+        );
+        assert!(commands.iter().any(|(label, _, _)| label.contains("保存")));
+    }
 
     #[test]
     fn every_menu_has_items_and_labels() {

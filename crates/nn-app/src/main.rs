@@ -15,6 +15,7 @@
 //! 标签：顺序 / 路径 / 活动索引由 `nextnote::tabs::TabSet` 管理（headless
 //! 可测），本文件只负责实体生命周期、焦点与持久化编排。
 
+mod command_palette;
 mod editor_menu;
 mod encoding_picker;
 mod git_client;
@@ -75,6 +76,9 @@ actions!(
         OpenMenuHelp,
         NavBack,
         NavForward,
+        CommandPalette,
+        CommandPaletteAccept,
+        CommandPaletteCancel,
         QuickOpen,
         QuickOpenAccept,
         QuickOpenCancel,
@@ -306,6 +310,8 @@ struct Root {
     encoding_picker: Option<encoding_picker::EncodingPickerState>,
     /// 语言模式选择面板（Change Language Mode）。
     language_picker: Option<language_picker::LanguagePickerState>,
+    /// 命令面板（`Ctrl+Shift+P`）。
+    command_palette: Option<command_palette::CommandPaletteState>,
     /// 文件树侧栏（数据与展开状态）。
     sidebar: sidebar::SidebarState,
     /// 右侧 Git 面板（状态 / 刷新 / 调宽）。
@@ -379,6 +385,7 @@ fn main() {
         cx.bind_keys(nn_ui::editor::keybindings());
         cx.bind_keys(app_keybindings());
         cx.bind_keys(quick_open_keybindings());
+        cx.bind_keys(command_palette_keybindings());
         cx.bind_keys(sidebar_prompt_keybindings());
         cx.bind_keys(goto_line_keybindings());
         cx.bind_keys(global_search_keybindings());
@@ -503,6 +510,7 @@ fn main() {
                         toolbox: None,
                         encoding_picker: None,
                         language_picker: None,
+                        command_palette: None,
                         sidebar: sidebar::SidebarState::new(workspace_root.clone(), sidebar_width),
                         git_panel: git_panel::GitPanelState::new(),
                         sidebar_open,
@@ -742,6 +750,7 @@ fn app_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-,", ToggleSettings, C),
         KeyBinding::new("secondary-comma", ToggleSettings, C),
         KeyBinding::new("secondary-p", QuickOpen, C),
+        KeyBinding::new("secondary-shift-p", CommandPalette, C),
         KeyBinding::new("secondary-g", GoToLine, C),
         KeyBinding::new("secondary-shift-f", GlobalSearch, C),
         KeyBinding::new("secondary-shift-t", ToggleToolbox, C),
@@ -874,6 +883,29 @@ fn quick_open_keybindings() -> Vec<KeyBinding> {
 }
 
 /// 侧栏文件操作对话框的键位：Enter 确认 / Esc 取消 + 单行输入编辑。
+fn command_palette_keybindings() -> Vec<KeyBinding> {
+    const C: Option<&str> = Some("CommandPalette");
+    use nn_ui::text_input as ti;
+    vec![
+        KeyBinding::new("enter", CommandPaletteAccept, C),
+        KeyBinding::new("escape", CommandPaletteCancel, C),
+        KeyBinding::new("up", ti::Up, C),
+        KeyBinding::new("down", ti::Down, C),
+        KeyBinding::new("backspace", ti::Backspace, C),
+        KeyBinding::new("delete", ti::Delete, C),
+        KeyBinding::new("left", ti::Left, C),
+        KeyBinding::new("right", ti::Right, C),
+        KeyBinding::new("shift-left", ti::SelectLeft, C),
+        KeyBinding::new("shift-right", ti::SelectRight, C),
+        KeyBinding::new("home", ti::Home, C),
+        KeyBinding::new("end", ti::End, C),
+        KeyBinding::new("secondary-a", ti::SelectAll, C),
+        KeyBinding::new("secondary-c", ti::Copy, C),
+        KeyBinding::new("secondary-x", ti::Cut, C),
+        KeyBinding::new("secondary-v", ti::Paste, C),
+    ]
+}
+
 fn sidebar_prompt_keybindings() -> Vec<KeyBinding> {
     const C: Option<&str> = Some("SidebarPrompt");
     use nn_ui::text_input as ti;
@@ -3719,6 +3751,7 @@ impl gpui::Render for Root {
         let toolbox = toolbox::render(self, cx);
         let encoding_picker = encoding_picker::render(self, cx);
         let language_picker = language_picker::render(self, cx);
+        let command_palette = command_palette::render(self, cx);
         let sidebar_menu = sidebar::render_menu(self, cx);
         let git_row_menu = git_panel::render_row_menu(self, cx);
         let git_commit_menu = git_panel::render_commit_menu(self, cx);
@@ -3788,6 +3821,9 @@ impl gpui::Render for Root {
             .on_action(cx.listener(Self::on_quick_open))
             .on_action(cx.listener(Self::on_quick_open_accept))
             .on_action(cx.listener(Self::on_quick_open_cancel))
+            .on_action(cx.listener(Self::on_command_palette))
+            .on_action(cx.listener(Self::on_command_palette_accept))
+            .on_action(cx.listener(Self::on_command_palette_cancel))
             .on_action(cx.listener(Self::on_goto_line))
             .on_action(cx.listener(Self::on_goto_line_accept))
             .on_action(cx.listener(Self::on_goto_line_cancel))
@@ -3873,6 +3909,7 @@ impl gpui::Render for Root {
             .children(toolbox)
             .children(encoding_picker)
             .children(language_picker)
+            .children(command_palette)
             .children(sidebar_menu)
             .children(git_row_menu)
             .children(git_commit_menu)
@@ -4031,6 +4068,7 @@ impl Root {
             || self.toolbox.is_some()
             || self.encoding_picker.is_some()
             || self.language_picker.is_some()
+            || self.command_palette.is_some()
             || self.sidebar_prompt.is_some()
             || self.git_confirm.is_some()
             || self.git_prompt.is_some()
@@ -4378,6 +4416,33 @@ impl Root {
 
     fn on_open_menu_help(&mut self, _: &OpenMenuHelp, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_menu(menu_bar::MenuKind::Help, cx);
+    }
+
+    fn on_command_palette(
+        &mut self,
+        _: &CommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        command_palette::open(self, window, cx);
+    }
+
+    fn on_command_palette_accept(
+        &mut self,
+        _: &CommandPaletteAccept,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        command_palette::accept(self, window, cx);
+    }
+
+    fn on_command_palette_cancel(
+        &mut self,
+        _: &CommandPaletteCancel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        command_palette::close(self, window, cx);
     }
 
     fn on_quick_open(&mut self, _: &QuickOpen, window: &mut Window, cx: &mut Context<Self>) {
