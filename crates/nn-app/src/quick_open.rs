@@ -159,27 +159,68 @@ fn move_selection(current: usize, len: usize, delta: i32) -> usize {
     ((current as i64 + i64::from(delta)).rem_euclid(len)) as usize
 }
 
-/// 筛选：文件名命中优先，其次路径命中；空查询返回前 N 项。
+/// 子序列匹配度（越小越好，返回负的间隔惩罚）；不匹配返回 None。
+///
+/// 用于模糊快速打开：`mr` 能命中 `main.rs`。
+fn subsequence_score(text: &str, query: &str) -> Option<i32> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut cursor = 0usize;
+    let mut prev: Option<usize> = None;
+    let mut score = 0i32;
+    for q in query.chars() {
+        let mut matched = None;
+        while cursor < chars.len() {
+            if chars[cursor] == q {
+                matched = Some(cursor);
+                cursor += 1;
+                break;
+            }
+            cursor += 1;
+        }
+        let pos = matched?;
+        match prev {
+            Some(p) => score -= (pos - p - 1) as i32 * 5, // 间隔惩罚
+            None => score -= pos as i32 * 2,              // 起点越靠前越好
+        }
+        prev = Some(pos);
+    }
+    Some(score)
+}
+
+/// 单条目的匹配分（越高越靠前）：文件名子串 > 文件名子序列 > 路径子串。
+fn score(label: &str, detail: &str, query: &str) -> Option<i32> {
+    let label_l = label.to_lowercase();
+    if let Some(pos) = label_l.find(query) {
+        let prefix_bonus = if pos == 0 { 200 } else { 0 };
+        return Some(1000 + prefix_bonus - pos as i32);
+    }
+    if let Some(sub) = subsequence_score(&label_l, query) {
+        return Some(600 + sub);
+    }
+    if detail.to_lowercase().contains(query) {
+        return Some(300);
+    }
+    None
+}
+
+/// 筛选并排序：文件名命中优先，其次文件名子序列，最后路径命中；空查询返回前 N 项。
 fn filter_items(items: &[QuickItem], query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
         return (0..items.len()).take(MAX_RESULTS).collect();
     }
-    let mut name_hits = Vec::new();
-    let mut path_hits = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        if item.label.to_lowercase().contains(&query) {
-            name_hits.push(index);
-        } else if item.detail.to_lowercase().contains(&query) {
-            path_hits.push(index);
-        }
-        if name_hits.len() >= MAX_RESULTS {
-            break;
-        }
-    }
-    name_hits.extend(path_hits);
-    name_hits.truncate(MAX_RESULTS);
-    name_hits
+    let mut scored: Vec<(i32, usize)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| score(&item.label, &item.detail, &query).map(|s| (s, index)))
+        .collect();
+    // 分数降序；同分按原始顺序稳定。
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored
+        .into_iter()
+        .take(MAX_RESULTS)
+        .map(|(_, index)| index)
+        .collect()
 }
 
 /// 最近文件在前，当前目录（递归扫描）在后，按路径去重。
@@ -429,6 +470,27 @@ mod tests {
         );
         assert_eq!(filter_items(&items, "").len(), 3);
         assert!(filter_items(&items, "不存在").is_empty());
+    }
+
+    #[test]
+    fn filter_fuzzy_subsequence_matches_initials() {
+        let items = vec![
+            item("main.rs", "src"),
+            item("mod.rs", "src"),
+            item("readme.md", "docs"),
+        ];
+        // "mr" 按子序列命中 main.rs / mod.rs，不命中 readme.md
+        let hits = filter_items(&items, "mr");
+        assert!(hits.contains(&0));
+        assert!(hits.contains(&1));
+        assert!(!hits.contains(&2));
+    }
+
+    #[test]
+    fn filter_ranks_prefix_substring_above_path_hit() {
+        let items = vec![item("other.rs", "src/main_helper"), item("main.rs", "src")];
+        // "main" 在 main.rs 是前缀子串，应排在仅路径命中的 other.rs 之前
+        assert_eq!(filter_items(&items, "main"), vec![1, 0]);
     }
 
     #[test]
