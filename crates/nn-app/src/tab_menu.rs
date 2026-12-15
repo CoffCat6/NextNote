@@ -4,7 +4,8 @@
 //! 状态独立存在 `Root::tab_menu` 里，不与编辑区菜单争用。
 
 use gpui::{
-    CursorStyle, MouseButton, MouseDownEvent, Pixels, Point, Window, point, prelude::*, px, rgb,
+    ClipboardItem, CursorStyle, MouseButton, MouseDownEvent, Pixels, Point, Window, point,
+    prelude::*, px, rgb,
 };
 
 use crate::Root;
@@ -30,7 +31,7 @@ pub(super) fn open(
         return;
     }
     let pinned = root.tabs.is_pinned(index);
-    let menu_height = ITEM_HEIGHT * 2.0 + 8.0;
+    let menu_height = ITEM_HEIGHT * 5.0 + 8.0;
     let viewport = window.viewport_size();
     let x = f32::from(position.x)
         .min(f32::from(viewport.width) - MENU_WIDTH - 4.)
@@ -73,6 +74,59 @@ fn close_tab(root: &mut Root, window: &mut Window, cx: &mut gpui::Context<Root>)
     root.close_tab_at(index, window, cx);
 }
 
+fn close_others(root: &mut Root, window: &mut Window, cx: &mut gpui::Context<Root>) {
+    let Some(index) = root.tab_menu.as_ref().map(|state| state.index) else {
+        return;
+    };
+    root.tab_menu = None;
+    let keep = root.tabs.get(index).map(|entry| entry.item.id);
+    let ids: Vec<u64> = root.tabs.iter().map(|entry| entry.item.id).collect();
+    for id in ids {
+        if Some(id) != keep {
+            root.close_tab_by_id(id, cx);
+        }
+    }
+    root.focus_active(window, cx);
+    cx.notify();
+}
+
+fn close_right(root: &mut Root, window: &mut Window, cx: &mut gpui::Context<Root>) {
+    let Some(index) = root.tab_menu.as_ref().map(|state| state.index) else {
+        return;
+    };
+    root.tab_menu = None;
+    let ids: Vec<u64> = root
+        .tabs
+        .iter()
+        .skip(index + 1)
+        .map(|entry| entry.item.id)
+        .collect();
+    for id in ids {
+        root.close_tab_by_id(id, cx);
+    }
+    root.focus_active(window, cx);
+    cx.notify();
+}
+
+fn copy_path(root: &mut Root, window: &mut Window, cx: &mut gpui::Context<Root>) {
+    let Some(index) = root.tab_menu.as_ref().map(|state| state.index) else {
+        return;
+    };
+    root.tab_menu = None;
+    if let Some(path) = root
+        .tabs
+        .get(index)
+        .and_then(|entry| entry.item.editor.read(cx).meta().path.clone())
+    {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+        if let Some(editor) = root.active_editor() {
+            editor.update(cx, |editor, cx| editor.set_status("已复制路径", cx));
+        }
+    }
+    root.focus_active(window, cx);
+    cx.notify();
+}
+
 pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::AnyElement> {
     let state = root.tab_menu.as_ref()?;
     let theme = root.theme;
@@ -99,6 +153,9 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
             MouseButton::Left,
             cx.listener(move |root, _: &MouseDownEvent, window, cx| match id {
                 "tab-menu-pin" => toggle_pin(root, window, cx),
+                "tab-menu-close-others" => close_others(root, window, cx),
+                "tab-menu-close-right" => close_right(root, window, cx),
+                "tab-menu-copy-path" => copy_path(root, window, cx),
                 _ => close_tab(root, window, cx),
             }),
         );
@@ -129,6 +186,9 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, _| {})
                     .child(row(pin_label, "tab-menu-pin"))
+                    .child(row("关闭其他标签", "tab-menu-close-others"))
+                    .child(row("关闭右侧标签", "tab-menu-close-right"))
+                    .child(row("复制路径", "tab-menu-copy-path"))
                     .child(row("关闭标签", "tab-menu-close")),
             )
             .into_any_element(),
