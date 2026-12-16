@@ -751,6 +751,25 @@ fn enable_wrap(cx: &mut VisualTestContext, editor: &gpui::Entity<CodeEditor>) {
     });
 }
 
+/// 光标闪烁开关：关闭后取消定时器并让光标常亮，重新开启恢复定时器。
+#[gpui::test]
+async fn cursor_blink_setting_controls_task(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "x").await;
+    let running = editor.read_with(&cx, |e, _| e.blink_task.is_some());
+    assert!(running, "默认应启动闪烁定时器");
+
+    editor.update(&mut cx, |e, cx| e.set_cursor_blink(false, cx));
+    let (running, visible) = editor.read_with(&cx, |e, _| {
+        (e.blink_task.is_some(), e.cursor_blink_on.get())
+    });
+    assert!(!running, "关闭闪烁应取消定时器");
+    assert!(visible, "关闭闪烁时光标应常亮");
+
+    editor.update(&mut cx, |e, cx| e.set_cursor_blink(true, cx));
+    let running = editor.read_with(&cx, |e, _| e.blink_task.is_some());
+    assert!(running, "重新开启应恢复定时器");
+}
+
 /// 一条超长逻辑行折成多视觉行；点击第二视觉行，光标仍在该逻辑行更靠后的位置。
 #[gpui::test]
 async fn soft_wrap_maps_visual_rows_to_offsets(cx: &mut TestAppContext) {

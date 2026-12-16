@@ -614,6 +614,27 @@ fn visual_rows(root: &crate::Root, cx: &mut gpui::Context<crate::Root>) -> Vec<g
         ),
     ));
 
+    // 光标闪烁（关闭后光标常亮）
+    rows.push(row(
+        theme,
+        "光标闪烁",
+        toggle(
+            theme,
+            "settings-cursor-blink",
+            "开",
+            "关",
+            settings.cursor_blink,
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.settings.cursor_blink = true;
+                root.apply_settings(cx);
+            }),
+            cx.listener(|root, _: &MouseDownEvent, _, cx| {
+                root.settings.cursor_blink = false;
+                root.apply_settings(cx);
+            }),
+        ),
+    ));
+
     rows
 }
 

@@ -88,6 +88,9 @@ pub struct Settings {
     pub show_minimap: bool,
     /// 字体连字（`calt` OpenType 特性）开关。
     pub font_ligatures: bool,
+    /// 光标是否闪烁（关闭后光标常亮）。默认开；旧配置缺该键时回退为 true。
+    #[serde(default = "default_true")]
+    pub cursor_blink: bool,
     /// 字体回退链（主字体缺字时依次尝试；空 = 不启用显式回退）。
     pub font_fallbacks: Vec<String>,
     /// 自动保存防抖毫秒（0 = 关闭）。
@@ -124,6 +127,7 @@ impl Default for Settings {
             show_current_line: true,
             show_minimap: false,
             font_ligatures: true,
+            cursor_blink: true,
             font_fallbacks: Vec::new(),
             autosave_delay_ms: 800,
             restore_session: true,
@@ -268,6 +272,7 @@ mod tests {
         assert!(!s.show_ruler);
         assert_eq!(s.ruler_column, 80);
         assert!(s.font_ligatures);
+        assert!(s.cursor_blink);
         assert!(s.font_fallbacks.is_empty());
         assert_eq!(s.autosave_delay_ms, 800);
         assert!(s.restore_session);
@@ -359,6 +364,7 @@ mod tests {
             show_ruler: true,
             ruler_column: 120,
             font_ligatures: false,
+            cursor_blink: false,
             font_fallbacks: vec!["Noto Sans Mono CJK SC".into(), "DejaVu Sans Mono".into()],
             autosave_delay_ms: 0,
             restore_session: false,

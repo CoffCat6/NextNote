@@ -1189,6 +1189,7 @@ fn editor_prefs(settings: &Settings) -> EditorPrefs {
         font_fallbacks: settings.font_fallbacks.clone(),
         show_current_line: settings.show_current_line,
         show_minimap: settings.show_minimap,
+        cursor_blink: settings.cursor_blink,
     }
 }
 

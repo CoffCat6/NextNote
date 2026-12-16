@@ -168,6 +168,8 @@ pub struct EditorPrefs {
     pub show_current_line: bool,
     /// Minimap 开关。
     pub show_minimap: bool,
+    /// 光标是否闪烁（关闭后光标常亮）。
+    pub cursor_blink: bool,
 }
 
 impl Default for EditorPrefs {
@@ -188,6 +190,7 @@ impl Default for EditorPrefs {
             font_fallbacks: Vec::new(),
             show_current_line: true,
             show_minimap: false,
+            cursor_blink: true,
         }
     }
 }
@@ -522,7 +525,16 @@ impl CodeEditor {
         editor
             .hl
             .set_palette(highlight::SyntaxPalette::from_theme(&editor.theme));
-        editor.blink_task = Some(cx.spawn(async move |entity, cx| {
+        editor.ensure_blink_task(cx);
+        editor
+    }
+
+    /// 启动光标闪烁定时器（约 530ms 翻转一次）；已在运行则不重复启动。
+    fn ensure_blink_task(&mut self, cx: &mut Context<Self>) {
+        if self.blink_task.is_some() {
+            return;
+        }
+        self.blink_task = Some(cx.spawn(async move |entity, cx| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(530))
@@ -538,7 +550,20 @@ impl CodeEditor {
                 }
             }
         }));
-        editor
+    }
+
+    /// 应用「是否光标闪烁」：关闭时取消定时器并让光标常亮；开启时恢复定时器。
+    pub fn set_cursor_blink(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.prefs.cursor_blink = enabled;
+        if enabled {
+            self.cursor_blink_on.set(true);
+            self.ensure_blink_task(cx);
+        } else {
+            // 丢掉任务即取消；光标保持可见。
+            self.blink_task = None;
+            self.cursor_blink_on.set(true);
+        }
+        cx.notify();
     }
 
     /// 执行菜单 / 命令面板命令；窗口参数用于查找面板等需要转移焦点的动作。
@@ -608,6 +633,8 @@ impl CodeEditor {
 
     /// 应用外观偏好（设置窗口 / 启动时从 Settings 注入）。
     pub fn set_prefs(&mut self, prefs: EditorPrefs, cx: &mut Context<Self>) {
+        let cursor_blink = prefs.cursor_blink;
+        let blink_changed = self.prefs.cursor_blink != cursor_blink;
         if self.prefs != prefs {
             self.prefs = prefs.clone();
             // 打开文件检测到的缩进覆盖全局 Tab 设置（换设置时不丢失）
@@ -623,6 +650,10 @@ impl CodeEditor {
             // 字体 / 行高 / 换行开关都会改变折行位置：让渲染层重新测量
             self.wrap = WrapLayout::default();
             self.pending_scroll_line = None;
+            // 光标闪烁开关：启停定时器（其余偏好在渲染时读取，无需额外处理）。
+            if blink_changed {
+                self.set_cursor_blink(cursor_blink, cx);
+            }
             cx.notify();
         }
     }
