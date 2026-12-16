@@ -91,6 +91,7 @@ pub(super) enum MenuCommand {
     Paste,
     SelectAll,
     ToggleComment,
+    ToggleBlockComment,
     TransformUpper,
     TransformLower,
     TransformTitle,
@@ -279,6 +280,11 @@ const EDIT_MENU: &[MenuEntry] = &[
     item("粘贴", Some("Ctrl+V"), MenuCommand::Paste),
     item("全选", Some("Ctrl+A"), MenuCommand::SelectAll),
     item("切换行注释", Some("Ctrl+/"), MenuCommand::ToggleComment),
+    item(
+        "切换块注释",
+        Some("Ctrl+Shift+/"),
+        MenuCommand::ToggleBlockComment,
+    ),
     item_after_sep("合并行", Some("Ctrl+J"), MenuCommand::JoinLines),
     item(
         "在上方插入行",
@@ -823,6 +829,9 @@ pub(super) fn execute(
         MenuCommand::SelectAll => window.dispatch_action(Box::new(nn_ui::editor::SelectAll), cx),
         MenuCommand::ToggleComment => {
             window.dispatch_action(Box::new(nn_ui::editor::ToggleComment), cx)
+        }
+        MenuCommand::ToggleBlockComment => {
+            window.dispatch_action(Box::new(nn_ui::editor::ToggleBlockComment), cx)
         }
         MenuCommand::TransformUpper => {
             window.dispatch_action(Box::new(nn_ui::editor::TransformUpper), cx)

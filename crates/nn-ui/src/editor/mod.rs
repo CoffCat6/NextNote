@@ -87,6 +87,7 @@ actions!(
         MoveLinesDown,
         DuplicateLines,
         ToggleComment,
+        ToggleBlockComment,
         JoinLines,
         InsertLineBelow,
         InsertLineAbove,
@@ -2190,6 +2191,7 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_move_lines_down))
             .on_action(cx.listener(Self::on_duplicate_lines))
             .on_action(cx.listener(Self::on_toggle_comment))
+            .on_action(cx.listener(Self::on_toggle_block_comment))
             .on_action(cx.listener(Self::on_add_cursor_up))
             .on_action(cx.listener(Self::on_add_cursor_down))
             .on_action(cx.listener(Self::on_page_up))
@@ -3461,6 +3463,22 @@ impl CodeEditor {
         }
     }
 
+    fn on_toggle_block_comment(
+        &mut self,
+        _: &ToggleBlockComment,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((open, close)) = self.meta.language.block_comment() else {
+            self.set_status("当前语言不支持块注释", cx);
+            return;
+        };
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::toggle_block_comment(doc, sel, history, open, close, now)
+        });
+    }
+
     fn on_move_lines_up(&mut self, _: &MoveLinesUp, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
         if self.multi_line_ready() {
@@ -3588,6 +3606,9 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("secondary-shift-down", MoveLinesDown, C),
         KeyBinding::new("secondary-shift-d", DuplicateLines, C),
         KeyBinding::new("secondary-/", ToggleComment, C),
+        // 块注释（Shift+/ 的字符是 "?"，两种写法都绑以适配平台）
+        KeyBinding::new("secondary-shift-/", ToggleBlockComment, C),
+        KeyBinding::new("secondary-shift-?", ToggleBlockComment, C),
         // 合并行 / 上下插入空行 / 删除到行首尾（转置字符仅菜单，避免与 Ctrl+T 跳符号冲突）
         KeyBinding::new("secondary-j", JoinLines, C),
         KeyBinding::new("secondary-enter", InsertLineBelow, C),

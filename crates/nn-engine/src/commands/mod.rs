@@ -17,8 +17,8 @@ pub use editing::{
     insert_text, join_lines, move_document_end, move_document_start, move_down, move_end,
     move_home, move_left, move_page_down, move_page_up, move_right, move_smart_home, move_up,
     move_word_left, move_word_right, outdent_with, paste, paste_rectangular, replace_range,
-    select_all, select_line, selection_text, settled, smart_backspace, toggle_line_comment,
-    transpose_chars,
+    select_all, select_line, selection_text, settled, smart_backspace, toggle_block_comment,
+    toggle_line_comment, transpose_chars,
 };
 pub use formatting::{
     CaseMode, SortMode, dedupe_lines, duplicate_lines, duplicate_lines_multi, move_lines_down,

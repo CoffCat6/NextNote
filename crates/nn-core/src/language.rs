@@ -16,6 +16,25 @@ pub struct Language {
     pub line_comment: Option<&'static str>,
 }
 
+impl Language {
+    /// 块注释起止符（不支持块注释的语言返回 `None`）。
+    ///
+    /// 单独以方法提供，避免给 [`Language`] 增加字段后要改 40+ 个 `const` 初始化器；
+    /// 仅在此处集中维护「语言 id → 块注释符」的映射。
+    pub fn block_comment(self) -> Option<(&'static str, &'static str)> {
+        match self.id {
+            "c" | "cpp" | "csharp" | "css" | "dart" | "go" | "java" | "javascript" | "kotlin"
+            | "less" | "objc" | "php" | "rust" | "scala" | "scss" | "swift" | "typescript"
+            | "sql" => Some(("/*", "*/")),
+            "html" | "xml" | "markdown" => Some(("<!--", "-->")),
+            "haskell" => Some(("{-", "-}")),
+            "ocaml" => Some(("(*", "*)")),
+            "lua" => Some(("--[[", "]]")),
+            _ => None,
+        }
+    }
+}
+
 /// 语言注册表（覆盖计划书 P0 的 30+ 常用语言；按字母序维护，防遗漏）。
 pub const LANGUAGES: &[Language] = &[
     Language {
@@ -421,6 +440,25 @@ mod tests {
 
     fn detect(file_name: &str, content: &str) -> &'static Language {
         detect_language(file_name, content)
+    }
+
+    #[test]
+    fn block_comment_tokens_by_language() {
+        let find = |id: &str| {
+            LANGUAGES
+                .iter()
+                .find(|lang| lang.id == id)
+                .copied()
+                .unwrap()
+        };
+        assert_eq!(find("rust").block_comment(), Some(("/*", "*/")));
+        assert_eq!(find("typescript").block_comment(), Some(("/*", "*/")));
+        assert_eq!(find("html").block_comment(), Some(("<!--", "-->")));
+        assert_eq!(find("haskell").block_comment(), Some(("{-", "-}")));
+        assert_eq!(find("ocaml").block_comment(), Some(("(*", "*)")));
+        assert_eq!(find("python").block_comment(), None);
+        assert_eq!(find("json").block_comment(), None);
+        assert_eq!(find("plain").block_comment(), None);
     }
 
     #[test]

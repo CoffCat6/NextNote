@@ -796,6 +796,56 @@ pub fn toggle_line_comment(
     sel.head = map(head);
 }
 
+/// 切换块注释：选区（或当前行）用 `open`/`close` 包裹；已包裹则剥离。
+///
+/// `open`/`close` 由调用方按语言提供（不支持块注释的语言不应调用本函数）。
+pub fn toggle_block_comment(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    open: &str,
+    close: &str,
+    now: std::time::Instant,
+) -> bool {
+    if open.is_empty() || close.is_empty() {
+        return false;
+    }
+    let range = if sel.is_empty() {
+        let line = doc.line_of(sel.head.min(doc.len_bytes()));
+        doc.line_start(line)..doc.line_end(line)
+    } else {
+        sel.range()
+    };
+    // 已包裹（选区两侧紧邻 open/close）→ 剥离
+    let before_start = range.start.saturating_sub(open.len());
+    let after_end = (range.end + close.len()).min(doc.len_bytes());
+    if range.start >= open.len()
+        && after_end - range.end == close.len()
+        && doc.text_slice(before_start..range.start) == open
+        && doc.text_slice(range.end..after_end) == close
+    {
+        let inner = doc.text_slice(range.clone());
+        let inner_len = inner.len();
+        replace_range(doc, sel, history, before_start..after_end, &inner, now);
+        *sel = Selection {
+            anchor: before_start,
+            head: before_start + inner_len,
+        };
+        return true;
+    }
+    // 未包裹 → 用 open+inner+close 替换，之后选中 inner
+    let inner = doc.text_slice(range.clone());
+    let inner_len = inner.len();
+    let wrapped = format!("{open}{inner}{close}");
+    let inner_start = range.start + open.len();
+    replace_range(doc, sel, history, range.clone(), &wrapped, now);
+    *sel = Selection {
+        anchor: inner_start,
+        head: inner_start + inner_len,
+    };
+    true
+}
+
 // ---------------------------------------------------------------------------
 // 合并行 / 插入空行 / 删除到行首尾 / 字符转置
 // ---------------------------------------------------------------------------
@@ -1090,6 +1140,48 @@ mod tests {
             "c".to_string(),
         ];
         assert_eq!(join_line_texts(&lines), "  a b c");
+    }
+
+    #[test]
+    fn toggle_block_comment_wraps_and_unwraps_current_line() {
+        let mut h = History::new();
+        let mut d = TextDocument::new("let x = 1;");
+        let mut sel = Selection::collapsed(0);
+        assert!(toggle_block_comment(
+            &mut d,
+            &mut sel,
+            &mut h,
+            "/*",
+            "*/",
+            Instant::now()
+        ));
+        assert_eq!(text(&d), "/*let x = 1;*/");
+        assert!(toggle_block_comment(
+            &mut d,
+            &mut sel,
+            &mut h,
+            "/*",
+            "*/",
+            Instant::now()
+        ));
+        assert_eq!(text(&d), "let x = 1;");
+    }
+
+    #[test]
+    fn toggle_block_comment_wraps_selection_and_keeps_it_selected() {
+        let mut h = History::new();
+        let mut d = TextDocument::new("abc def");
+        let mut sel = Selection { anchor: 0, head: 3 };
+        assert!(toggle_block_comment(
+            &mut d,
+            &mut sel,
+            &mut h,
+            "<!--",
+            "-->",
+            Instant::now()
+        ));
+        assert_eq!(text(&d), "<!--abc--> def");
+        assert_eq!(sel.range(), 4..7);
     }
 
     #[test]
