@@ -122,7 +122,7 @@ pub fn wrap_or_insert_pair(
 }
 
 /// 选区覆盖的行区间（末列恰在行首时不吞并下一行）。
-fn line_span_for_selection(doc: &TextDocument, sel: &Selection) -> (usize, usize) {
+pub(crate) fn line_span_for_selection(doc: &TextDocument, sel: &Selection) -> (usize, usize) {
     let range = sel.range();
     let start_line = doc.line_of(range.start.min(doc.len_bytes()));
     let mut end_line = doc.line_of(range.end.min(doc.len_bytes()));

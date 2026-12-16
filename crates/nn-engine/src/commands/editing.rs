@@ -10,7 +10,7 @@ use crate::cursor;
 use crate::history::{CommandKind, History, RopeEdit};
 use crate::selection::Selection;
 
-use super::formatting::wrap_or_insert_pair;
+use super::formatting::{line_span_for_selection, wrap_or_insert_pair};
 
 // ---------------------------------------------------------------------------
 // 移动（含选区延伸）
@@ -796,6 +796,187 @@ pub fn toggle_line_comment(
     sel.head = map(head);
 }
 
+// ---------------------------------------------------------------------------
+// 合并行 / 插入空行 / 删除到行首尾 / 字符转置
+// ---------------------------------------------------------------------------
+
+/// 把多行文本合并为一行（不含换行符）：首行保留缩进并裁掉行尾空白；
+/// 空行忽略；后续各行去前导空白后用单个空格连接。用于「合并行」命令。
+pub(crate) fn join_line_texts(lines: &[String]) -> String {
+    let mut out = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index == 0 {
+            out.push_str(line.trim_end());
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        out.push_str(trimmed);
+    }
+    out
+}
+
+/// 合并当前行与下一行（折叠光标），或合并选区覆盖的整块多行为一行。
+pub fn join_lines(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    let (start_line, mut end_line) = line_span_for_selection(doc, sel);
+    if end_line == start_line {
+        // 折叠光标 / 单行选区：至少并入下一行
+        if start_line + 1 >= doc.line_count() {
+            return false;
+        }
+        end_line = start_line + 1;
+    }
+    let start = doc.line_start(start_line);
+    let last_end = doc.line_end(end_line);
+    let end = if end_line + 1 < doc.line_count() {
+        doc.line_start(end_line + 1)
+    } else {
+        last_end
+    };
+    let trailing_newline = end > last_end;
+    let lines: Vec<String> = (start_line..=end_line)
+        .map(|line| doc.text_slice(doc.line_start(line)..doc.line_end(line)))
+        .collect();
+    let joined = join_line_texts(&lines);
+    let mut text = joined.clone();
+    if trailing_newline {
+        text.push('\n');
+    }
+    if doc.text_slice(start..end) == text {
+        return false;
+    }
+    replace_range(doc, sel, history, start..end, &text, now);
+    *sel = Selection::collapsed(start + joined.len());
+    true
+}
+
+/// 在当前行下方插入空行并把光标移到新行（`Ctrl+Enter`）。
+pub fn insert_line_below(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    let line = doc.line_of(sel.head.min(doc.len_bytes()));
+    let end = doc.line_end(line);
+    replace_range(doc, sel, history, end..end, "\n", now);
+    *sel = Selection::collapsed(end + 1);
+    true
+}
+
+/// 在当前行上方插入空行并把光标移到新行（`Ctrl+Shift+Enter`）。
+pub fn insert_line_above(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    let line = doc.line_of(sel.head.min(doc.len_bytes()));
+    let start = doc.line_start(line);
+    replace_range(doc, sel, history, start..start, "\n", now);
+    *sel = Selection::collapsed(start);
+    true
+}
+
+/// 删除到行尾：折叠光标删光标到行尾；有选区删选区。
+pub fn delete_to_line_end(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    let range = if sel.is_empty() {
+        let head = sel.head.min(doc.len_bytes());
+        let line = doc.line_of(head);
+        head..doc.line_end(line)
+    } else {
+        sel.range()
+    };
+    if range.is_empty() {
+        return false;
+    }
+    let start = range.start;
+    delete_range(doc, sel, history, range, now);
+    *sel = Selection::collapsed(start);
+    true
+}
+
+/// 删除到行首：折叠光标删行首到光标；有选区删选区。
+pub fn delete_to_line_start(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    let range = if sel.is_empty() {
+        let head = sel.head.min(doc.len_bytes());
+        let line = doc.line_of(head);
+        doc.line_start(line)..head
+    } else {
+        sel.range()
+    };
+    if range.is_empty() {
+        return false;
+    }
+    let start = range.start;
+    delete_range(doc, sel, history, range, now);
+    *sel = Selection::collapsed(start);
+    true
+}
+
+/// 交换光标前后的两个字符（Emacs `Ctrl+T`）；在行尾时交换前两个字符。
+/// 折叠光标才动作；选区非空、或光标在行首时无操作。
+pub fn transpose_chars(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+) -> bool {
+    if !sel.is_empty() {
+        return false;
+    }
+    let head = sel.head.min(doc.len_bytes());
+    let line = doc.line_of(head);
+    let line_start = doc.line_start(line);
+    let line_end = doc.line_end(line);
+    let rel = head - line_start;
+    if rel == 0 {
+        return false;
+    }
+    let line_text = doc.text_slice(line_start..line_end);
+    let chars: Vec<(usize, usize)> = line_text
+        .char_indices()
+        .map(|(i, c)| (i, i + c.len_utf8()))
+        .collect();
+    if chars.len() < 2 {
+        return false;
+    }
+    // 行中：交换光标前一个字符与光标处字符；行尾/非边界：交换最后两个字符。
+    let pair = chars
+        .iter()
+        .position(|(start, _)| *start == rel)
+        .map(|index| (index - 1, index)); // index >= 1（rel > 0）
+    let (i, j) = pair.unwrap_or((chars.len() - 2, chars.len() - 1));
+    let first = &line_text[chars[i].0..chars[i].1];
+    let second = &line_text[chars[j].0..chars[j].1];
+    let swapped = format!("{second}{first}");
+    let start = line_start + chars[i].0;
+    let end = line_start + chars[j].1;
+    replace_range(doc, sel, history, start..end, &swapped, now);
+    *sel = Selection::collapsed(end);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -803,6 +984,112 @@ mod tests {
 
     fn text(d: &TextDocument) -> String {
         d.text_slice(0..d.len_bytes())
+    }
+
+    #[test]
+    fn join_lines_merges_current_with_next() {
+        let mut d = TextDocument::new("foo(\n    bar)\nbaz");
+        let mut sel = Selection::collapsed(2); // 第一行内
+        let mut h = History::new();
+        assert!(join_lines(&mut d, &mut sel, &mut h, Instant::now()));
+        assert_eq!(text(&d), "foo( bar)\nbaz");
+    }
+
+    #[test]
+    fn join_lines_merges_selected_block_and_drops_blank_lines() {
+        let mut d = TextDocument::new("a\n\n  b\nc\nd");
+        let mut sel = Selection {
+            anchor: 0,
+            head: d.line_start(3),
+        }; // 行 0..2
+        let mut h = History::new();
+        assert!(join_lines(&mut d, &mut sel, &mut h, Instant::now()));
+        assert_eq!(text(&d), "a b\nc\nd");
+    }
+
+    #[test]
+    fn join_lines_noop_on_last_single_line() {
+        let mut d = TextDocument::new("only");
+        let mut sel = Selection::collapsed(0);
+        let mut h = History::new();
+        assert!(!join_lines(&mut d, &mut sel, &mut h, Instant::now()));
+        assert_eq!(text(&d), "only");
+    }
+
+    #[test]
+    fn insert_line_below_and_above_position_cursor() {
+        let mut d = TextDocument::new("aa\nbb");
+        let mut sel = Selection::collapsed(1);
+        let mut h = History::new();
+        assert!(insert_line_below(&mut d, &mut sel, &mut h, Instant::now()));
+        assert_eq!(text(&d), "aa\n\nbb");
+        assert_eq!(sel.head, 3); // 新空行行首
+
+        let mut sel = Selection::collapsed(0);
+        assert!(insert_line_above(&mut d, &mut sel, &mut h, Instant::now()));
+        assert_eq!(text(&d), "\naa\n\nbb");
+        assert_eq!(sel.head, 0);
+    }
+
+    #[test]
+    fn delete_to_line_end_and_start() {
+        let mut h = History::new();
+        let mut d = TextDocument::new("hello world");
+        let mut sel = Selection::collapsed(5);
+        assert!(delete_to_line_end(&mut d, &mut sel, &mut h, Instant::now()));
+        assert_eq!(text(&d), "hello");
+        assert_eq!(sel.head, 5);
+
+        let mut d = TextDocument::new("hello world");
+        let mut sel = Selection::collapsed(5);
+        assert!(delete_to_line_start(
+            &mut d,
+            &mut sel,
+            &mut h,
+            Instant::now()
+        ));
+        assert_eq!(text(&d), " world");
+        assert_eq!(sel.head, 0);
+        // 已在行首删到行首 → no-op
+        assert!(!delete_to_line_start(
+            &mut d,
+            &mut sel,
+            &mut h,
+            Instant::now()
+        ));
+    }
+
+    #[test]
+    fn transpose_swaps_prev_and_current_char() {
+        let mut d = TextDocument::new("abc");
+        let mut sel = Selection::collapsed(1); // a|bc
+        let mut h = History::new();
+        assert!(transpose_chars(&mut d, &mut sel, &mut h, Instant::now()));
+        assert_eq!(text(&d), "bac");
+        assert_eq!(sel.head, 2);
+        // 行首 no-op
+        let mut sel = Selection::collapsed(0);
+        assert!(!transpose_chars(&mut d, &mut sel, &mut h, Instant::now()));
+    }
+
+    #[test]
+    fn transpose_at_line_end_swaps_last_two() {
+        let mut d = TextDocument::new("abc\ndef");
+        let mut sel = Selection::collapsed(3); // 行 0 末
+        let mut h = History::new();
+        assert!(transpose_chars(&mut d, &mut sel, &mut h, Instant::now()));
+        assert_eq!(text(&d), "acb\ndef");
+    }
+
+    #[test]
+    fn join_line_texts_skips_blanks_and_trims() {
+        let lines = vec![
+            "  a  ".to_string(),
+            String::new(),
+            "   b".to_string(),
+            "c".to_string(),
+        ];
+        assert_eq!(join_line_texts(&lines), "  a b c");
     }
 
     #[test]

@@ -87,6 +87,12 @@ actions!(
         MoveLinesDown,
         DuplicateLines,
         ToggleComment,
+        JoinLines,
+        InsertLineBelow,
+        InsertLineAbove,
+        DeleteToLineEnd,
+        DeleteToLineStart,
+        TransposeChars,
         Find,
         FindNext,
         FindPrev,
@@ -346,6 +352,12 @@ pub struct EditorStatusSnapshot {
     pub indent: String,
     pub line_count: usize,
     pub bytes: usize,
+    /// 全文字符数（Unicode 标量，非字节）。
+    pub chars: usize,
+    /// 全文词数（按空白切分）。
+    pub words: usize,
+    /// 当前选区字符数（无选区为 0）。
+    pub selection_chars: usize,
     pub dirty: bool,
 }
 
@@ -460,6 +472,8 @@ pub struct CodeEditor {
     /// Minimap 行数据缓存：(文档修订号, 每行字符数)。
     /// 十万行文档逐帧重算字符数会明显拖慢渲染，故按修订号缓存。
     pub(crate) minimap_cache: std::cell::RefCell<Option<(u64, Vec<usize>)>>,
+    /// 字符数 / 词数缓存：(文档修订号, 字符数, 词数)，按修订号失效。
+    pub(crate) text_stats_cache: std::cell::RefCell<Option<(u64, usize, usize)>>,
 }
 
 impl EventEmitter<EditorEvent> for CodeEditor {}
@@ -520,6 +534,7 @@ impl CodeEditor {
             read_only: false,
             minimap_painted: std::cell::Cell::new(0),
             minimap_cache: std::cell::RefCell::new(None),
+            text_stats_cache: std::cell::RefCell::new(None),
         };
         // 光标闪烁：约 530ms 翻转可见性并重绘；编辑 / 移动时在下方钩子处复位为可见。
         editor
@@ -799,9 +814,45 @@ impl CodeEditor {
         }
     }
 
+    /// 全文 (字符数, 词数)，按文档修订号缓存，避免状态栏逐帧全量重算。
+    pub fn text_stats(&self) -> (usize, usize) {
+        let epoch = self.doc.edit_epoch();
+        let mut cache = self.text_stats_cache.borrow_mut();
+        if let Some((cached_epoch, chars, words)) = cache.as_ref()
+            && *cached_epoch == epoch
+        {
+            return (*chars, *words);
+        }
+        // 逐 rope 块统计，避免整文复制（大文件每次编辑都复制一遍很贵）。
+        // 字符数按 Unicode 标量计（含空白）；词数按空白切分（跨块用 in_word 续接）。
+        // 注：`char_count()` 计的是“非空白字符数”，与用户预期的“字符数”不同，故不采用。
+        let mut chars = 0usize;
+        let mut words = 0usize;
+        let mut in_word = false;
+        for chunk in self.doc.text_chunks() {
+            chars += chunk.chars().count();
+            for c in chunk.chars() {
+                if c.is_whitespace() {
+                    in_word = false;
+                } else if !in_word {
+                    words += 1;
+                    in_word = true;
+                }
+            }
+        }
+        *cache = Some((epoch, chars, words));
+        (chars, words)
+    }
+
     /// 当前编辑器状态快照（供 app 层统一底部状态栏读取）。
     pub fn status_snapshot(&self) -> EditorStatusSnapshot {
         let (line, col) = self.line_col();
+        let (chars, words) = self.text_stats();
+        let selection_chars = if self.sel.is_empty() {
+            0
+        } else {
+            self.doc.text_slice(self.sel.range()).chars().count()
+        };
         EditorStatusSnapshot {
             path: self.meta.path.clone(),
             line,
@@ -812,6 +863,9 @@ impl CodeEditor {
             indent: self.indent_label(),
             line_count: self.doc.line_count(),
             bytes: self.doc.len_bytes(),
+            chars,
+            words,
+            selection_chars,
             dirty: self.dirty,
         }
     }
@@ -2145,6 +2199,12 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_transform_lower))
             .on_action(cx.listener(Self::on_transform_title))
             .on_action(cx.listener(Self::on_sort_lines))
+            .on_action(cx.listener(Self::on_join_lines))
+            .on_action(cx.listener(Self::on_insert_line_below))
+            .on_action(cx.listener(Self::on_insert_line_above))
+            .on_action(cx.listener(Self::on_delete_to_line_end))
+            .on_action(cx.listener(Self::on_delete_to_line_start))
+            .on_action(cx.listener(Self::on_transpose_chars))
             .on_action(cx.listener(Self::on_dedupe_lines))
             .on_action(cx.listener(Self::on_reverse_lines))
             .on_action(cx.listener(Self::on_remove_blank_lines))
@@ -2753,6 +2813,68 @@ impl CodeEditor {
         let now = self.now();
         self.edit_bool(cx, |doc, sel, history| {
             commands::sort_lines(doc, sel, history, now)
+        });
+    }
+
+    fn on_join_lines(&mut self, _: &JoinLines, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::join_lines(doc, sel, history, now)
+        });
+    }
+
+    fn on_insert_line_below(
+        &mut self,
+        _: &InsertLineBelow,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::insert_line_below(doc, sel, history, now)
+        });
+    }
+
+    fn on_insert_line_above(
+        &mut self,
+        _: &InsertLineAbove,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::insert_line_above(doc, sel, history, now)
+        });
+    }
+
+    fn on_delete_to_line_end(
+        &mut self,
+        _: &DeleteToLineEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::delete_to_line_end(doc, sel, history, now)
+        });
+    }
+
+    fn on_delete_to_line_start(
+        &mut self,
+        _: &DeleteToLineStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::delete_to_line_start(doc, sel, history, now)
+        });
+    }
+
+    fn on_transpose_chars(&mut self, _: &TransposeChars, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::transpose_chars(doc, sel, history, now)
         });
     }
 
@@ -3379,6 +3501,12 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("secondary-shift-down", MoveLinesDown, C),
         KeyBinding::new("secondary-shift-d", DuplicateLines, C),
         KeyBinding::new("secondary-/", ToggleComment, C),
+        // 合并行 / 上下插入空行 / 删除到行首尾（转置字符仅菜单，避免与 Ctrl+T 跳符号冲突）
+        KeyBinding::new("secondary-j", JoinLines, C),
+        KeyBinding::new("secondary-enter", InsertLineBelow, C),
+        KeyBinding::new("secondary-shift-enter", InsertLineAbove, C),
+        KeyBinding::new("secondary-u", DeleteToLineStart, C),
+        KeyBinding::new("secondary-k", DeleteToLineEnd, C),
         // 多光标：Ctrl+Alt+↑/↓ 在上下方同列加光标
         KeyBinding::new("secondary-alt-up", AddCursorUp, C),
         KeyBinding::new("secondary-alt-down", AddCursorDown, C),

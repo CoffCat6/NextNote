@@ -770,6 +770,30 @@ async fn cursor_blink_setting_controls_task(cx: &mut TestAppContext) {
     assert!(running, "重新开启应恢复定时器");
 }
 
+/// 状态栏快照：字符数 / 词数 / 选区字符数。
+#[gpui::test]
+async fn status_snapshot_counts_chars_words_and_selection(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "hello world\nsecond").await;
+    let snap = editor.read_with(&cx, |e, _| e.status_snapshot());
+    assert_eq!(snap.chars, "hello world\nsecond".chars().count());
+    assert_eq!(snap.words, 3);
+    assert_eq!(snap.selection_chars, 0);
+
+    editor.update(&mut cx, |e, cx| e.set_selection_range(0..5, cx));
+    let snap = editor.read_with(&cx, |e, _| e.status_snapshot());
+    assert_eq!(snap.selection_chars, 5);
+}
+
+/// 合并行：Ctrl+J 键位 → 动作 → 处理器 全链路。
+#[gpui::test]
+async fn join_lines_keybinding_merges_lines(cx: &mut TestAppContext) {
+    let (mut cx, editor) = open(cx, "foo\nbar").await;
+    editor.update(&mut cx, |e, cx| e.set_cursor_for_test(0, cx));
+    cx.simulate_keystrokes("secondary-j");
+    let text = editor.read_with(&cx, |e, _| e.text());
+    assert_eq!(text, "foo bar");
+}
+
 /// 一条超长逻辑行折成多视觉行；点击第二视觉行，光标仍在该逻辑行更靠后的位置。
 #[gpui::test]
 async fn soft_wrap_maps_visual_rows_to_offsets(cx: &mut TestAppContext) {

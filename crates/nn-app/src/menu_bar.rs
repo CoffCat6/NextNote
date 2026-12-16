@@ -100,6 +100,12 @@ pub(super) enum MenuCommand {
     TrimTrailingWhitespace,
     TabsToSpaces,
     SpacesToTabs,
+    JoinLines,
+    InsertLineAbove,
+    InsertLineBelow,
+    DeleteToLineEnd,
+    DeleteToLineStart,
+    TransposeChars,
     GoToLine,
     GlobalSearch,
     ToggleToolbox,
@@ -132,6 +138,12 @@ pub(super) enum MenuCommand {
     ToggleSplitVertical,
     SwapPanes,
     ToggleHangingIndent,
+    ToggleWordWrap,
+    ToggleCursorBlink,
+    ToggleLigatures,
+    RevealActiveFile,
+    CopyFilePath,
+    CopyRelativePath,
     ThemeSystem,
     ThemeLight,
     ThemeDark,
@@ -162,6 +174,9 @@ enum Check {
     SplitVertical,
     Outline,
     HangingIndent,
+    WordWrap,
+    CursorBlink,
+    Ligatures,
     Sidebar,
     GitPanel,
     Theme(&'static str),
@@ -228,6 +243,9 @@ const FILE_MENU: &[MenuEntry] = &[
     item_after_sep("最近文件", None, MenuCommand::RecentPlaceholder),
     item("编码…", None, MenuCommand::Encoding),
     item("语言模式…", None, MenuCommand::Language),
+    item("在文件管理器中显示", None, MenuCommand::RevealActiveFile),
+    item("复制文件路径", None, MenuCommand::CopyFilePath),
+    item("复制相对路径", None, MenuCommand::CopyRelativePath),
     item("保存", Some("Ctrl+S"), MenuCommand::Save),
     item("另存为…", Some("Ctrl+Shift+S"), MenuCommand::SaveAs),
     item("全部保存", Some("Ctrl+Alt+S"), MenuCommand::SaveAll),
@@ -249,6 +267,20 @@ const EDIT_MENU: &[MenuEntry] = &[
     item("粘贴", Some("Ctrl+V"), MenuCommand::Paste),
     item("全选", Some("Ctrl+A"), MenuCommand::SelectAll),
     item("切换行注释", Some("Ctrl+/"), MenuCommand::ToggleComment),
+    item_after_sep("合并行", Some("Ctrl+J"), MenuCommand::JoinLines),
+    item(
+        "在上方插入行",
+        Some("Ctrl+Shift+Enter"),
+        MenuCommand::InsertLineAbove,
+    ),
+    item(
+        "在下方插入行",
+        Some("Ctrl+Enter"),
+        MenuCommand::InsertLineBelow,
+    ),
+    item("删除到行首", Some("Ctrl+U"), MenuCommand::DeleteToLineStart),
+    item("删除到行尾", Some("Ctrl+K"), MenuCommand::DeleteToLineEnd),
+    item("转置字符", None, MenuCommand::TransposeChars),
     item("跳转到行…", Some("Ctrl+G"), MenuCommand::GoToLine),
     item_after_sep("查找", Some("Ctrl+F"), MenuCommand::Find),
     item("全局搜索…", Some("Ctrl+Shift+F"), MenuCommand::GlobalSearch),
@@ -302,6 +334,24 @@ const VIEW_MENU: &[MenuEntry] = &[
         false,
     ),
     check_item("缩略图", MenuCommand::ToggleMinimap, Check::Minimap, false),
+    check_item(
+        "自动换行",
+        MenuCommand::ToggleWordWrap,
+        Check::WordWrap,
+        false,
+    ),
+    check_item(
+        "光标闪烁",
+        MenuCommand::ToggleCursorBlink,
+        Check::CursorBlink,
+        false,
+    ),
+    check_item(
+        "字体连字",
+        MenuCommand::ToggleLigatures,
+        Check::Ligatures,
+        false,
+    ),
     check_item(
         "悬挂缩进",
         MenuCommand::ToggleHangingIndent,
@@ -552,6 +602,9 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
                 .is_some_and(|split| split.axis == crate::SplitAxis::Vertical),
             Check::Outline => root.sidebar_open && root.sidebar_pane == crate::SidebarPane::Outline,
             Check::HangingIndent => settings.wrap_hanging_indent,
+            Check::WordWrap => settings.word_wrap,
+            Check::CursorBlink => settings.cursor_blink,
+            Check::Ligatures => settings.font_ligatures,
             Check::Sidebar => root.sidebar_open,
             Check::GitPanel => root.sidebar_open && root.sidebar_pane == crate::SidebarPane::Git,
             Check::Theme(mode) => settings.theme_mode == mode,
@@ -765,6 +818,22 @@ pub(super) fn execute(
         MenuCommand::SpacesToTabs => {
             window.dispatch_action(Box::new(nn_ui::editor::SpacesToTabs), cx)
         }
+        MenuCommand::JoinLines => window.dispatch_action(Box::new(nn_ui::editor::JoinLines), cx),
+        MenuCommand::InsertLineAbove => {
+            window.dispatch_action(Box::new(nn_ui::editor::InsertLineAbove), cx)
+        }
+        MenuCommand::InsertLineBelow => {
+            window.dispatch_action(Box::new(nn_ui::editor::InsertLineBelow), cx)
+        }
+        MenuCommand::DeleteToLineEnd => {
+            window.dispatch_action(Box::new(nn_ui::editor::DeleteToLineEnd), cx)
+        }
+        MenuCommand::DeleteToLineStart => {
+            window.dispatch_action(Box::new(nn_ui::editor::DeleteToLineStart), cx)
+        }
+        MenuCommand::TransposeChars => {
+            window.dispatch_action(Box::new(nn_ui::editor::TransposeChars), cx)
+        }
         MenuCommand::GoToLine => window.dispatch_action(Box::new(crate::GoToLine), cx),
         MenuCommand::GlobalSearch => window.dispatch_action(Box::new(crate::GlobalSearch), cx),
         MenuCommand::ToggleToolbox => window.dispatch_action(Box::new(crate::ToggleToolbox), cx),
@@ -822,6 +891,45 @@ pub(super) fn execute(
         MenuCommand::ToggleHangingIndent => {
             root.settings.wrap_hanging_indent = !root.settings.wrap_hanging_indent;
             root.apply_settings(cx);
+        }
+        MenuCommand::ToggleWordWrap => window.dispatch_action(Box::new(crate::ToggleWordWrap), cx),
+        MenuCommand::ToggleCursorBlink => {
+            root.settings.cursor_blink = !root.settings.cursor_blink;
+            root.apply_settings(cx);
+        }
+        MenuCommand::ToggleLigatures => {
+            root.settings.font_ligatures = !root.settings.font_ligatures;
+            root.apply_settings(cx);
+        }
+        MenuCommand::RevealActiveFile => {
+            if let Some(path) = root
+                .active_editor()
+                .and_then(|editor| editor.read(cx).meta().path.clone())
+            {
+                let _ = nn_platform::reveal_in_file_manager(&path);
+            }
+        }
+        MenuCommand::CopyFilePath => {
+            if let Some(path) = root
+                .active_editor()
+                .and_then(|editor| editor.read(cx).meta().path.clone())
+            {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.display().to_string()));
+            }
+        }
+        MenuCommand::CopyRelativePath => {
+            if let Some(path) = root
+                .active_editor()
+                .and_then(|editor| editor.read(cx).meta().path.clone())
+            {
+                let shown = root
+                    .sidebar
+                    .root()
+                    .and_then(|workspace| path.strip_prefix(workspace).ok())
+                    .map(|rel| rel.display().to_string())
+                    .unwrap_or_else(|| path.display().to_string());
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(shown));
+            }
         }
         MenuCommand::ThemeSystem => root.set_theme_mode("system", cx),
         MenuCommand::ThemeLight => root.set_theme_mode("light", cx),

@@ -4283,7 +4283,14 @@ impl Root {
                             .child(snap.eol.clone()),
                     )
                     .child(snap.indent.clone())
-                    .child(format!("{} 行 · {} B", snap.line_count, snap.bytes))
+                    .child(format!(
+                        "{} 行 · {} 字 · {} 词",
+                        snap.line_count, snap.chars, snap.words
+                    ))
+                    .children(
+                        (snap.selection_chars > 0)
+                            .then(|| format!("已选 {} 字", snap.selection_chars)),
+                    )
             }
             None => gpui::div().flex_none(),
         };

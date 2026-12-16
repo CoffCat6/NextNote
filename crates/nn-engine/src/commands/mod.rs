@@ -12,11 +12,13 @@ mod formatting;
 
 pub use editing::{
     SmartPairs, auto_indent, auto_indent_with, backspace, dedent_on_close_brace, delete_forward,
-    delete_line, delete_range, delete_word_left, delete_word_right, enter, indent_with,
-    insert_smart_text, insert_text, move_document_end, move_document_start, move_down, move_end,
+    delete_line, delete_range, delete_to_line_end, delete_to_line_start, delete_word_left,
+    delete_word_right, enter, indent_with, insert_line_above, insert_line_below, insert_smart_text,
+    insert_text, join_lines, move_document_end, move_document_start, move_down, move_end,
     move_home, move_left, move_page_down, move_page_up, move_right, move_smart_home, move_up,
     move_word_left, move_word_right, outdent_with, paste, paste_rectangular, replace_range,
     select_all, select_line, selection_text, settled, smart_backspace, toggle_line_comment,
+    transpose_chars,
 };
 pub use formatting::{
     CaseMode, dedupe_lines, duplicate_lines, duplicate_lines_multi, move_lines_down,
