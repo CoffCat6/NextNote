@@ -31,7 +31,7 @@ pub(super) fn open(
         return;
     }
     let pinned = root.tabs.is_pinned(index);
-    let menu_height = ITEM_HEIGHT * 5.0 + 8.0;
+    let menu_height = ITEM_HEIGHT * 7.0 + 8.0;
     let viewport = window.viewport_size();
     let x = f32::from(position.x)
         .min(f32::from(viewport.width) - MENU_WIDTH - 4.)
@@ -108,6 +108,31 @@ fn close_right(root: &mut Root, window: &mut Window, cx: &mut gpui::Context<Root
     cx.notify();
 }
 
+fn close_all(root: &mut Root, window: &mut Window, cx: &mut gpui::Context<Root>) {
+    root.tab_menu = None;
+    let ids: Vec<u64> = root.tabs.iter().map(|entry| entry.item.id).collect();
+    for id in ids {
+        root.close_tab_by_id(id, cx);
+    }
+    root.focus_active(window, cx);
+    cx.notify();
+}
+
+fn close_saved(root: &mut Root, window: &mut Window, cx: &mut gpui::Context<Root>) {
+    root.tab_menu = None;
+    let ids: Vec<u64> = root
+        .tabs
+        .iter()
+        .filter(|entry| !entry.item.editor.read(cx).is_dirty())
+        .map(|entry| entry.item.id)
+        .collect();
+    for id in ids {
+        root.close_tab_by_id(id, cx);
+    }
+    root.focus_active(window, cx);
+    cx.notify();
+}
+
 fn copy_path(root: &mut Root, window: &mut Window, cx: &mut gpui::Context<Root>) {
     let Some(index) = root.tab_menu.as_ref().map(|state| state.index) else {
         return;
@@ -156,6 +181,8 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                 "tab-menu-pin" => toggle_pin(root, window, cx),
                 "tab-menu-close-others" => close_others(root, window, cx),
                 "tab-menu-close-right" => close_right(root, window, cx),
+                "tab-menu-close-saved" => close_saved(root, window, cx),
+                "tab-menu-close-all" => close_all(root, window, cx),
                 "tab-menu-copy-path" => copy_path(root, window, cx),
                 _ => close_tab(root, window, cx),
             }),
@@ -189,6 +216,8 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
                     .child(row(pin_label, "tab-menu-pin"))
                     .child(row("关闭其他标签", "tab-menu-close-others"))
                     .child(row("关闭右侧标签", "tab-menu-close-right"))
+                    .child(row("关闭已保存标签", "tab-menu-close-saved"))
+                    .child(row("全部关闭", "tab-menu-close-all"))
                     .child(row("复制路径", "tab-menu-copy-path"))
                     .child(row("关闭标签", "tab-menu-close")),
             )

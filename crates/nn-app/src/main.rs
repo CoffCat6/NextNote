@@ -19,6 +19,7 @@ mod about;
 mod command_palette;
 mod editor_menu;
 mod encoding_picker;
+mod fuzzy;
 mod git_client;
 mod git_panel;
 mod global_search;

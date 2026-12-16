@@ -147,16 +147,20 @@ impl Root {
 }
 
 fn filter_items(items: &[SymbolItem], query: &str) -> Vec<usize> {
-    let query = query.trim().to_lowercase();
+    let query = query.trim();
     if query.is_empty() {
         return (0..items.len()).collect();
     }
-    items
+    let mut scored: Vec<(i32, usize)> = items
         .iter()
         .enumerate()
-        .filter(|(_, item)| item.label.to_lowercase().contains(&query))
-        .map(|(index, _)| index)
-        .collect()
+        .filter_map(|(index, item)| {
+            crate::fuzzy::fuzzy_score(&item.label, query).map(|score| (score, index))
+        })
+        .collect();
+    // 得分高的靠前；同分保持原顺序（稳定）。
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, index)| index).collect()
 }
 
 fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
