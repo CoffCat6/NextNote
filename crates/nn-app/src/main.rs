@@ -2729,6 +2729,22 @@ impl Root {
         }
     }
 
+    /// 从磁盘重新加载当前标签（手动「重新加载」）；有未保存修改时拒绝以免丢失。
+    pub(crate) fn revert_active_from_disk(&mut self, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.tabs.active_item().map(|tab| tab.id) else {
+            return;
+        };
+        if let Some(editor) = self.active_editor()
+            && editor.read(cx).is_dirty()
+        {
+            editor.update(cx, |editor, cx| {
+                editor.set_status("有未保存修改：请先保存或撤销，再重新加载", cx)
+            });
+            return;
+        }
+        self.reload_tab_from_disk(tab_id, cx);
+    }
+
     fn resolve_conflict(&mut self, tab_id: u64, action: ConflictAction, cx: &mut Context<Self>) {
         match action {
             ConflictAction::Reload => {

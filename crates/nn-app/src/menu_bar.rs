@@ -80,6 +80,7 @@ pub(super) enum MenuCommand {
     SaveAll,
     Language,
     ExportHtml,
+    RevertActiveFile,
     CloseTab,
     ReopenClosed,
     Quit,
@@ -149,6 +150,7 @@ pub(super) enum MenuCommand {
     ToggleWordWrap,
     ToggleCursorBlink,
     ToggleLigatures,
+    ToggleReadOnly,
     RevealActiveFile,
     CopyFilePath,
     CopyRelativePath,
@@ -185,6 +187,7 @@ enum Check {
     WordWrap,
     CursorBlink,
     Ligatures,
+    ReadOnly,
     Sidebar,
     GitPanel,
     Theme(&'static str),
@@ -257,6 +260,7 @@ const FILE_MENU: &[MenuEntry] = &[
     item("保存", Some("Ctrl+S"), MenuCommand::Save),
     item("另存为…", Some("Ctrl+Shift+S"), MenuCommand::SaveAs),
     item("全部保存", Some("Ctrl+Alt+S"), MenuCommand::SaveAll),
+    item("从磁盘重新加载", None, MenuCommand::RevertActiveFile),
     item("导出为 HTML…", None, MenuCommand::ExportHtml),
     item_after_sep("关闭标签", Some("Ctrl+W"), MenuCommand::CloseTab),
     item(
@@ -370,6 +374,12 @@ const VIEW_MENU: &[MenuEntry] = &[
         "字体连字",
         MenuCommand::ToggleLigatures,
         Check::Ligatures,
+        false,
+    ),
+    check_item(
+        "只读模式",
+        MenuCommand::ToggleReadOnly,
+        Check::ReadOnly,
         false,
     ),
     check_item(
@@ -625,6 +635,9 @@ pub(super) fn dropdown(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui
             Check::WordWrap => settings.word_wrap,
             Check::CursorBlink => settings.cursor_blink,
             Check::Ligatures => settings.font_ligatures,
+            Check::ReadOnly => root
+                .active_editor()
+                .is_some_and(|editor| editor.read(cx).is_read_only()),
             Check::Sidebar => root.sidebar_open,
             Check::GitPanel => root.sidebar_open && root.sidebar_pane == crate::SidebarPane::Git,
             Check::Theme(mode) => settings.theme_mode == mode,
@@ -796,6 +809,7 @@ pub(super) fn execute(
             }
         }
         MenuCommand::ExportHtml => root.export_active_html(cx),
+        MenuCommand::RevertActiveFile => root.revert_active_from_disk(cx),
         MenuCommand::CloseTab => root.close_active(window, cx),
         MenuCommand::ReopenClosed => root.reopen_closed_tab(window, cx),
         MenuCommand::Quit => root.quit(window, cx),
@@ -944,6 +958,12 @@ pub(super) fn execute(
         MenuCommand::ToggleLigatures => {
             root.settings.font_ligatures = !root.settings.font_ligatures;
             root.apply_settings(cx);
+        }
+        MenuCommand::ToggleReadOnly => {
+            if let Some(editor) = root.active_editor() {
+                let read_only = !editor.read(cx).is_read_only();
+                editor.update(cx, |editor, cx| editor.set_read_only(read_only, cx));
+            }
         }
         MenuCommand::RevealActiveFile => {
             if let Some(path) = root
