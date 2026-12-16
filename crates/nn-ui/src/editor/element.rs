@@ -560,8 +560,14 @@ impl Element for EditorElement {
                 }
 
                 // 查找匹配：全部匹配淡色，当前匹配亮色；跨视觉行时按行切片
-                if search.open {
-                    for (index, m) in search.matches.iter().enumerate() {
+                if search.open && !search.matches.is_empty() {
+                    // matches 升序且不重叠：跳过落在本行之前的匹配、越过本行即停，
+                    // 避免每帧对每个可见行都扫描全部匹配（大文件百万级匹配时是关键优化）。
+                    let first = search.matches.partition_point(|m| m.end <= layout.start);
+                    for (index, m) in search.matches.iter().enumerate().skip(first) {
+                        if m.start >= layout.end {
+                            break;
+                        }
                         let seg_start = m.start.max(layout.start);
                         let seg_end = m.end.min(layout.end);
                         if seg_end <= seg_start {

@@ -34,11 +34,14 @@ jobs:
             libssl-dev \
             fonts-noto-cjk
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
+
+      - name: Version consistency
+        run: ./scripts/check-version.sh
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -55,7 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: Swatinem/rust-cache@v2
 
@@ -67,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: Swatinem/rust-cache@v2
 
@@ -100,7 +103,7 @@ jobs:
             xvfb \
             mesa-vulkan-drivers
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: Swatinem/rust-cache@v2
 
@@ -138,7 +141,7 @@ jobs:
             libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libssl-dev
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
 
       - uses: Swatinem/rust-cache@v2
 

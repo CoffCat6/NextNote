@@ -46,10 +46,13 @@ impl CodeEditor {
             input
         });
         cx.subscribe(&query, |this, _, event: &TextInputChanged, cx| {
-            this.set_search_query(&event.0, cx);
+            // 输入时防抖重算，避免逐键全量扫描大文件。
+            this.schedule_search_recompute(event.0.clone(), cx);
         })
         .detach();
         cx.subscribe(&query, |this, _, _: &TextInputSubmitted, cx| {
+            // Enter 前把挂起的防抖重算结算掉，保证跳到的是最新匹配。
+            this.flush_search_recompute(cx);
             this.search_next(cx);
         })
         .detach();

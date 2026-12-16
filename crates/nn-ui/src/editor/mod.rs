@@ -441,6 +441,8 @@ pub struct CodeEditor {
     pub(crate) search: search::SearchState,
     /// 查找 / 替换两个输入框（打开面板时创建）。
     pub(crate) search_inputs: Option<search_bar::SearchInputs>,
+    /// 查询输入防抖任务（持有以保活；替换即取消上一轮，Drop 即取消）。
+    pub(crate) search_debounce: Option<gpui::Task<()>>,
     /// 行级书签（每标签独立，gutter 圆点 + F2 导航）。
     pub(crate) bookmarks: nn_engine::Bookmarks,
     /// 多光标的附加光标（空 = 单光标）。主光标仍是 `sel`。
@@ -509,6 +511,7 @@ impl CodeEditor {
             search: search::SearchState::default(),
             bookmarks: nn_engine::Bookmarks::default(),
             search_inputs: None,
+            search_debounce: None,
             extra_cursors: Vec::new(),
             compact: false,
             read_only: false,

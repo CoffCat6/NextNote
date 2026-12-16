@@ -93,6 +93,8 @@ impl CodeEditor {
         self.search.open = false;
         self.search.matches.clear();
         self.search.current = 0;
+        // 关闭面板时取消挂起的防抖重算，避免关闭后光标又被拽到匹配处。
+        self.search_debounce = None;
         cx.notify();
     }
 
@@ -145,10 +147,43 @@ impl CodeEditor {
 
     // ---- 查询更新 ----
 
-    /// 查询文本变化（由搜索输入框回调）。
+    /// 查询文本变化（由搜索输入框回调）。同步重算，供测试与一次性调用。
     pub fn set_search_query(&mut self, query: &str, cx: &mut Context<Self>) {
         self.search.query = query.to_string();
         self.recompute_matches(cx);
+    }
+
+    /// 查询输入防抖：立即更新查询文本，但把匹配重算推迟到短暂空闲后。
+    ///
+    /// 逐键全量扫描大文档在大小写不敏感 / 正则分支需复制全文并重扫，代价明显；
+    /// 防抖把连续输入合并成一次重算，输入过程不再逐键卡顿。
+    pub(super) fn schedule_search_recompute(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search.query = query;
+        cx.notify();
+        let delay = std::time::Duration::from_millis(100);
+        // 直接替换任务句柄：旧任务 Drop 即被取消，实现“重新计时”。
+        self.search_debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |editor, cx| {
+                editor.search_debounce = None;
+                // 若期间面板已关闭，则不再重算（避免关闭后光标被拽到匹配处）。
+                if editor.search.open {
+                    editor.recompute_matches(cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// 立即结算尚未执行的防抖重算（提交 / 导航 / 替换前调用）。
+    ///
+    /// 只刷新 `matches`/`current`，**不移动选区**，因此导航与替换仍从用户当前光标出发，
+    /// 不会被打断或跳到意外的匹配。
+    pub(super) fn flush_search_recompute(&mut self, cx: &mut Context<Self>) {
+        if self.search_debounce.take().is_some() {
+            self.refresh_matches(cx);
+            cx.notify();
+        }
     }
 
     pub fn set_search_replacement(&mut self, replacement: &str, cx: &mut Context<Self>) {
@@ -156,27 +191,25 @@ impl CodeEditor {
         cx.notify();
     }
 
-    /// 重算匹配并把"当前匹配"定位到光标处或之后的第一个。
-    pub(super) fn recompute_matches(&mut self, cx: &mut Context<Self>) {
+    /// 按当前查询重算 `matches` 并更新高亮用的 `current`，但**不移动选区**。
+    fn refresh_matches(&mut self, _cx: &mut Context<Self>) {
         let query = self.search.query.clone();
         if query.is_empty() {
             self.search.matches.clear();
             self.search.current = 0;
             self.search.invalid = false;
-            cx.notify();
             return;
         }
         if self.search.use_regex && !search::is_valid_regex(&query) {
             self.search.matches.clear();
             self.search.current = 0;
             self.search.invalid = true;
-            cx.notify();
             return;
         }
         self.search.invalid = false;
         self.search.matches =
             search::find_all_with_search(&self.doc, &query, self.search.options());
-        // 定位到光标处/之后的第一个匹配并选中（输入查询时即跳到首个命中）
+        // current 取光标处/之后的第一个匹配（用于高亮“当前匹配”）。
         let head = self.sel.head;
         self.search.current = self
             .search
@@ -184,6 +217,11 @@ impl CodeEditor {
             .iter()
             .position(|m| m.start >= head)
             .unwrap_or(0);
+    }
+
+    /// 重算匹配并把"当前匹配"定位/选中到光标处或之后的第一个（输入 / 选项变化时）。
+    pub(super) fn recompute_matches(&mut self, cx: &mut Context<Self>) {
+        self.refresh_matches(cx);
         if !self.search.matches.is_empty() {
             self.select_match(self.search.current, cx);
         }
@@ -207,6 +245,7 @@ impl CodeEditor {
     }
 
     pub(super) fn search_next(&mut self, cx: &mut Context<Self>) {
+        self.flush_search_recompute(cx);
         let total = self.search.matches.len();
         if total == 0 {
             return;
@@ -220,6 +259,7 @@ impl CodeEditor {
     }
 
     pub(super) fn search_prev(&mut self, cx: &mut Context<Self>) {
+        self.flush_search_recompute(cx);
         let total = self.search.matches.len();
         if total == 0 {
             return;
@@ -248,6 +288,7 @@ impl CodeEditor {
 
     /// 替换当前匹配（光标不在匹配上时先跳到下一个匹配，不替换——与主流编辑器一致）。
     pub fn replace_current(&mut self, cx: &mut Context<Self>) -> bool {
+        self.flush_search_recompute(cx);
         if self.search.matches.is_empty() {
             return false;
         }
@@ -285,6 +326,7 @@ impl CodeEditor {
     }
 
     pub fn replace_all(&mut self, cx: &mut Context<Self>) -> usize {
+        self.flush_search_recompute(cx);
         if self.search.query.is_empty() || self.search.matches.is_empty() {
             return 0;
         }

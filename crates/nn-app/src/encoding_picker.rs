@@ -23,6 +23,22 @@ impl EncodingPickerState {
     }
 }
 
+/// 当前编码在候选列表 `EncodingId::PICKER` 中的下标；不在列表内时回落到 0。
+///
+/// 注意候选列表用 `PICKER`（含「UTF-8 with BOM」）而非 `ALL`，两者下标并不通用，
+/// 因此这里必须按 `PICKER` 定位，否则 UTF-8 BOM 会被误判为普通 UTF-8。
+fn picker_position(current: EncodingId) -> usize {
+    EncodingId::PICKER
+        .iter()
+        .position(|encoding| *encoding == current)
+        .unwrap_or(0)
+}
+
+/// 把任意下标夹到候选列表的合法范围（列表为空时返回 0）。
+fn clamp_selection(selected: usize) -> usize {
+    selected.min(EncodingId::PICKER.len().saturating_sub(1))
+}
+
 pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
     if root.recovery.is_some() || root.settings_open || root.encoding_picker.is_some() {
         return;
@@ -34,10 +50,7 @@ pub(super) fn open(root: &mut Root, window: &mut gpui::Window, cx: &mut gpui::Co
         return;
     };
     let current = editor.read(cx).encoding();
-    let selected = EncodingId::PICKER
-        .iter()
-        .position(|encoding| *encoding == current)
-        .unwrap_or(0);
+    let selected = picker_position(current);
     root.open_menu = None;
     root.quick_open = None;
     root.encoding_picker = Some(EncodingPickerState::new(tab_id, selected));
@@ -71,7 +84,7 @@ pub(super) fn apply(root: &mut Root, reopen: bool, cx: &mut gpui::Context<Root>)
     let Some(state) = root.encoding_picker.take() else {
         return false;
     };
-    let encoding = EncodingId::PICKER[state.selected.min(EncodingId::PICKER.len() - 1)];
+    let encoding = EncodingId::PICKER[clamp_selection(state.selected)];
     let Some(index) = root.tab_index(state.tab_id) else {
         cx.notify();
         return true;
@@ -342,4 +355,37 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
             .child(card)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picker_position_maps_every_candidate_to_itself() {
+        for (index, encoding) in EncodingId::PICKER.iter().enumerate() {
+            assert_eq!(picker_position(*encoding), index);
+        }
+    }
+
+    #[test]
+    fn picker_position_distinguishes_utf8_from_utf8_bom() {
+        // PICKER 含「UTF-8 with BOM」并排在其后；若误用 ALL 定位，BOM 会回落到 0。
+        assert_eq!(picker_position(EncodingId::Utf8), 0);
+        assert_eq!(picker_position(EncodingId::Utf8Bom), 1);
+        assert_ne!(
+            picker_position(EncodingId::Utf8),
+            picker_position(EncodingId::Utf8Bom)
+        );
+    }
+
+    #[test]
+    fn clamp_selection_stays_within_bounds() {
+        let last = EncodingId::PICKER.len() - 1;
+        assert_eq!(clamp_selection(0), 0);
+        assert_eq!(clamp_selection(1), 1);
+        assert_eq!(clamp_selection(last), last);
+        assert_eq!(clamp_selection(last + 1), last);
+        assert_eq!(clamp_selection(usize::MAX), last);
+    }
 }

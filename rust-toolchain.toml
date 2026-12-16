@@ -1,0 +1,5 @@
+[toolchain]
+# 固定工具链，保证本地与 CI 使用同一编译器（edition 2024 要求 ≥ 1.85）。
+# 升级时同步更新此处、.github/workflows/ci.yml 与 release.yml 中的 dtolnay/rust-toolchain@ 版本。
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
