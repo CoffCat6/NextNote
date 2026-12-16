@@ -393,6 +393,8 @@ fn main() {
     }
     // 日志：在缓存目录确定之后初始化（自测走临时目录，不污染用户日志）。
     logging::init();
+    // 崩溃可追溯：panic 位置 + 载荷 + 回溯写入日志目录。
+    logging::install_panic_hook();
     tracing::info!("NextNote 启动（selftest={selftest}）");
 
     Application::new().run(move |cx: &mut App| {
