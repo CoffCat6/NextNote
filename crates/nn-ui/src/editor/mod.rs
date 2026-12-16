@@ -226,9 +226,12 @@ pub(crate) struct LineLayout {
     pub rows: Vec<Range<usize>>,
     /// 悬挂缩进的续行右移像素（第 2 行起生效；0 = 不缩进）。
     pub continuation_indent: f32,
+    /// 本逻辑行行首处的括号嵌套深度（彩虹括号着色起点）。
+    pub bracket_depth_start: u32,
 }
 
 impl LineLayout {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         line: usize,
         start: usize,
@@ -237,6 +240,7 @@ impl LineLayout {
         origin: Point<Pixels>,
         wrapped: WrappedLine,
         continuation_indent: f32,
+        bracket_depth_start: u32,
     ) -> Self {
         let rows = row_ranges(&wrapped);
         Self {
@@ -248,6 +252,7 @@ impl LineLayout {
             wrapped,
             rows,
             continuation_indent,
+            bracket_depth_start,
         }
     }
 
@@ -483,6 +488,8 @@ pub struct CodeEditor {
     pub(crate) minimap_cache: std::cell::RefCell<Option<(u64, Vec<usize>)>>,
     /// 字符数 / 词数缓存：(文档修订号, 字符数, 词数)，按修订号失效。
     pub(crate) text_stats_cache: std::cell::RefCell<Option<(u64, usize, usize)>>,
+    /// 彩虹括号：各逻辑行行首的括号嵌套深度，按修订号缓存。
+    pub(crate) bracket_depths: std::cell::RefCell<Option<(u64, Vec<u32>)>>,
 }
 
 impl EventEmitter<EditorEvent> for CodeEditor {}
@@ -544,6 +551,7 @@ impl CodeEditor {
             minimap_painted: std::cell::Cell::new(0),
             minimap_cache: std::cell::RefCell::new(None),
             text_stats_cache: std::cell::RefCell::new(None),
+            bracket_depths: std::cell::RefCell::new(None),
         };
         // 光标闪烁：约 530ms 翻转可见性并重绘；编辑 / 移动时在下方钩子处复位为可见。
         editor
@@ -851,6 +859,19 @@ impl CodeEditor {
         }
         *cache = Some((epoch, chars, words));
         (chars, words)
+    }
+
+    /// 第 `line` 行行首的括号嵌套深度（彩虹括号用）；按文档修订号缓存。
+    pub(crate) fn bracket_depth_at_line(&self, line: usize) -> u32 {
+        let epoch = self.doc.edit_epoch();
+        let mut cache = self.bracket_depths.borrow_mut();
+        if cache.as_ref().is_none_or(|(cached, _)| *cached != epoch) {
+            *cache = Some((epoch, compute_bracket_depths(&self.doc)));
+        }
+        cache
+            .as_ref()
+            .and_then(|(_, depths)| depths.get(line).copied())
+            .unwrap_or(0)
     }
 
     /// 当前编辑器状态快照（供 app 层统一底部状态栏读取）。
@@ -3687,4 +3708,25 @@ fn context_click_selection(selection: std::ops::Range<usize>, offset: usize) -> 
     } else {
         None
     }
+}
+
+/// 计算每个逻辑行行首处的括号嵌套深度（`(`/`[`/`{` 加深，`)`/`]`/`}` 减浅）。
+///
+/// 仅按字符统计（不区分字符串/注释中的括号），作为彩虹括号着色的起点；
+/// 流式遍历 rope 分块，避免整文复制。返回长度 = 行数（首行深度为 0）。
+fn compute_bracket_depths(doc: &TextDocument) -> Vec<u32> {
+    let mut depths: Vec<u32> = Vec::with_capacity(doc.line_count());
+    depths.push(0);
+    let mut depth: u32 = 0;
+    for chunk in doc.text_chunks() {
+        for c in chunk.chars() {
+            match c {
+                '(' | '[' | '{' => depth = depth.saturating_add(1),
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                '\n' => depths.push(depth),
+                _ => {}
+            }
+        }
+    }
+    depths
 }

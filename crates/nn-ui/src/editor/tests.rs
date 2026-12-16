@@ -737,6 +737,13 @@ async fn editor_commands_match_shortcut_behavior(cx: &mut TestAppContext) {
 // 软换行：视觉行 ↔ 逻辑行映射、命中测试、滚动
 // ---------------------------------------------------------------------------
 
+#[test]
+fn bracket_depths_track_nesting_per_line() {
+    let doc = TextDocument::new("a {\n  b[\n    c\n  ]\n}\nd");
+    let depths = super::compute_bracket_depths(&doc);
+    assert_eq!(depths, vec![0, 1, 2, 2, 1, 0]);
+}
+
 fn wrap_prefs() -> super::EditorPrefs {
     super::EditorPrefs {
         word_wrap: true,
@@ -897,6 +904,7 @@ async fn soft_wrap_line_geometry_helpers(cx: &mut TestAppContext) {
                 point(px(0.), px(0.)),
                 wrapped,
                 0.0,
+                0,
             ),
             len,
         )
@@ -1536,6 +1544,7 @@ async fn hanging_indent_shifts_continuation_rows(cx: &mut TestAppContext) {
             point(px(0.), px(0.)),
             wrapped,
             indent,
+            0,
         )
     });
     assert!(layout.row_count() >= 2, "应折成多行");

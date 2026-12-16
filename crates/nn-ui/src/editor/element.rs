@@ -255,6 +255,7 @@ impl Element for EditorElement {
                 top
             };
 
+            let bracket_depth_start = self.editor.read(cx).bracket_depth_at_line(line);
             let layout = Rc::new(LineLayout::new(
                 line,
                 start,
@@ -263,6 +264,7 @@ impl Element for EditorElement {
                 point(text_x, top),
                 wrapped,
                 line_indent,
+                bracket_depth_start,
             ));
             let number_text = format!("{:>width$}", line + 1, width = digits.max(2));
             let mut number_run = muted_run.clone();
@@ -874,6 +876,42 @@ fn paint_trailing_whitespace(
 ///
 /// 与 `WrappedLine::paint` 的区别仅在于换行后 x 起点额外加上续行缩进；
 /// 颜色取自高亮片段（`color_runs`），字形 / 字体由 shape 结果直接复用。
+/// 彩虹括号配色（6 色循环，深浅主题都有足够对比）。
+const BRACKET_COLORS: [u32; 6] = [
+    0xE5C07B, // 黄
+    0xC678DD, // 紫
+    0x61AFEF, // 蓝
+    0x98C379, // 绿
+    0xE06C75, // 红
+    0x56B6C2, // 青
+];
+
+/// 为一行内的括号字符计算按嵌套深度着色的颜色映射（字节偏移 → 颜色）。
+fn bracket_color_map(text: &str, start_depth: u32) -> std::collections::HashMap<usize, Hsla> {
+    let mut map = std::collections::HashMap::new();
+    let mut depth = start_depth;
+    for (index, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' => {
+                map.insert(
+                    index,
+                    rgb(BRACKET_COLORS[(depth as usize) % BRACKET_COLORS.len()]).into(),
+                );
+                depth = depth.saturating_add(1);
+            }
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                map.insert(
+                    index,
+                    rgb(BRACKET_COLORS[(depth as usize) % BRACKET_COLORS.len()]).into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    map
+}
+
 fn paint_indented_text(
     window: &mut Window,
     layout: &LineLayout,
@@ -898,6 +936,7 @@ fn paint_indented_text(
         }
         rgb(0xffffff).into()
     };
+    let bracket_colors = bracket_color_map(&layout.text, layout.bracket_depth_start);
     for (run_ix, run) in wrapped.runs().iter().enumerate() {
         for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
             if boundaries
@@ -915,7 +954,10 @@ fn paint_indented_text(
             let x = text_x + indent + (glyph.position.x - row_start_x);
             let y = top + px(row as f32 * line_height) + px(padding_top + ascent);
             let origin = point(x, y);
-            let color = resolve(glyph.index);
+            let color = bracket_colors
+                .get(&glyph.index)
+                .copied()
+                .unwrap_or_else(|| resolve(glyph.index));
             if glyph.is_emoji {
                 let _ = window.paint_emoji(origin, run.font_id, glyph.id, font_size);
             } else {
