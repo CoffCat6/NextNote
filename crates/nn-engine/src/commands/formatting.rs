@@ -213,12 +213,22 @@ pub fn duplicate_lines(
 // 文本变换（编辑菜单 / 右键菜单共用；均为单事务）
 // ---------------------------------------------------------------------------
 
-/// 大小写转换模式。
+/// 大小写 / 命名风格转换模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaseMode {
     Upper,
     Lower,
     Title,
+    /// camelCase
+    Camel,
+    /// PascalCase
+    Pascal,
+    /// snake_case
+    Snake,
+    /// kebab-case
+    Kebab,
+    /// CONSTANT_CASE
+    Constant,
 }
 
 /// 选区所在行块：完整字节区间（含末尾换行）、各行内容、是否带尾随换行。
@@ -301,6 +311,7 @@ pub fn transform_case(
         CaseMode::Upper => original.to_uppercase(),
         CaseMode::Lower => original.to_lowercase(),
         CaseMode::Title => title_case(&original),
+        other => convert_case(&original, other),
     };
     if transformed == original {
         return false;
@@ -339,15 +350,132 @@ fn title_case(text: &str) -> String {
     out
 }
 
-/// 行排序（稳定、按字节序）。
+/// 把文本切成“标识符词”：以空白 / `_` / `-` / `.` 等非字母数字为界，
+/// 并在 camelCase、HTTPWord 等大小写边界处再切分。供命名风格转换使用。
+fn split_identifier_words(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    for (index, &c) in chars.iter().enumerate() {
+        if !c.is_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if !current.is_empty() {
+            let prev = chars[index - 1];
+            let next = chars.get(index + 1).copied();
+            let boundary = (c.is_uppercase() && (prev.is_lowercase() || prev.is_ascii_digit()))
+                || (c.is_uppercase()
+                    && prev.is_uppercase()
+                    && next.is_some_and(|n| n.is_lowercase()));
+            if boundary {
+                words.push(std::mem::take(&mut current));
+            }
+        }
+        current.push(c);
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+/// 首字母大写、其余小写。
+fn capitalize_lower(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => {
+            let mut out: String = first.to_uppercase().collect();
+            out.push_str(&chars.as_str().to_lowercase());
+            out
+        }
+        None => String::new(),
+    }
+}
+
+/// 命名风格转换（camel / pascal / snake / kebab / constant）。
+/// 无可用词时原样返回（避免把整行清空）。
+fn convert_case(text: &str, mode: CaseMode) -> String {
+    let words = split_identifier_words(text);
+    if words.is_empty() {
+        return text.to_string();
+    }
+    match mode {
+        CaseMode::Camel => words
+            .iter()
+            .enumerate()
+            .map(|(index, word)| {
+                if index == 0 {
+                    word.to_lowercase()
+                } else {
+                    capitalize_lower(word)
+                }
+            })
+            .collect(),
+        CaseMode::Pascal => words.iter().map(|word| capitalize_lower(word)).collect(),
+        CaseMode::Snake => words
+            .iter()
+            .map(|word| word.to_lowercase())
+            .collect::<Vec<_>>()
+            .join("_"),
+        CaseMode::Kebab => words
+            .iter()
+            .map(|word| word.to_lowercase())
+            .collect::<Vec<_>>()
+            .join("-"),
+        CaseMode::Constant => words
+            .iter()
+            .map(|word| word.to_uppercase())
+            .collect::<Vec<_>>()
+            .join("_"),
+        // Upper / Lower / Title 走各自分支，不会到这里。
+        _ => text.to_string(),
+    }
+}
+
+/// 行排序模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortMode {
+    /// 升序（字节序，区分大小写）。
+    Ascending,
+    /// 降序（字节序）。
+    Descending,
+    /// 忽略大小写升序。
+    IgnoreCase,
+    /// 按行长度（字符数）升序。
+    ByLength,
+}
+
+/// 行排序（稳定、按字节序）。等价于 [`sort_lines_with`] 的升序模式。
 pub fn sort_lines(
     doc: &mut TextDocument,
     sel: &mut Selection,
     history: &mut History,
     now: std::time::Instant,
 ) -> bool {
+    sort_lines_with(doc, sel, history, now, SortMode::Ascending)
+}
+
+/// 按指定模式排序选区覆盖的行块。
+pub fn sort_lines_with(
+    doc: &mut TextDocument,
+    sel: &mut Selection,
+    history: &mut History,
+    now: std::time::Instant,
+    mode: SortMode,
+) -> bool {
     apply_line_transform(doc, sel, history, now, |mut lines| {
-        lines.sort();
+        match mode {
+            SortMode::Ascending => lines.sort(),
+            SortMode::Descending => {
+                lines.sort();
+                lines.reverse();
+            }
+            SortMode::IgnoreCase => lines.sort_by_key(|line| line.to_lowercase()),
+            SortMode::ByLength => lines.sort_by_key(|line| line.chars().count()),
+        }
         lines
     })
 }

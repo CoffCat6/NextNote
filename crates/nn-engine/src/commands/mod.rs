@@ -21,10 +21,10 @@ pub use editing::{
     transpose_chars,
 };
 pub use formatting::{
-    CaseMode, dedupe_lines, duplicate_lines, duplicate_lines_multi, move_lines_down,
+    CaseMode, SortMode, dedupe_lines, duplicate_lines, duplicate_lines_multi, move_lines_down,
     move_lines_down_multi, move_lines_up, move_lines_up_multi, remove_blank_lines, reverse_lines,
-    sort_lines, spaces_to_tabs, tabs_to_spaces, transform_case, trim_trailing_whitespace,
-    wrap_or_insert_pair, wrap_selection,
+    sort_lines, sort_lines_with, spaces_to_tabs, tabs_to_spaces, transform_case,
+    trim_trailing_whitespace, wrap_or_insert_pair, wrap_selection,
 };
 
 #[cfg(test)]
@@ -419,6 +419,93 @@ mod tests {
             t(2000)
         ));
         assert_eq!(doc.text(), "mixed");
+    }
+
+    #[test]
+    fn case_styles_camel_pascal_snake_kebab_constant() {
+        let mut h = History::new();
+        let cases = [
+            (CaseMode::Camel, "helloWorld"),
+            (CaseMode::Pascal, "HelloWorld"),
+            (CaseMode::Snake, "hello_world"),
+            (CaseMode::Kebab, "hello-world"),
+            (CaseMode::Constant, "HELLO_WORLD"),
+        ];
+        for (mode, expected) in cases {
+            let mut doc = TextDocument::new("Hello world");
+            let mut sel = Selection {
+                anchor: 0,
+                head: doc.len_bytes(),
+            };
+            assert!(transform_case(&mut doc, &mut sel, &mut h, mode, t(0)));
+            assert_eq!(doc.text(), expected, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn case_split_handles_acronyms_and_separators() {
+        let mut h = History::new();
+        let mut doc = TextDocument::new("HTTPServer_response");
+        let mut sel = Selection {
+            anchor: 0,
+            head: doc.len_bytes(),
+        };
+        assert!(transform_case(
+            &mut doc,
+            &mut sel,
+            &mut h,
+            CaseMode::Camel,
+            t(0)
+        ));
+        assert_eq!(doc.text(), "httpServerResponse");
+    }
+
+    #[test]
+    fn sort_lines_with_modes() {
+        let mut h = History::new();
+        let base = "banana\nApple\ncherry";
+
+        let mut doc = TextDocument::new(base);
+        let mut sel = Selection {
+            anchor: 0,
+            head: doc.len_bytes(),
+        };
+        assert!(sort_lines_with(
+            &mut doc,
+            &mut sel,
+            &mut h,
+            t(0),
+            SortMode::IgnoreCase,
+        ));
+        assert_eq!(doc.text(), "Apple\nbanana\ncherry");
+
+        let mut doc = TextDocument::new(base);
+        let mut sel = Selection {
+            anchor: 0,
+            head: doc.len_bytes(),
+        };
+        assert!(sort_lines_with(
+            &mut doc,
+            &mut sel,
+            &mut h,
+            t(1000),
+            SortMode::Descending,
+        ));
+        assert_eq!(doc.text(), "cherry\nbanana\nApple");
+
+        let mut doc = TextDocument::new(base);
+        let mut sel = Selection {
+            anchor: 0,
+            head: doc.len_bytes(),
+        };
+        assert!(sort_lines_with(
+            &mut doc,
+            &mut sel,
+            &mut h,
+            t(2000),
+            SortMode::ByLength,
+        ));
+        assert_eq!(doc.text(), "Apple\nbanana\ncherry");
     }
 
     #[test]

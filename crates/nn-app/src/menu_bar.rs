@@ -93,7 +93,15 @@ pub(super) enum MenuCommand {
     TransformUpper,
     TransformLower,
     TransformTitle,
+    TransformCamel,
+    TransformPascal,
+    TransformSnake,
+    TransformKebab,
+    TransformConstant,
     SortLines,
+    SortLinesDesc,
+    SortLinesIgnoreCase,
+    SortLinesByLength,
     DedupeLines,
     ReverseLines,
     RemoveBlankLines,
@@ -297,7 +305,19 @@ const TEXT_MENU: &[MenuEntry] = &[
     item("转为大写", None, MenuCommand::TransformUpper),
     item("转为小写", None, MenuCommand::TransformLower),
     item("标题式大小写", None, MenuCommand::TransformTitle),
+    item("转 camelCase", None, MenuCommand::TransformCamel),
+    item("转 PascalCase", None, MenuCommand::TransformPascal),
+    item("转 snake_case", None, MenuCommand::TransformSnake),
+    item("转 kebab-case", None, MenuCommand::TransformKebab),
+    item("转 CONSTANT_CASE", None, MenuCommand::TransformConstant),
     item_after_sep("排序行", None, MenuCommand::SortLines),
+    item("排序行（降序）", None, MenuCommand::SortLinesDesc),
+    item(
+        "排序行（忽略大小写）",
+        None,
+        MenuCommand::SortLinesIgnoreCase,
+    ),
+    item("按长度排序", None, MenuCommand::SortLinesByLength),
     item("去重行", None, MenuCommand::DedupeLines),
     item("反转行", None, MenuCommand::ReverseLines),
     item("删除空行", None, MenuCommand::RemoveBlankLines),
@@ -799,7 +819,31 @@ pub(super) fn execute(
         MenuCommand::TransformTitle => {
             window.dispatch_action(Box::new(nn_ui::editor::TransformTitle), cx)
         }
+        MenuCommand::TransformCamel => {
+            window.dispatch_action(Box::new(nn_ui::editor::TransformCamel), cx)
+        }
+        MenuCommand::TransformPascal => {
+            window.dispatch_action(Box::new(nn_ui::editor::TransformPascal), cx)
+        }
+        MenuCommand::TransformSnake => {
+            window.dispatch_action(Box::new(nn_ui::editor::TransformSnake), cx)
+        }
+        MenuCommand::TransformKebab => {
+            window.dispatch_action(Box::new(nn_ui::editor::TransformKebab), cx)
+        }
+        MenuCommand::TransformConstant => {
+            window.dispatch_action(Box::new(nn_ui::editor::TransformConstant), cx)
+        }
         MenuCommand::SortLines => window.dispatch_action(Box::new(nn_ui::editor::SortLines), cx),
+        MenuCommand::SortLinesDesc => {
+            window.dispatch_action(Box::new(nn_ui::editor::SortLinesDesc), cx)
+        }
+        MenuCommand::SortLinesIgnoreCase => {
+            window.dispatch_action(Box::new(nn_ui::editor::SortLinesIgnoreCase), cx)
+        }
+        MenuCommand::SortLinesByLength => {
+            window.dispatch_action(Box::new(nn_ui::editor::SortLinesByLength), cx)
+        }
         MenuCommand::DedupeLines => {
             window.dispatch_action(Box::new(nn_ui::editor::DedupeLines), cx)
         }

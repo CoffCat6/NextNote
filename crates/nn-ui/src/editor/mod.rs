@@ -122,7 +122,15 @@ actions!(
         TransformUpper,
         TransformLower,
         TransformTitle,
+        TransformCamel,
+        TransformPascal,
+        TransformSnake,
+        TransformKebab,
+        TransformConstant,
         SortLines,
+        SortLinesDesc,
+        SortLinesIgnoreCase,
+        SortLinesByLength,
         DedupeLines,
         ReverseLines,
         RemoveBlankLines,
@@ -2198,7 +2206,15 @@ impl Render for CodeEditor {
             .on_action(cx.listener(Self::on_transform_upper))
             .on_action(cx.listener(Self::on_transform_lower))
             .on_action(cx.listener(Self::on_transform_title))
+            .on_action(cx.listener(Self::on_transform_camel))
+            .on_action(cx.listener(Self::on_transform_pascal))
+            .on_action(cx.listener(Self::on_transform_snake))
+            .on_action(cx.listener(Self::on_transform_kebab))
+            .on_action(cx.listener(Self::on_transform_constant))
             .on_action(cx.listener(Self::on_sort_lines))
+            .on_action(cx.listener(Self::on_sort_lines_desc))
+            .on_action(cx.listener(Self::on_sort_lines_ignore_case))
+            .on_action(cx.listener(Self::on_sort_lines_by_length))
             .on_action(cx.listener(Self::on_join_lines))
             .on_action(cx.listener(Self::on_insert_line_below))
             .on_action(cx.listener(Self::on_insert_line_above))
@@ -2809,10 +2825,81 @@ impl CodeEditor {
         });
     }
 
+    fn on_transform_camel(&mut self, _: &TransformCamel, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::transform_case(doc, sel, history, commands::CaseMode::Camel, now)
+        });
+    }
+
+    fn on_transform_pascal(&mut self, _: &TransformPascal, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::transform_case(doc, sel, history, commands::CaseMode::Pascal, now)
+        });
+    }
+
+    fn on_transform_snake(&mut self, _: &TransformSnake, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::transform_case(doc, sel, history, commands::CaseMode::Snake, now)
+        });
+    }
+
+    fn on_transform_kebab(&mut self, _: &TransformKebab, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::transform_case(doc, sel, history, commands::CaseMode::Kebab, now)
+        });
+    }
+
+    fn on_transform_constant(
+        &mut self,
+        _: &TransformConstant,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::transform_case(doc, sel, history, commands::CaseMode::Constant, now)
+        });
+    }
+
     fn on_sort_lines(&mut self, _: &SortLines, _: &mut Window, cx: &mut Context<Self>) {
         let now = self.now();
         self.edit_bool(cx, |doc, sel, history| {
             commands::sort_lines(doc, sel, history, now)
+        });
+    }
+
+    fn on_sort_lines_desc(&mut self, _: &SortLinesDesc, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::sort_lines_with(doc, sel, history, now, commands::SortMode::Descending)
+        });
+    }
+
+    fn on_sort_lines_ignore_case(
+        &mut self,
+        _: &SortLinesIgnoreCase,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::sort_lines_with(doc, sel, history, now, commands::SortMode::IgnoreCase)
+        });
+    }
+
+    fn on_sort_lines_by_length(
+        &mut self,
+        _: &SortLinesByLength,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.now();
+        self.edit_bool(cx, |doc, sel, history| {
+            commands::sort_lines_with(doc, sel, history, now, commands::SortMode::ByLength)
         });
     }
 
