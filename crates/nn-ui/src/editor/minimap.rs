@@ -164,9 +164,51 @@ pub fn row_for_click(click_y: f32, minimap_height: f32, total_rows: u64, visible
     centered.min(max_first)
 }
 
+/// 逻辑行 → minimap 上的 y 像素，与 [`sample_lines`] 的布局一致。
+///
+/// 用于在缩略图上叠加标记（搜索命中 / 选区）。`total_lines` 需与采样时一致
+/// （即 `minimap_rows()` 的长度）。小文档按放大行距；大文档按等距采样槽位。
+pub fn line_to_y(line: usize, total_lines: usize, minimap_height: f32) -> f32 {
+    if total_lines == 0 || minimap_height <= 0.0 {
+        return 0.0;
+    }
+    let line = line.min(total_lines - 1);
+    let slots = slots_for_height(minimap_height);
+    if total_lines <= slots {
+        line as f32 * line_stride(total_lines, minimap_height)
+    } else {
+        // 与 sample_lines 的 index = slot*(total-1)/(slots-1) 对应的反函数
+        let slot = if slots <= 1 {
+            0
+        } else {
+            // round(line*(slots-1)/(total-1))
+            let num = line * (slots - 1);
+            let den = total_lines - 1;
+            (num + den / 2) / den.max(1)
+        };
+        slot as f32 * MINIMAP_LINE_HEIGHT
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn line_to_y_matches_sampled_layout() {
+        let height = 678.0;
+        // 小文档：放大行距
+        let stride = line_stride(9, height);
+        assert_eq!(line_to_y(0, 9, height), 0.0);
+        assert!((line_to_y(8, 9, height) - 8.0 * stride).abs() < 0.01);
+        // 大文档：末行落在最后一个采样槽
+        let total = 100_000;
+        let slots = slots_for_height(height);
+        let last = line_to_y(total - 1, total, height);
+        assert!((last - (slots - 1) as f32 * MINIMAP_LINE_HEIGHT).abs() < 0.01);
+        // 边界
+        assert_eq!(line_to_y(5, 0, height), 0.0);
+    }
 
     #[test]
     fn line_width_grows_with_length_but_saturates() {

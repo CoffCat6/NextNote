@@ -1242,13 +1242,39 @@ impl CodeEditor {
                 editor
                     .minimap_painted
                     .set(lines.iter().filter(|l| l.width > 0.5).count());
-                (lines, vp, thickness)
+                // 叠加标记：搜索命中（右侧细条）+ 选区（蓝色细条），映射到缩略图 y。
+                let total = chars.len();
+                let mut markers: Vec<(f32, gpui::Rgba)> = Vec::new();
+                if total > 0 {
+                    if editor.search.open {
+                        for m in editor.search.matches.iter().take(500) {
+                            let line = editor.doc.line_of(m.start);
+                            markers.push((
+                                minimap::line_to_y(line, total, height),
+                                gpui::rgba(editor.theme.search_match),
+                            ));
+                        }
+                    }
+                    if !editor.sel.is_empty() {
+                        let range = editor.sel.range();
+                        let start = editor.doc.line_of(range.start).min(total - 1);
+                        let end = editor.doc.line_of(range.end).min(total - 1);
+                        for line in start..=end.min(start + 2000) {
+                            markers.push((
+                                minimap::line_to_y(line, total, height),
+                                gpui::rgba((editor.theme.blue << 8) | 0x80),
+                            ));
+                        }
+                    }
+                }
+                (lines, vp, thickness, markers)
             },
-            move |bounds, (lines, vp, thickness), window, _| {
+            move |bounds, (lines, vp, thickness, markers), window, _| {
                 // 底色（先铺满，再叠线条与视口框）
                 window.paint_quad(gpui::fill(bounds, gpui::rgb(theme.surface)));
                 let base_x = bounds.origin.x;
                 let base_y = bounds.origin.y;
+                let full = f32::from(bounds.size.width);
                 for line in lines {
                     if line.width <= 0.5 {
                         continue;
@@ -1261,11 +1287,21 @@ impl CodeEditor {
                         gpui::rgb(theme.muted),
                     ));
                 }
+                // 标记：靠右的细横条，不遮挡左侧行密度
+                for (y, color) in markers {
+                    window.paint_quad(gpui::fill(
+                        gpui::Bounds::new(
+                            gpui::point(base_x + gpui::px(full * 0.55), base_y + gpui::px(y)),
+                            gpui::size(gpui::px(full * 0.45), gpui::px(2.)),
+                        ),
+                        color,
+                    ));
+                }
                 // 视口指示框
                 window.paint_quad(gpui::fill(
                     gpui::Bounds::new(
                         gpui::point(base_x, base_y + gpui::px(vp.y)),
-                        gpui::size(gpui::px(f32::from(bounds.size.width)), gpui::px(vp.height)),
+                        gpui::size(gpui::px(full), gpui::px(vp.height)),
                     ),
                     gpui::rgba(theme.selection),
                 ));
