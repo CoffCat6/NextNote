@@ -4289,6 +4289,7 @@ impl Root {
                     "CRLF" => LineEnding::Cr,
                     _ => LineEnding::Lf,
                 };
+                let read_only = editor.read(cx).is_read_only();
                 gpui::div()
                     .flex()
                     .items_center()
@@ -4298,6 +4299,15 @@ impl Root {
                     .text_color(rgb(theme.muted))
                     .whitespace_nowrap()
                     .child(format!("{name}{dirty}"))
+                    // 只读标识：状态栏可见，否则开了只读会像「键盘失灵」。
+                    .children(read_only.then(|| {
+                        gpui::div()
+                            .px_1()
+                            .rounded(px(3.))
+                            .bg(rgb(theme.body_bg))
+                            .text_color(rgb(theme.blue))
+                            .child("只读")
+                    }))
                     .child(format!("行 {}, 列 {}", snap.line, snap.col))
                     // 语言 chip：点击切换语言模式
                     .child(
