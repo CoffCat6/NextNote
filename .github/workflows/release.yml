@@ -7,6 +7,8 @@ on:
   push:
     tags:
       - "v*"
+  # 允许在 Actions 页面 / gh workflow run 手动预演（不打 tag 也可验证打包）
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -105,6 +107,8 @@ jobs:
                     target/nextnote-*-x86_64.AppImage > target/SHA256SUMS-linux.txt
 
       - name: Upload to release
+        # 手动预演（workflow_dispatch）只构建验证，不创建 Release
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -132,6 +136,8 @@ jobs:
         run: shasum -a 256 target/NextNote-*.app.tar.gz > target/SHA256SUMS-macos.txt
 
       - name: Upload to release
+        # 手动预演（workflow_dispatch）只构建验证，不创建 Release
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -160,6 +166,8 @@ jobs:
             Out-File target/SHA256SUMS-windows.txt
 
       - name: Upload to release
+        # 手动预演（workflow_dispatch）只构建验证，不创建 Release
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           files: |
