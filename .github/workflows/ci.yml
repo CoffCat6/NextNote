@@ -9,10 +9,16 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# 同一分支连续 push 时取消旧运行，避免重复占 runner 与互相抢缓存。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # Linux：fmt + clippy + 测试（其余平台只跑测试，保持 CI 时长可控）
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -55,6 +61,7 @@ jobs:
   # 三平台测试矩阵。测试均为纯逻辑（无 gpui 测试上下文），headless runner 可直接运行。
   test-windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -67,6 +74,7 @@ jobs:
 
   test-macos:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -80,6 +88,7 @@ jobs:
   # 真实窗口自测：xvfb + 软件渲染，补「headless 测试绿但窗口输入不可用」的回归。
   selftest-linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -129,6 +138,7 @@ jobs:
   # 纯逻辑性能基准：确保 bench 可编译可跑，并留存结果供对比。
   bench:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 

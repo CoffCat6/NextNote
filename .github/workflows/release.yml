@@ -23,6 +23,7 @@ jobs:
   # 任一失败则三平台打包都不启动，避免把不一致或不可编译的提交发布出去。
   verify:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -77,6 +78,7 @@ jobs:
   linux:
     needs: verify
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -125,6 +127,7 @@ jobs:
   macos:
     needs: verify
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -147,6 +150,7 @@ jobs:
   windows:
     needs: verify
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -172,6 +176,7 @@ jobs:
     # 手动预演（workflow_dispatch）只构建产物，不创建 Release
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
