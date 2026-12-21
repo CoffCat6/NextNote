@@ -1089,6 +1089,12 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         }
         let pane_before = root.read(cx).sidebar_pane_index();
         let tab_id_before = root.read(cx).active_tab_id();
+        // 自测初始标签是未命名空文档（plain），前面的探针只留下单行文本，
+        // 结构大纲提取不到父行；临时写入带缩进层级的文本以验证提取链路。
+        let outline_text_saved = text(&first, cx);
+        first.update(cx, |editor, cx| {
+            editor.replace_all_text("root:\n  child\n    leaf\n", cx)
+        });
 
         key(window, "secondary-shift-o", cx);
         // 大纲在渲染时惰性重算，先画一帧
@@ -1097,6 +1103,9 @@ fn run_tab_probes(window: &mut Window, root: &Entity<Root>, cx: &mut App) -> Vec
         let outline_items = root.read(cx).outline_item_count();
 
         key(window, "secondary-shift-o", cx);
+        first.update(cx, |editor, cx| {
+            editor.replace_all_text(&outline_text_saved, cx)
+        });
         let pane_back = root.read(cx).sidebar_pane_index();
         let tab_unchanged = root.read(cx).active_tab_id() == tab_id_before;
 

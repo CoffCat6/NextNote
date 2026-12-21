@@ -6,6 +6,7 @@
 //! 纯 std 实现、零依赖；Linux 行为与历史实现保持一致。
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 // ---------------------------------------------------------------------------
 // 用户目录
@@ -20,13 +21,30 @@ pub fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// 配置目录重定向（真实窗口自测用：不读写用户的 settings / keybindings / snippets）。
+static CONFIG_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// 把本进程的配置目录重定向到 `dir`（仅首次调用生效，返回是否生效）。
+pub fn override_config_dir(dir: PathBuf) -> bool {
+    CONFIG_DIR_OVERRIDE.set(dir).is_ok()
+}
+
 /// 配置目录（settings.json 所在）。
 ///
 /// * Linux 等：`$XDG_CONFIG_HOME/nextnote` → `~/.config/nextnote`
 /// * macOS：`~/Library/Application Support/NextNote`
 /// * Windows：`%APPDATA%/NextNote`
-#[cfg(target_os = "macos")]
+///
+/// 自测进程可用 [`override_config_dir`] 重定向到临时目录。
 pub fn config_dir() -> PathBuf {
+    if let Some(dir) = CONFIG_DIR_OVERRIDE.get() {
+        return dir.clone();
+    }
+    default_config_dir()
+}
+
+#[cfg(target_os = "macos")]
+fn default_config_dir() -> PathBuf {
     home_dir()
         .join("Library")
         .join("Application Support")
@@ -34,12 +52,12 @@ pub fn config_dir() -> PathBuf {
 }
 
 #[cfg(target_os = "windows")]
-pub fn config_dir() -> PathBuf {
+fn default_config_dir() -> PathBuf {
     known_dir("APPDATA", "AppData/Roaming").join("NextNote")
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn config_dir() -> PathBuf {
+fn default_config_dir() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".config"));

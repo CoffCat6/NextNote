@@ -2200,7 +2200,13 @@ impl Render for CodeEditor {
             .flex()
             .flex_col()
             .size_full()
-            .key_context("CodeEditor")
+            // 紧凑编辑器（工具箱 / Git 提交框）额外带 CompactEditor 标记，
+            // 供键位表区分：Ctrl+Enter 等应落到面板动作而非编辑器行操作。
+            .key_context(if self.compact {
+                "CodeEditor CompactEditor"
+            } else {
+                "CodeEditor"
+            })
             .track_focus(&self.focus_handle.clone())
             .cursor(CursorStyle::IBeam)
             .bg(rgb(theme.body_bg))
@@ -3222,7 +3228,7 @@ impl CodeEditor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 光标紧邻括号时跳到配对的另一半（VS Code Ctrl+Shift+\）。
+        // 光标紧邻括号时跳到配对的另一半（Ctrl+Shift+M；Ctrl+Shift+\ 留给上下分屏）。
         if let Some((open, close)) = bracket_match::matching_bracket(&self.doc, self.sel.head) {
             let target = if self.sel.head == open { close } else { open };
             self.sel = Selection::collapsed(target);
@@ -3612,9 +3618,10 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("secondary-backspace", DeleteWordBack, C),
         KeyBinding::new("secondary-delete", DeleteWordForward, C),
         KeyBinding::new("secondary-shift-k", DeleteLine, C),
-        // Ctrl+Shift+\ 的 OS 实际字符是 "|"（Shift+\），两种写法都绑以防平台差异。
-        KeyBinding::new("secondary-shift-|", JumpToMatchingBracket, C),
-        KeyBinding::new("secondary-shift-backslash", JumpToMatchingBracket, C),
+        // 跳转到配对括号（Ctrl+Shift+M）。
+        // 不能用 Ctrl+Shift+\：那是应用级「上下分屏」键位，且编辑器上下文
+        // 更深会把它盖掉（VL5 曾误绑 secondary-shift-| 导致上下分屏失效）。
+        KeyBinding::new("secondary-shift-m", JumpToMatchingBracket, C),
         // 冲突解决：接受当前分支 / 传入分支一侧（光标需在冲突块内）。
         KeyBinding::new("secondary-alt-1", AcceptOurs, C),
         KeyBinding::new("secondary-alt-2", AcceptTheirs, C),
@@ -3668,7 +3675,13 @@ pub fn keybindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("secondary-shift-?", ToggleBlockComment, C),
         // 合并行 / 上下插入空行 / 删除到行首尾（转置字符仅菜单，避免与 Ctrl+T 跳符号冲突）
         KeyBinding::new("secondary-j", JoinLines, C),
-        KeyBinding::new("secondary-enter", InsertLineBelow, C),
+        // 紧凑编辑器（工具箱 / Git 提交框）里的 Ctrl+Enter 属于面板动作
+        // （运行 / 提交），不能被编辑器的「向下插入行」抢走。
+        KeyBinding::new(
+            "secondary-enter",
+            InsertLineBelow,
+            Some("CodeEditor && !CompactEditor"),
+        ),
         KeyBinding::new("secondary-shift-enter", InsertLineAbove, C),
         KeyBinding::new("secondary-u", DeleteToLineStart, C),
         KeyBinding::new("secondary-k", DeleteToLineEnd, C),

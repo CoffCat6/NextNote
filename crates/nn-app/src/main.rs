@@ -386,11 +386,13 @@ fn main() {
     if let Some(hint) = lang_hint {
         i18n::set_lang(i18n::Lang::from_id(&hint));
     }
-    // 自测使用独立缓存目录：不覆盖用户的会话 / 最近文件 / 恢复快照
+    // 自测使用独立缓存 + 配置目录：不覆盖用户的会话 / 最近文件 / 恢复快照，
+    // 也不读取用户 settings / keybindings / snippets（否则用户偏好会让探针结果漂移）。
     let selftest = std::env::var_os("NN_SELFTEST").is_some();
     if selftest {
         let dir = std::env::temp_dir().join(format!("nextnote-selftest-{}", std::process::id()));
-        let _ = storage::override_cache_dir(dir);
+        let _ = storage::override_cache_dir(dir.clone());
+        let _ = nn_platform::override_config_dir(dir.join("config"));
     }
     // 日志：在缓存目录确定之后初始化（自测走临时目录，不污染用户日志）。
     logging::init();
@@ -5122,6 +5124,41 @@ fn demo() -> LoadedFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 编辑器上下文比 Root 深：同一按键两处都绑时，编辑器动作会盖掉应用动作。
+    /// 例如 VL5 曾把「跳转到配对括号」绑到 Ctrl+Shift+\\，导致上下分屏静默失效。
+    #[test]
+    fn editor_keybindings_do_not_shadow_app_keybindings() {
+        let editor = nn_ui::editor::keybindings();
+        let app = app_keybindings();
+        let chord = |kb: &KeyBinding| {
+            kb.keystrokes()
+                .iter()
+                .map(|k| k.unparse())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let context = |kb: &KeyBinding| kb.predicate().map(|p| p.to_string()).unwrap_or_default();
+        // 允许的重复：Ctrl+S 两侧都是保存；Ctrl+Enter 已用 !CompactEditor 区分场景。
+        let mut overlaps: Vec<String> = Vec::new();
+        for e in &editor {
+            if context(e) != "CodeEditor" {
+                continue;
+            }
+            for a in &app {
+                if context(a) == "Root" && chord(e) == chord(a) {
+                    overlaps.push(chord(e));
+                }
+            }
+        }
+        overlaps.sort();
+        overlaps.dedup();
+        assert_eq!(
+            overlaps,
+            vec!["ctrl-s".to_string()],
+            "编辑器键位不应覆盖应用级键位（重叠项：{overlaps:?}）"
+        );
+    }
 
     #[test]
     fn keybinding_override_action_lookup() {

@@ -260,11 +260,36 @@ async fn status_snapshot_reflects_document(cx: &mut TestAppContext) {
 async fn jump_to_matching_bracket_moves_to_partner(cx: &mut TestAppContext) {
     let (mut cx, editor) = open(cx, "(abc)").await;
     // 光标在 '(' → 跳到 ')'(offset 4)
-    cx.simulate_keystrokes("secondary-shift-|");
+    cx.simulate_keystrokes("secondary-shift-m");
     assert_eq!(editor.read_with(&cx, |e, _| e.cursor_offset()), 4);
     // 光标在 ')' → 跳回 '('(offset 0)
-    cx.simulate_keystrokes("secondary-shift-|");
+    cx.simulate_keystrokes("secondary-shift-m");
     assert_eq!(editor.read_with(&cx, |e, _| e.cursor_offset()), 0);
+}
+
+#[gpui::test]
+async fn compact_editor_ignores_insert_line_shortcut(cx: &mut TestAppContext) {
+    // 紧凑编辑器（工具箱 / Git 提交框）的 Ctrl+Enter 属于面板动作，
+    // 不能触发编辑器的「向下插入行」；普通编辑器仍保持原行为。
+    let (mut cx, editor) = open(cx, "one").await;
+    editor.update(&mut cx, |e, cx| e.set_compact(true, cx));
+    cx.update(|window, cx| {
+        editor.read(cx).focus(window);
+        let _ = window.draw(cx);
+    });
+    cx.simulate_keystrokes("secondary-enter");
+    assert_eq!(editor.read_with(&cx, |e, _| e.text()), "one");
+
+    editor.update(&mut cx, |e, cx| e.set_compact(false, cx));
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    cx.simulate_keystrokes("secondary-enter");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "one\n",
+        "普通编辑器 Ctrl+Enter 仍向下插入行"
+    );
 }
 
 #[gpui::test]
