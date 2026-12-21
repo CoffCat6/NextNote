@@ -155,6 +155,57 @@ const EN: &[(&str, &str)] = &[
     ("折叠当前区域", "Fold Current"),
     ("最近文件", "Recent Files"),
     ("Tab 缩进转空格", "Tab to Spaces"),
+    // 菜单项第二批（本轮新增 / 之前漏掉的条目）
+    ("从磁盘重新加载", "Reload from Disk"),
+    ("只读模式", "Read-Only Mode"),
+    ("按长度排序", "Sort by Length"),
+    ("关闭文件夹", "Close Folder"),
+    ("打开文件夹…", "Open Folder…"),
+    ("合并行", "Join Lines"),
+    ("删除到行尾", "Delete to Line End"),
+    ("删除到行首", "Delete to Line Start"),
+    ("转置字符", "Transpose Characters"),
+    ("排序行（降序）", "Sort Lines (Descending)"),
+    ("排序行（忽略大小写）", "Sort Lines (Ignore Case)"),
+    ("转 camelCase", "To camelCase"),
+    ("转 PascalCase", "To PascalCase"),
+    ("转 snake_case", "To snake_case"),
+    ("转 kebab-case", "To kebab-case"),
+    ("转 CONSTANT_CASE", "To CONSTANT_CASE"),
+    ("复制文件路径", "Copy File Path"),
+    ("复制相对路径", "Copy Relative Path"),
+    ("在文件管理器中显示", "Reveal in File Manager"),
+    ("切换块注释", "Toggle Block Comment"),
+    ("跳转到配对括号", "Jump to Matching Bracket"),
+    ("跳转到行…", "Go to Line…"),
+    ("格式化文档", "Format Document"),
+    ("跳转到符号…", "Go to Symbol…"),
+    ("命令面板…", "Command Palette…"),
+    ("关闭其他标签", "Close Other Tabs"),
+    ("关闭右侧标签", "Close Tabs to the Right"),
+    ("关闭已保存标签", "Close Saved Tabs"),
+    ("全部关闭", "Close All"),
+    ("取消固定", "Unpin Tab"),
+    ("固定标签", "Pin Tab"),
+    // 菜单项第三批（回归测试暴露的遗漏项，补齐后 en 菜单不再中英混排）
+    ("重新打开关闭的标签", "Reopen Closed Tab"),
+    ("在上方插入行", "Insert Line Above"),
+    ("在下方插入行", "Insert Line Below"),
+    ("显示行号", "Show Line Numbers"),
+    ("显示空白字符", "Show Whitespace"),
+    ("行尾空白标记", "Trailing Whitespace Marks"),
+    ("当前行高亮", "Highlight Current Line"),
+    ("自动换行", "Word Wrap"),
+    ("光标闪烁", "Cursor Blink"),
+    ("字体连字", "Font Ligatures"),
+    ("悬挂缩进", "Hanging Indent"),
+    ("Git 面板", "Git Panel"),
+    ("上下分屏", "Split Top/Bottom"),
+    ("聚焦侧边栏", "Focus Sidebar"),
+    ("换行符：CRLF", "Line Ending: CRLF"),
+    ("主题：跟随系统", "Theme: Follow System"),
+    ("主题：亮色", "Theme: Light"),
+    ("主题：暗色", "Theme: Dark"),
 ];
 
 #[cfg(test)]
@@ -211,6 +262,21 @@ mod tests {
         assert_eq!(t("menu.file"), "File");
         set_lang(Lang::Zh);
         assert_eq!(t("only.zh"), "only.zh", "两边都没有时返回键名");
+    }
+
+    /// 菜单栏所有标签都要有英文条目：漏了会在英文模式下回落到中文，
+    /// 界面变成中英混排（本轮补齐了 17 个 0 命中的标签）。
+    #[test]
+    fn every_menu_label_has_english_translation() {
+        let _guard = serial();
+        set_lang(Lang::En);
+        let missing: Vec<&'static str> = crate::menu_bar::all_commands()
+            .into_iter()
+            .map(|(label, _, _)| label)
+            .filter(|label| t(label) == *label && !label.is_ascii())
+            .collect();
+        set_lang(Lang::Zh);
+        assert!(missing.is_empty(), "以下菜单标签缺英文翻译：{missing:?}");
     }
 
     #[test]
