@@ -12,10 +12,29 @@ use crate::{Root, menu_bar};
 const MENU_WIDTH: f32 = nn_ui::theme::MENU_W;
 const ITEM_HEIGHT: f32 = 26.0;
 const MENU_HEIGHT: f32 = 386.0;
+/// 菜单与视口边缘保留的最小空隙。
+const MENU_MARGIN: f32 = 4.0;
 
 pub(super) struct EditorMenuState {
     position: Point<Pixels>,
-    has_selection: bool,
+}
+
+/// 把菜单左上角钳进视口：贴鼠标显示，但不越过右 / 下边缘。
+///
+/// 视口比菜单还小时钳制会算出负数，此时 min 在前、max 在后，
+/// 起点退回左上边距，保证菜单可见。抽成纯函数便于单测。
+fn clamp_menu_pos(
+    position: Point<Pixels>,
+    viewport_width: f32,
+    viewport_height: f32,
+) -> (f32, f32) {
+    let x = f32::from(position.x)
+        .min(viewport_width - MENU_WIDTH - MENU_MARGIN)
+        .max(MENU_MARGIN);
+    let y = f32::from(position.y)
+        .min(viewport_height - MENU_HEIGHT - MENU_MARGIN)
+        .max(MENU_MARGIN);
+    (x, y)
 }
 
 pub(super) fn open(
@@ -27,19 +46,14 @@ pub(super) fn open(
     if root.editor_menu.is_some() {
         return;
     }
-    let has_selection = root
-        .active_editor()
-        .is_some_and(|editor| editor.read(cx).has_selection());
     let viewport = window.viewport_size();
-    let x = f32::from(position.x)
-        .min(f32::from(viewport.width) - MENU_WIDTH - 4.)
-        .max(4.);
-    let y = f32::from(position.y)
-        .min(f32::from(viewport.height) - MENU_HEIGHT - 4.)
-        .max(4.);
+    let (x, y) = clamp_menu_pos(
+        position,
+        f32::from(viewport.width),
+        f32::from(viewport.height),
+    );
     root.editor_menu = Some(EditorMenuState {
         position: point(px(x), px(y)),
-        has_selection,
     });
     window.focus(&root.modal_focus);
     cx.notify();
@@ -68,7 +82,6 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<gpui::
     let state = root.editor_menu.as_ref()?;
     let theme = root.theme;
     let position = state.position;
-    let _has_selection = state.has_selection;
 
     let mut card = gpui::div()
         .absolute()
@@ -262,4 +275,29 @@ fn menu_item(
 
 fn separator(theme: nn_ui::Theme) -> gpui::Div {
     nn_ui::components::menu_separator(theme)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_keeps_menu_inside_viewport() {
+        // 视口足够大：菜单左上角就在鼠标处。
+        let (x, y) = clamp_menu_pos(point(px(100.), px(80.)), 1000., 800.);
+        assert_eq!((x, y), (100., 80.));
+
+        // 贴近右下角：右 / 下边缘各留 4px 空隙。
+        let (x, y) = clamp_menu_pos(point(px(990.), px(790.)), 1000., 800.);
+        assert_eq!(x, 1000. - MENU_WIDTH - MENU_MARGIN);
+        assert_eq!(y, 800. - MENU_HEIGHT - MENU_MARGIN);
+
+        // 鼠标在窗口外（负坐标）：回到左上 4px 边距。
+        let (x, y) = clamp_menu_pos(point(px(-50.), px(-50.)), 1000., 800.);
+        assert_eq!((x, y), (MENU_MARGIN, MENU_MARGIN));
+
+        // 视口比菜单还小：仍落在左上边距内，不会算出负坐标。
+        let (x, y) = clamp_menu_pos(point(px(20.), px(20.)), 100., 100.);
+        assert_eq!((x, y), (MENU_MARGIN, MENU_MARGIN));
+    }
 }
