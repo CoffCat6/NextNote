@@ -427,8 +427,8 @@ fn main() {
     }
     let args: Vec<PathBuf> = raw_args.into_iter().map(PathBuf::from).collect();
     // 界面语言：优先 NN_LANG，其次 POSIX LANG（如 zh_CN.UTF-8 / en_US.UTF-8）。
-    // 当前只有中文文案表完整，英文表是机制示范，切过去会看到部分键名——这是
-    // 有意为之的「架构先行」状态，见 docs 里的 i18n 说明。
+    // 英文表已覆盖菜单栏全部标签（其余面板仍是中文），属「架构先行」的中间态，
+    // 见 docs 里的 i18n 说明。
     let lang_hint = std::env::var("NN_LANG")
         .ok()
         .or_else(|| std::env::var("LANG").ok());
