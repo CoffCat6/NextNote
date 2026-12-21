@@ -25,6 +25,8 @@ for s in 16 22 24 32 48 64 128 256; do
 done
 mkdir -p "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 cp assets/nextnote.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
+mkdir -p "$APPDIR/usr/share/metainfo"
+cp assets/metainfo/io.github.CoffCat6.NextNote.metainfo.xml "$APPDIR/usr/share/metainfo/"
 
 # AppRun 启动器（appimagetool 必需；Exec 由其改写为 AppRun）
 cat > "$APPDIR/AppRun" <<'EOF'

@@ -2,14 +2,14 @@
 #
 # 构建（本机）：
 #   1. 生成依赖清单：python3 scripts/flatpak/generate-cargo-sources.py > scripts/flatpak/cargo-sources.json
-#      （需要 flatpak-cargo-generator：pip install flatpak-cargo-generator，或使用
-#        https://github.com/flatpak/flatpak-builder-tools/blob/master/cargo/flatpak-cargo-generator.py）
+#      （脚本只用标准库 tomllib，输出与官方 flatpak-cargo-generator.py 同格式；
+#        生成文件较大且随 Cargo.lock 变化，按需生成不提交）
 #   2. flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 #      flatpak install flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08 \
 #          org.freedesktop.Sdk.Extension.rust-stable//24.08
 #   3. flatpak-builder --user --install --force-clean build-dir scripts/flatpak/io.github.CoffCat6.NextNote.yml
 #
-# 提交 Flathub 前需复核：app id 备案、截图、metainfo（appstream）补齐。
+# metainfo（AppStream）随包安装；提交 Flathub 前需复核：app id 备案、截图。
 id: io.github.CoffCat6.NextNote
 runtime: org.freedesktop.Platform
 runtime-version: "24.08"
@@ -24,9 +24,7 @@ finish-args:
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
-  # AI 续写/润色需要网络（OpenAI 兼容端点）
-  # TODO(M3)：NextNote 暂无联网功能，复核是否保留 --share=network
-  - --share=network
+  # 本地优先：编辑器本身不联网（无 AI / 同步 / 遥测），不申请网络权限。
   # 打开 / 保存 / 工作区文件夹（本地纯文本原则）
   - --filesystem=home
 modules:
@@ -43,6 +41,8 @@ modules:
       - install -Dm755 target/release/nextnote /app/bin/nextnote
       - install -Dm644 assets/nextnote.desktop
           /app/share/applications/io.github.CoffCat6.NextNote.desktop
+      - install -Dm644 assets/metainfo/io.github.CoffCat6.NextNote.metainfo.xml
+          /app/share/metainfo/io.github.CoffCat6.NextNote.metainfo.xml
       - install -Dm644 assets/nextnote.svg
           /app/share/icons/hicolor/scalable/apps/io.github.CoffCat6.NextNote.svg
       - install -Dm644 assets/icons/hicolor/16x16/nextnote.png

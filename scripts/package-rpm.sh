@@ -15,6 +15,7 @@ sed "s/@VERSION@/$VERSION/g" scripts/nextnote.spec > "$RPMDIR/SPECS/nextnote.spe
 cp target/release/nextnote "$RPMDIR/SOURCES/"
 # assets/ 已就位（图标由 scripts/gen-icon.py 生成，hicolor PNG 各尺寸一并携带）。
 cp assets/nextnote.desktop "$RPMDIR/SOURCES/"
+cp assets/metainfo/io.github.CoffCat6.NextNote.metainfo.xml "$RPMDIR/SOURCES/"
 mkdir -p "$RPMDIR"/SOURCES/icons/hicolor
 for s in 16 22 24 32 48 64 128 256; do
     mkdir -p "$RPMDIR/SOURCES/icons/hicolor/${s}x${s}/apps"

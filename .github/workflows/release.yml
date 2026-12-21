@@ -11,6 +11,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# softprops/action-gh-release 需要 contents: write 才能创建 Release 并上传产物；
+# 仓库默认 GITHUB_TOKEN 只读，不声明会报 Resource not accessible by integration。
+permissions:
+  contents: write
+
 jobs:
   # 打 tag 前先跑门禁：版本一致性 + fmt + clippy + 测试。任一失败则三平台打包都不启动，
   # 避免把不一致或不可编译的提交发布出去。

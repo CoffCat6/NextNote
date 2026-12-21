@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: nextnote
-Source: https://github.com/CoffCat/nextnote
+Source: https://github.com/CoffCat6/NextNote
 
 Files: *
 Copyright: 2026 NextNote contributors
