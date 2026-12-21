@@ -486,8 +486,6 @@ pub struct CodeEditor {
     /// Minimap 行数据缓存：(文档修订号, 每行字符数)。
     /// 十万行文档逐帧重算字符数会明显拖慢渲染，故按修订号缓存。
     pub(crate) minimap_cache: std::cell::RefCell<Option<(u64, Vec<usize>)>>,
-    /// 字符数 / 词数缓存：(文档修订号, 字符数, 词数)，按修订号失效。
-    pub(crate) text_stats_cache: std::cell::RefCell<Option<(u64, usize, usize)>>,
     /// 彩虹括号：各逻辑行行首的括号嵌套深度，按修订号缓存。
     pub(crate) bracket_depths: std::cell::RefCell<Option<(u64, Vec<u32>)>>,
 }
@@ -550,7 +548,6 @@ impl CodeEditor {
             read_only: false,
             minimap_painted: std::cell::Cell::new(0),
             minimap_cache: std::cell::RefCell::new(None),
-            text_stats_cache: std::cell::RefCell::new(None),
             bracket_depths: std::cell::RefCell::new(None),
         };
         // 光标闪烁：约 530ms 翻转可见性并重绘；编辑 / 移动时在下方钩子处复位为可见。
@@ -831,34 +828,14 @@ impl CodeEditor {
         }
     }
 
-    /// 全文 (字符数, 词数)，按文档修订号缓存，避免状态栏逐帧全量重算。
+    /// 全文 (字符数, 词数)。
+    ///
+    /// 直接取 `TextDocument` 的增量计数（每次 insert/delete 维护，O(1)），
+    /// 不再整文扫描：10MB 文档全量扫一次约 8ms，状态栏每帧都会调这里。
+    /// 字符数按 Unicode 标量计且含空白（`char_count()` 是非空白口径，不用于显示）；
+    /// 词数按空白切分。
     pub fn text_stats(&self) -> (usize, usize) {
-        let epoch = self.doc.edit_epoch();
-        let mut cache = self.text_stats_cache.borrow_mut();
-        if let Some((cached_epoch, chars, words)) = cache.as_ref()
-            && *cached_epoch == epoch
-        {
-            return (*chars, *words);
-        }
-        // 逐 rope 块统计，避免整文复制（大文件每次编辑都复制一遍很贵）。
-        // 字符数按 Unicode 标量计（含空白）；词数按空白切分（跨块用 in_word 续接）。
-        // 注：`char_count()` 计的是“非空白字符数”，与用户预期的“字符数”不同，故不采用。
-        let mut chars = 0usize;
-        let mut words = 0usize;
-        let mut in_word = false;
-        for chunk in self.doc.text_chunks() {
-            chars += chunk.chars().count();
-            for c in chunk.chars() {
-                if c.is_whitespace() {
-                    in_word = false;
-                } else if !in_word {
-                    words += 1;
-                    in_word = true;
-                }
-            }
-        }
-        *cache = Some((epoch, chars, words));
-        (chars, words)
+        (self.doc.scalar_count(), self.doc.word_count())
     }
 
     /// 第 `line` 行行首的括号嵌套深度（彩虹括号用）；按文档修订号缓存。

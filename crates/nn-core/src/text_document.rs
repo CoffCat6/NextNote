@@ -49,9 +49,40 @@ pub struct TextDocument {
     edit_epoch: u64,
     /// 字数缓存（不含空白；insert/delete 增量维护）。
     char_count: usize,
+    /// 字符总数（Unicode 标量，含空白；insert/delete 增量维护）。
+    scalar_count: usize,
+    /// 词数（按空白切分；insert/delete 按边界字符增量维护）。
+    word_count: usize,
     /// 编辑日志（渲染层 take 后清空）。
     edit_log: Vec<EditRecord>,
     edit_log_overflow: bool,
+}
+
+/// 统计一段文本的「词起始」次数（空白 → 非空白 的跃迁数）。
+///
+/// `in_word` 是紧邻前一个字符是否为非空白；返回 (跃迁数, 段尾是否在词内)。
+fn count_word_starts(text: &str, mut in_word: bool) -> (usize, bool) {
+    let mut starts = 0usize;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            in_word = false;
+        } else if !in_word {
+            starts += 1;
+            in_word = true;
+        }
+    }
+    (starts, in_word)
+}
+
+/// 一段被替换文本 `region` 在 `prev` / `next` 两侧上下文下贡献的词数。
+///
+/// `prev` 是紧邻 region 之前的字符，`next` 是紧邻之后的字符（可空：文档边界）。
+/// 词 = 连续的空白分隔串；这里只数「由空白或文档起点进入非空白」的次数。
+fn count_words_in_context(prev: Option<char>, region: &str, next: Option<char>) -> usize {
+    let in_word = prev.is_some_and(|c| !c.is_whitespace());
+    let (starts, ends_in_word) = count_word_starts(region, in_word);
+    let enters_at_next = next.is_some_and(|c| !c.is_whitespace()) && !ends_in_word;
+    starts + usize::from(enters_at_next)
 }
 
 impl Default for TextDocument {
@@ -62,13 +93,16 @@ impl Default for TextDocument {
 
 impl TextDocument {
     /// 从文本构建文档（内存模型为 LF，调用方在 IO 边界先 `normalize_to_lf`）。
-    pub fn new(text: &str) -> Self {
-        let text = Rope::from_str(text);
-        let char_count = text.chars().filter(|c| !c.is_whitespace()).count();
+    pub fn new(source: &str) -> Self {
+        let char_count = source.chars().filter(|c| !c.is_whitespace()).count();
+        let scalar_count = source.chars().count();
+        let (word_count, _) = count_word_starts(source, false);
         Self {
-            text,
+            text: Rope::from_str(source),
             edit_epoch: 0,
             char_count,
+            scalar_count,
+            word_count,
             edit_log: Vec::new(),
             edit_log_overflow: false,
         }
@@ -84,9 +118,41 @@ impl TextDocument {
         self.text.chunks()
     }
 
-    /// 字数（不含空白字符；状态栏统计用。缓存值，insert/delete 增量维护）。
+    /// 字数（不含空白字符；insert/delete 增量维护）。
     pub fn char_count(&self) -> usize {
         self.char_count
+    }
+
+    /// 字符总数（Unicode 标量，含空白；状态栏「字数」显示用）。
+    pub fn scalar_count(&self) -> usize {
+        self.scalar_count
+    }
+
+    /// 词数（按空白切分；insert/delete 增量维护）。
+    pub fn word_count(&self) -> usize {
+        self.word_count
+    }
+
+    /// 紧邻 `byte_offset` 之前的字符（文档起点返回 None）。
+    fn char_before(&self, byte_offset: usize) -> Option<char> {
+        let char_idx = self.text.byte_to_char(self.clamp_byte(byte_offset));
+        char_idx.checked_sub(1).and_then(|i| self.text.get_char(i))
+    }
+
+    /// `byte_offset` 处的字符（文档末尾或越界返回 None）。
+    fn char_at(&self, byte_offset: usize) -> Option<char> {
+        let byte_offset = self.clamp_byte(byte_offset);
+        if byte_offset >= self.text.len_bytes() {
+            return None;
+        }
+        self.text.get_char(self.text.byte_to_char(byte_offset))
+    }
+
+    /// 插入 / 删除对词数的变化量：`region` 被 `next` 一侧上下文包围时，
+    /// 用「新内容贡献 - 旧内容贡献」计算，保证边界合并（如把 `a b` 合并成 `ab`）正确。
+    fn word_delta(prev: Option<char>, old: &str, new: &str, next: Option<char>) -> isize {
+        count_words_in_context(prev, new, next) as isize
+            - count_words_in_context(prev, old, next) as isize
     }
 
     /// 全局编辑代次（每次 insert/delete +1；渲染层脏检测用）。
@@ -251,6 +317,11 @@ impl TextDocument {
         let offset = self.clamp_byte(offset);
         self.edit_epoch += 1;
         self.char_count += text.chars().filter(|c| !c.is_whitespace()).count();
+        self.scalar_count += text.chars().count();
+        let prev = self.char_before(offset);
+        let next = self.char_at(offset);
+        let delta = Self::word_delta(prev, "", text, next);
+        self.word_count = (self.word_count as isize + delta).max(0) as usize;
         let char_offset = self.text.byte_to_char(offset);
         self.text.insert(char_offset, text);
         let line_delta = text.matches('\n').count() as isize;
@@ -275,6 +346,11 @@ impl TextDocument {
         self.char_count = self
             .char_count
             .saturating_sub(removed.chars().filter(|c| !c.is_whitespace()).count());
+        self.scalar_count = self.scalar_count.saturating_sub(removed.chars().count());
+        let prev = self.char_before(range.start);
+        let next = self.char_at(range.end);
+        let delta = Self::word_delta(prev, &removed, "", next);
+        self.word_count = (self.word_count as isize + delta).max(0) as usize;
         let start = self.text.byte_to_char(range.start);
         let end = self.text.byte_to_char(range.end);
         self.text.remove(start..end);
@@ -369,6 +445,58 @@ mod tests {
         // 缓存值与全文重扫一致
         let expected = doc.text().chars().filter(|c| !c.is_whitespace()).count();
         assert_eq!(doc.char_count(), expected);
+    }
+
+    /// 字符总数（含空白）与词数按 insert/delete 增量维护，与全量重算一致。
+    #[test]
+    fn scalar_and_word_counts_are_incremental() {
+        let mut doc = TextDocument::new("hello world");
+        assert_eq!(doc.scalar_count(), 11);
+        assert_eq!(doc.word_count(), 2);
+
+        // 空白处插入一个词
+        doc.insert(5, " big");
+        assert_eq!(doc.text(), "hello big world");
+        assert_eq!(doc.scalar_count(), 15);
+        assert_eq!(doc.word_count(), 3);
+
+        // 删除空白 + 词的一部分：'big ' 移除后 'hello' 与 'world' 分隔不变
+        let removed = doc.delete(5..9);
+        assert_eq!(removed, " big");
+        assert_eq!(doc.text(), "hello world");
+        assert_eq!(doc.word_count(), 2);
+
+        // 删除中间空格使两个词合并
+        doc.delete(5..6);
+        assert_eq!(doc.text(), "helloworld");
+        assert_eq!(doc.word_count(), 1);
+
+        // 中文按空白切分：无空白则算 1 个词
+        let mut zh = TextDocument::new("你好世界");
+        assert_eq!(zh.word_count(), 1);
+        zh.insert(12, " 再见");
+        assert_eq!(zh.word_count(), 2);
+        // 「你好世界」4 + 空格 1 + 「再见」2 = 7 个字符
+        assert_eq!(zh.scalar_count(), 7);
+
+        // 全删归零
+        let len = zh.len_bytes();
+        zh.delete(0..len);
+        assert_eq!(zh.word_count(), 0);
+        assert_eq!(zh.scalar_count(), 0);
+
+        // 反复随机编辑后与全量重算比对
+        let mut d = TextDocument::new("alpha beta gamma\ndelta");
+        d.insert(5, "  ");
+        d.insert(d.len_bytes(), " epsilon");
+        d.delete(0..6);
+        let text = d.text();
+        assert_eq!(d.scalar_count(), text.chars().count());
+        assert_eq!(
+            d.word_count(),
+            text.split_whitespace().count(),
+            "词数应与 split_whitespace 一致：{text:?}"
+        );
     }
 
     /// 越界偏移不得 panic（IME 协议 / 撤销恢复 / 陈旧选区都可能产出）。
