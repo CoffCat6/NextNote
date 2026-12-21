@@ -5,7 +5,7 @@ use gpui::{
     rgba,
 };
 
-use crate::Root;
+use crate::{Root, menu_bar};
 
 const GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
@@ -47,6 +47,8 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+Shift+M", "跳转到配对括号"),
             ("Ctrl+Shift+K", "删除行"),
             ("Ctrl+J", "合并行"),
+            ("Ctrl+K / Ctrl+U", "删除到行尾 / 行首"),
+            ("Ctrl+Enter / Ctrl+Shift+Enter", "下方 / 上方插入空行"),
             ("Ctrl+Backspace/Delete", "按词删除"),
             ("Ctrl+Shift+[ / ]", "折叠 / 展开"),
             ("Ctrl+Space", "词补全"),
@@ -80,6 +82,11 @@ const GROUPS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
 ];
+
+/// 速查页的键位标签：与菜单栏共用平台化展示（macOS 显示 ⌘）。
+fn key_label(keys: &str) -> String {
+    menu_bar::shortcut_label(Some(keys))
+}
 
 pub(super) fn open(root: &mut Root, window: &mut Window, cx: &mut gpui::Context<Root>) {
     if root.modal_open() {
@@ -138,7 +145,7 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<AnyEle
                     .child(
                         gpui::div()
                             .text_color(rgb(theme.muted))
-                            .child((*keys).to_string()),
+                            .child(key_label(keys)),
                     ),
             );
         }
@@ -198,4 +205,45 @@ pub(super) fn render(root: &Root, cx: &mut gpui::Context<Root>) -> Option<AnyEle
             .child(card)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_labels_follow_platform() {
+        let label = key_label("Ctrl+S");
+        if cfg!(target_os = "macos") {
+            assert_eq!(label, "⌘S");
+        } else {
+            assert_eq!(label, "Ctrl+S");
+        }
+        // 组合键里的每个 Ctrl+ 都要替换（"Ctrl+K / Ctrl+U" → "⌘K / ⌘U"）。
+        let combo = key_label("Ctrl+K / Ctrl+U");
+        if cfg!(target_os = "macos") {
+            assert_eq!(combo, "⌘K / ⌘U");
+        }
+    }
+
+    /// 编辑器新增的键位必须出现在速查页里，避免「加了功能但查不到键」。
+    #[test]
+    fn groups_cover_new_editing_shortcuts() {
+        let all: String = GROUPS
+            .iter()
+            .flat_map(|(_, items)| items.iter().map(|(keys, _)| *keys))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for expected in [
+            "Ctrl+Shift+/",
+            "Ctrl+Shift+M",
+            "Ctrl+J",
+            "Ctrl+K",
+            "Ctrl+U",
+            "Ctrl+Enter",
+            "Ctrl+Shift+Enter",
+        ] {
+            assert!(all.contains(expected), "速查页缺少 {expected}");
+        }
+    }
 }
