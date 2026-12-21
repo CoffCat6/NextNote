@@ -1,6 +1,3 @@
-// M0：监视器消费方（外部修改检测）随 M1 file_ops 集成，暂允许未使用
-#![allow(dead_code)]
-
 //! 文件监听信号（跨平台适配方案 D8，Batch 5）。
 //!
 //! notify 推荐后端（inotify / FSEvents / ReadDirectoryChangesW）把变更事件
@@ -76,11 +73,6 @@ pub fn epochs() -> (u64, u64) {
         ),
         None => (0, 0),
     }
-}
-
-/// 监听是否已就绪（未就绪时上层只跑轮询）。
-pub fn is_active() -> bool {
-    SIGNALS.get().is_some()
 }
 
 /// 文件（非递归） + 文件树已展开目录（非递归）的监听集合。
