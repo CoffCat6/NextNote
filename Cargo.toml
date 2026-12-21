@@ -30,3 +30,10 @@ nn-ui = { path = "crates/nn-ui" }
 # 别名（Linux 下即 ENODATA）。本地 vendor 修补（与 nextmd 同源），见
 # vendor/xattr/src/sys/mod.rs；待 gpui 依赖链升级 xattr 后移除本 patch。
 xattr = { path = "vendor/xattr" }
+
+[profile.release]
+# 发布产物默认带完整调试符号（实测 38MB）；strip 后 27.6MB。
+# 崩溃定位仍可依赖日志里的 panic 回溯（logging::install_panic_hook）。
+strip = "symbols"
+# LTO 让跨 crate 内联生效，代价是 release 构建时间变长。
+lto = "thin"

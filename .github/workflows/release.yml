@@ -1,6 +1,6 @@
 name: Release
 
-# 推送 v* tag 触发：三平台构建打包产物并附加到 GitHub Release。
+# 推送 v* tag 触发：三平台构建打包产物并创建 GitHub Release。
 # 渠道与 scripts/ 本地脚本一致（deb / rpm / AppImage / macOS .app / Windows 便携 zip）。
 
 on:
@@ -19,12 +19,24 @@ permissions:
   contents: write
 
 jobs:
-  # 打 tag 前先跑门禁：版本一致性 + fmt + clippy + 测试。任一失败则三平台打包都不启动，
-  # 避免把不一致或不可编译的提交发布出去。
+  # 打 tag 前先跑门禁：tag 与版本号一致 + 版本一致性 + fmt + clippy + 测试。
+  # 任一失败则三平台打包都不启动，避免把不一致或不可编译的提交发布出去。
   verify:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate tag matches version
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION=$(grep -m1 -E '^version[[:space:]]*=' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag '$TAG' 与 Cargo.toml 版本 '$VERSION' 不一致（应为 'v$VERSION'）"
+            exit 1
+          fi
+          echo "tag $TAG 与 Cargo.toml 版本 $VERSION 一致"
 
       - name: Install Linux build dependencies
         run: |
@@ -100,22 +112,15 @@ jobs:
       - name: Build AppImage
         run: ./scripts/package-appimage.sh
 
-      - name: Checksums (Linux)
-        run: |
-          sha256sum target/debian/*.deb \
-                    target/rpm/RPMS/x86_64/*.rpm \
-                    target/nextnote-*-x86_64.AppImage > target/SHA256SUMS-linux.txt
-
-      - name: Upload to release
-        # 手动预演（workflow_dispatch）只构建验证，不创建 Release
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: linux-packages
+          path: |
             target/debian/*.deb
             target/rpm/RPMS/x86_64/*.rpm
             target/nextnote-*-x86_64.AppImage
-            target/SHA256SUMS-linux.txt
+          if-no-files-found: error
 
   macos:
     needs: verify
@@ -132,17 +137,12 @@ jobs:
       - name: Build universal .app
         run: ./scripts/package-macos.sh
 
-      - name: Checksums (macOS)
-        run: shasum -a 256 target/NextNote-*.app.tar.gz > target/SHA256SUMS-macos.txt
-
-      - name: Upload to release
-        # 手动预演（workflow_dispatch）只构建验证，不创建 Release
-        if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
         with:
-          files: |
-            target/NextNote-*.app.tar.gz
-            target/SHA256SUMS-macos.txt
+          name: macos-app
+          path: target/NextNote-*.app.tar.gz
+          if-no-files-found: error
 
   windows:
     needs: verify
@@ -158,18 +158,97 @@ jobs:
         shell: pwsh
         run: ./scripts/package-windows.ps1
 
-      - name: Checksums (Windows)
-        shell: pwsh
-        run: |
-          Get-FileHash target/nextnote-*-windows-x64.zip -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
-            Out-File target/SHA256SUMS-windows.txt
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: target/nextnote-*-windows-x64.zip
+          if-no-files-found: error
 
-      - name: Upload to release
-        # 手动预演（workflow_dispatch）只构建验证，不创建 Release
-        if: github.event_name == 'push'
+  # 汇总三平台产物，生成 SHA256SUMS 与发布说明，再一次性创建 Release。
+  # 由单独 job 统一发布，避免三个打包 job 并发创建 Release 互相覆盖 notes。
+  publish:
+    needs: [verify, linux, macos, windows]
+    # 手动预演（workflow_dispatch）只构建产物，不创建 Release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+
+      - name: Flatten artifacts
+        run: |
+          set -euo pipefail
+          # upload-artifact 会保留 glob 的目录层级（debian/、rpm/RPMS/x86_64/），
+          # download 后仍是嵌套结构；发布前统一摊平到 dist 顶层。
+          find dist -mindepth 2 -type f -exec mv -n {} dist/ \;
+          find dist -mindepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
+          ls -la dist
+
+      - name: Verify expected artifacts
+        run: |
+          set -euo pipefail
+          fail=0
+          check() {
+            compgen -G "dist/$1" >/dev/null || { echo "::error::缺少产物 $1"; fail=1; }
+          }
+          check 'nextnote_*.deb'
+          check 'nextnote-*.rpm'
+          check 'nextnote-*-x86_64.AppImage'
+          check 'NextNote-*.app.tar.gz'
+          check 'nextnote-*-windows-x64.zip'
+          [ "$fail" = 0 ] || exit 1
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum nextnote_*.deb nextnote-*.rpm nextnote-*-x86_64.AppImage > SHA256SUMS-linux.txt)
+          (cd dist && sha256sum NextNote-*.app.tar.gz > SHA256SUMS-macos.txt)
+          (cd dist && sha256sum nextnote-*-windows-x64.zip > SHA256SUMS-windows.txt)
+          cat dist/SHA256SUMS-*.txt
+
+      - name: Extract changelog section
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -m1 -E '^version[[:space:]]*=' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          # 取 CHANGELOG 中 "## [x.y.z]" 到下一个 "## [" 之间的内容。
+          awk -v ver="$VERSION" '
+            index($0, "## [" ver "]")==1 { on=1; next }
+            on && index($0, "## [")==1 { exit }
+            on && index($0, "[")==1 && index($0, "]: ")>0 { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::CHANGELOG.md 中找不到 $VERSION 的条目"
+            exit 1
+          fi
+          {
+            echo "> [!WARNING]"
+            echo "> 本版产物**未做代码签名**：macOS 首次打开需右键「打开」或执行"
+            echo "> \`xattr -dr com.apple.quarantine NextNote.app\`；Windows 会触发 SmartScreen"
+            echo "> 提示（「更多信息」→「仍要运行」）。"
+            echo ""
+            echo "| 平台 | 产物 | 安装 |"
+            echo "|---|---|---|"
+            echo "| Linux (Debian/Ubuntu) | \`nextnote_${VERSION}-1_amd64.deb\` | \`sudo apt install ./nextnote_*.deb\` |"
+            echo "| Linux (Fedora/RHEL) | \`nextnote-${VERSION}-1.x86_64.rpm\` | \`sudo dnf install ./nextnote-*.rpm\` |"
+            echo "| Linux (通用) | \`nextnote-${VERSION}-x86_64.AppImage\` | \`chmod +x\` 后直接运行 |"
+            echo "| macOS (Universal) | \`NextNote-${VERSION}.app.tar.gz\` | 解压后打开 \`.app\` |"
+            echo "| Windows (x64) | \`nextnote-${VERSION}-windows-x64.zip\` | 解压即用（便携版）|"
+            echo ""
+            cat notes.md
+          } > release-body.md
+
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            target/nextnote-*-windows-x64.zip
-            target/SHA256SUMS-windows.txt
+          files: dist/*
+          # 手写 body 会覆盖自动生成的 notes，这里用 CHANGELOG 对应章节拼安装说明，
+          # 保证发布说明与仓库文档一致。
+          body_path: release-body.md
+          fail_on_unmatched_files: true

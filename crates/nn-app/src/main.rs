@@ -374,9 +374,58 @@ struct RecoveryPrompt {
     docs: Vec<RecoveryDoc>,
 }
 
+/// 不启动 GUI 即可处理的命令行参数。
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    /// 参数全部当作文件 / 目录路径，正常启动窗口。
+    RunFiles,
+    /// 打印版本号后退出。
+    Version,
+    /// 打印用法后退出。
+    Help,
+}
+
+/// 命令行预扫描：只看 `--version` / `--help`，其余参数原样交给打开文件逻辑。
+fn parse_cli(args: &[String]) -> CliAction {
+    for arg in args {
+        match arg.as_str() {
+            "--version" | "-V" => return CliAction::Version,
+            "--help" | "-h" => return CliAction::Help,
+            _ => {}
+        }
+    }
+    CliAction::RunFiles
+}
+
+const CLI_HELP: &str = concat!(
+    "NextNote —— 本地优先、GPU 加速的文本 / 代码编辑器\n\n",
+    "用法：nextnote [文件或目录…]\n\n",
+    "不带参数启动时恢复上次会话；带路径启动时逐个打开为标签。\n",
+    "第一个路径若为目录，则作为工作区根（侧栏文件树）。\n\n",
+    "选项：\n",
+    "  -h, --help       显示本帮助并退出\n",
+    "  -V, --version    显示版本号并退出\n\n",
+    "环境变量：\n",
+    "  NN_LANG=zh|en    界面语言\n",
+    "  NN_LOG=debug     日志级别（默认 info）\n",
+    "  NN_SELFTEST=<路径>  真实窗口自测（输出报告后退出）\n",
+);
+
 fn main() {
     nn_ui::perf::init();
-    let args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    match parse_cli(&raw_args) {
+        CliAction::Version => {
+            println!("nextnote {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        CliAction::Help => {
+            print!("{CLI_HELP}");
+            return;
+        }
+        CliAction::RunFiles => {}
+    }
+    let args: Vec<PathBuf> = raw_args.into_iter().map(PathBuf::from).collect();
     // 界面语言：优先 NN_LANG，其次 POSIX LANG（如 zh_CN.UTF-8 / en_US.UTF-8）。
     // 当前只有中文文案表完整，英文表是机制示范，切过去会看到部分键名——这是
     // 有意为之的「架构先行」状态，见 docs 里的 i18n 说明。
@@ -5164,6 +5213,22 @@ mod tests {
             vec!["secondary-s".to_string()],
             "编辑器键位不应覆盖应用级键位（重叠项：{overlaps:?}）"
         );
+    }
+
+    #[test]
+    fn cli_actions_are_recognized_before_gui_start() {
+        let arg = |s: &str| vec![s.to_string()];
+        assert_eq!(parse_cli(&[]), CliAction::RunFiles);
+        assert_eq!(parse_cli(&arg("--version")), CliAction::Version);
+        assert_eq!(parse_cli(&arg("-V")), CliAction::Version);
+        assert_eq!(parse_cli(&arg("--help")), CliAction::Help);
+        assert_eq!(parse_cli(&arg("-h")), CliAction::Help);
+        // 普通文件路径原样交给启动流程（哪怕名字里带 version 字样）。
+        assert_eq!(parse_cli(&arg("notes.txt")), CliAction::RunFiles);
+        assert_eq!(parse_cli(&arg("--version.txt")), CliAction::RunFiles);
+        // 与文件混排时也优先响应信息类参数，不打开任何窗口。
+        let mixed = vec!["a.txt".to_string(), "--help".to_string()];
+        assert_eq!(parse_cli(&mixed), CliAction::Help);
     }
 
     #[test]

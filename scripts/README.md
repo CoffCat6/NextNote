@@ -26,5 +26,7 @@
 
 ## CI
 
-- `.github/workflows/ci.yml`：三平台测试矩阵（Linux 另跑 fmt/clippy）。
-- TODO(M3)：release.yml（推送 `v*` tag 构建三平台产物并创建 GitHub Release）尚未建立。
+- `.github/workflows/ci.yml`：三平台测试矩阵（Linux 另跑 fmt/clippy）+ xvfb 真实窗口自测 + bench。
+- `.github/workflows/release.yml`：推送 `v*` tag 触发，verify 门禁（tag ↔ 版本号一致、版本一致性、
+  fmt、clippy、测试）全绿后三平台并行打包，再由 `publish` job 汇总产物、生成 `SHA256SUMS-*`
+  与发布说明并创建 GitHub Release。支持 `workflow_dispatch` 手动预演（只构建、不发布）。

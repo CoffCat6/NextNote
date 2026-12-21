@@ -2,11 +2,11 @@
 
 > 本地优先、GPU 加速的多语言文本 / 代码编辑器 —— 基于 Rust + GPUI。
 
-**当前状态：v0.1.0 功能齐备，待打 tag 发布与真实安装冒烟**。编辑器核心（行式、多语言语法高亮、
-完整 IME）、查找替换、保存链路（原子写 / 自动保存 / 崩溃恢复）、设置持久化均已可用；
-多标签、分屏、滚动条、软换行、设置面板、工具箱、minimap、Git 面板、彩虹括号、模糊命令面板等
-全部就位；六渠道打包脚本 + AppStream metainfo + 发布 workflow 已就绪（三平台 Release 与六渠道真机
-冒烟见 docs/发布清单.md）。
+**当前状态：v0.1.0 已发布**（[Releases](https://github.com/CoffCat6/NextNote/releases/tag/v0.1.0)）。
+编辑器核心（行式、多语言语法高亮、完整 IME）、查找替换、保存链路（原子写 / 自动保存 / 崩溃恢复）、
+设置持久化均已可用；多标签、分屏、滚动条、软换行、设置面板、工具箱、minimap、Git 面板、彩虹括号、
+模糊命令面板等全部就位；六渠道打包脚本 + AppStream metainfo + 发布 workflow 已就绪。
+六渠道真机冒烟的完成情况见 [docs/发布清单.md](docs/发布清单.md)。
 
 姊妹项目：[NextMD](https://github.com/CoffCat6/NextMD)（Markdown 所见即所得编辑器）。
 NextNote 复用其平台层、文件监视、主题、单行输入组件与编辑引擎，但面向不同的编辑模型（行式而非块式）。
