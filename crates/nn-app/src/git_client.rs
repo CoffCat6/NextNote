@@ -1127,6 +1127,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         run_ok(&["-C", dir.to_str().unwrap(), "init", "-q"]);
+        // revert / stash 等命令由 CliGitClient 执行、不带 -c 身份，需在仓库内配置。
+        // core.autocrlf=false 保证 Windows 上 checkout 不把 LF 改成 CRLF。
+        run_ok(&["-C", dir.to_str().unwrap(), "config", "user.email", "t@t"]);
+        run_ok(&["-C", dir.to_str().unwrap(), "config", "user.name", "t"]);
+        run_ok(&[
+            "-C",
+            dir.to_str().unwrap(),
+            "config",
+            "core.autocrlf",
+            "false",
+        ]);
         fs::write(dir.join("a.txt"), "one\n").unwrap();
         run_ok(&["-C", dir.to_str().unwrap(), "add", "-A"]);
         run_ok(&[
@@ -1174,6 +1185,16 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         run_ok(&["-C", dir.to_str().unwrap(), "init", "-q"]);
+        // revert 会创建提交，需要仓库级身份（CliGitClient 不传 -c）。
+        run_ok(&["-C", dir.to_str().unwrap(), "config", "user.email", "t@t"]);
+        run_ok(&["-C", dir.to_str().unwrap(), "config", "user.name", "t"]);
+        run_ok(&[
+            "-C",
+            dir.to_str().unwrap(),
+            "config",
+            "core.autocrlf",
+            "false",
+        ]);
         for i in 0..3 {
             fs::write(dir.join(format!("f{i}.txt")), format!("v{i}\n")).unwrap();
         }

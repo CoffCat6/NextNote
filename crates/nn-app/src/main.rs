@@ -5134,7 +5134,13 @@ mod tests {
         let chord = |kb: &KeyBinding| {
             kb.keystrokes()
                 .iter()
-                .map(|k| k.unparse())
+                .map(|k| {
+                    // secondary 在 macOS 上是 cmd-、其他平台是 ctrl-；统一成 secondary-
+                    // 再比较，避免断言随平台漂移。
+                    k.unparse()
+                        .replacen("cmd-", "secondary-", 1)
+                        .replacen("ctrl-", "secondary-", 1)
+                })
                 .collect::<Vec<_>>()
                 .join(" ")
         };
@@ -5155,7 +5161,7 @@ mod tests {
         overlaps.dedup();
         assert_eq!(
             overlaps,
-            vec!["ctrl-s".to_string()],
+            vec!["secondary-s".to_string()],
             "编辑器键位不应覆盖应用级键位（重叠项：{overlaps:?}）"
         );
     }
@@ -5277,21 +5283,18 @@ mod tests {
         use gpui::Keystroke;
         let parse = |source: &str| Keystroke::parse(source).expect("合法键位");
 
-        // 左右分屏：Ctrl + \
-        let horizontal = parse("secondary-backslash");
+        // 左右分屏：与 app_keybindings 中的绑定字符串一致（secondary-\\）
+        let horizontal = parse("secondary-\\");
         assert!(
-            horizontal.modifiers.control,
-            "secondary 在 Linux 上应解析为 control"
+            horizontal.modifiers.secondary(),
+            "secondary 应解析为保证修饰键（macOS 为 cmd，其余为 ctrl）"
         );
-        assert_eq!(
-            horizontal.key, "backslash",
-            "此断言仅记录现状：若为 backslash，则与 OS 实际发送的 \"\\\" 不匹配"
-        );
+        assert_eq!(horizontal.key, "\\");
 
-        // 上下分屏：Ctrl + Shift + \（Shift 下 keysym 变成 bar，key 是 "|"）
-        let vertical = parse("secondary-shift-backslash");
-        assert!(vertical.modifiers.control && vertical.modifiers.shift);
-        assert_eq!(vertical.key, "backslash");
+        // 上下分屏：Shift 下 keysym 变成 bar，key 是 "|"（绑定 secondary-shift-|）
+        let vertical = parse("secondary-shift-|");
+        assert!(vertical.modifiers.secondary() && vertical.modifiers.shift);
+        assert_eq!(vertical.key, "|");
     }
 
     /// 标点类快捷键同样要绑「真实 key」，不是 keysym 名称。

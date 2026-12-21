@@ -147,6 +147,8 @@ jobs:
 
       - name: Run pure-logic benchmarks
         run: |
+          # tee 与 cargo 同时启动，target/ 还不存在时 tee 会直接报错退出。
+          mkdir -p target
           cargo bench -p nn-core --bench core_bench | tee target/bench-core.txt
           cargo bench -p nn-engine --bench editor_bench | tee target/bench-engine.txt
 
