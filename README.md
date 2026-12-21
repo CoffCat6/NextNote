@@ -2,10 +2,11 @@
 
 > 本地优先、GPU 加速的多语言文本 / 代码编辑器 —— 基于 Rust + GPUI。
 
-🚧 **当前状态：M0–M3 主体完成，进入 M4（可验证性与交付）**。编辑器核心（行式、多语言语法高亮、完整 IME）、
-查找替换、保存链路（原子写 / 自动保存 / 崩溃恢复）、设置持久化已可用；
-多标签、分屏、滚动条、软换行、设置面板、12 项工具箱与右侧 minimap 均已可用；
-六渠道打包脚本就位，尚缺性能基准、日志系统与真实安装验证。
+**当前状态：v0.1.0 功能齐备，待打 tag 发布与真实安装冒烟**。编辑器核心（行式、多语言语法高亮、
+完整 IME）、查找替换、保存链路（原子写 / 自动保存 / 崩溃恢复）、设置持久化均已可用；
+多标签、分屏、滚动条、软换行、设置面板、工具箱、minimap、Git 面板、彩虹括号、模糊命令面板等
+全部就位；六渠道打包脚本 + AppStream metainfo + 发布 workflow 已就绪（三平台 Release 与六渠道真机
+冒烟见 docs/发布清单.md）。
 
 姊妹项目：[NextMD](https://github.com/CoffCat6/NextMD)（Markdown 所见即所得编辑器）。
 NextNote 复用其平台层、文件监视、主题、单行输入组件与编辑引擎，但面向不同的编辑模型（行式而非块式）。
@@ -74,7 +75,9 @@ NN_FIND=关键字 cargo run --release -p nn-app -- <文件>      # 启动即打�
 | 查找 / 折叠 / 展开 | `Ctrl+F` / `Ctrl+Shift+[` / `Ctrl+Shift+]` |
 | 全局搜索 / 多光标 / 工具箱 | `Ctrl+Shift+F` / `Ctrl+Alt+↑↓` / `Ctrl+Shift+T` |
 | 撤销 / 重做 / 全选 | `Ctrl+Z` / `Ctrl+Y` / `Ctrl+A` |
-| 注释 / 跳转行 | `Ctrl+/` / `Ctrl+G` |
+| 注释 / 块注释 / 跳转行 | `Ctrl+/` / `Ctrl+Shift+/` / `Ctrl+G` |
+| 跳转到配对括号 / 合并行 / 删除到行首尾 | `Ctrl+Shift+M` / `Ctrl+J` / `Ctrl+U` `Ctrl+K` |
+| 插入空行下方 / 上方 | `Ctrl+Enter` / `Ctrl+Shift+Enter` |
 | 选词 / 选行 / 下一个相同词 | 双击 / 三击或 `Ctrl+L` / `Ctrl+D` |
 | 加光标 / 列选择 | `Alt`（或 `Ctrl`）单击 / `Alt`（或 `Ctrl`）拖拽 |
 | 翻页 / 文档首尾 | `PageUp` `PageDown` / `Ctrl+Home` `Ctrl+End` |
@@ -98,7 +101,7 @@ GPUI 的使用被隔离在 `nn-ui` / `nn-app`。
 ## 测试
 
 ```bash
-cargo test --workspace                          # 456 个单元测试
+cargo test --workspace                          # 586 个单元测试
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo bench -p nn-engine --bench editor_bench   # 纯逻辑性能基准（光标/搜索/撤销）
