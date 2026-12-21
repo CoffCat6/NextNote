@@ -769,6 +769,42 @@ fn bracket_depths_track_nesting_per_line() {
     assert_eq!(depths, vec![0, 1, 2, 2, 1, 0]);
 }
 
+#[gpui::test]
+async fn bracket_depths_are_incremental_and_refresh_after_edit(cx: &mut TestAppContext) {
+    // 深度表按行前缀缓存：逐行查询与一次性全量计算一致；
+    // 在上方插入括号后，受影响行及之后的行深度要重算，不能沿用旧值。
+    let (mut cx, editor) = open(cx, "a {\n  b\n  c\n}\n").await;
+    let all = |cx: &VisualTestContext, editor: &gpui::Entity<CodeEditor>| {
+        let count = editor.read_with(cx, |e, _| e.doc.line_count());
+        (0..count)
+            .map(|line| editor.read_with(cx, |e, _| e.bracket_depth_at_line(line)))
+            .collect::<Vec<_>>()
+    };
+    // 顺序逐行查询（缓存只算到目标行，逐行推进）：
+    // 行 0 "a {" 起点 0，行 1/2 起点 1，行 3 "}" 起点 1，行 4（末尾空行）起点 0。
+    assert_eq!(all(&cx, &editor), vec![0, 1, 1, 1, 0]);
+    // 与全量计算交叉校验：增量结果必须和整篇扫描一致。
+    let full = editor.read_with(&cx, |e, _| super::compute_bracket_depths(&e.doc));
+    assert_eq!(full, vec![0, 1, 1, 1, 0]);
+
+    // 第 1 行行尾插入 "[" 后删掉智能配对补出的 "]"，留下未配对的 "["：
+    // 第 2 行起的行首深度应全部 +1（缓存被截断重算，不能沿用旧深度表）。
+    cx.simulate_keystrokes("down end");
+    cx.simulate_input("[");
+    cx.simulate_keystrokes("delete");
+    let text = editor.read_with(&cx, |e, _| e.text());
+    assert_eq!(text, "a {\n  b[\n  c\n}\n", "留下未配对的 [");
+    assert_eq!(all(&cx, &editor), vec![0, 1, 2, 2, 1]);
+
+    // 撤销一步：恢复智能配对补出的 "]"（"[" 与 "]" 配对，深度回到原值）。
+    cx.simulate_keystrokes("secondary-z");
+    assert_eq!(
+        editor.read_with(&cx, |e, _| e.text()),
+        "a {\n  b[]\n  c\n}\n"
+    );
+    assert_eq!(all(&cx, &editor), vec![0, 1, 1, 1, 0]);
+}
+
 fn wrap_prefs() -> super::EditorPrefs {
     super::EditorPrefs {
         word_wrap: true,

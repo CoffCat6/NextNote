@@ -486,8 +486,12 @@ pub struct CodeEditor {
     /// Minimap 行数据缓存：(文档修订号, 每行字符数)。
     /// 十万行文档逐帧重算字符数会明显拖慢渲染，故按修订号缓存。
     pub(crate) minimap_cache: std::cell::RefCell<Option<(u64, Vec<usize>)>>,
-    /// 彩虹括号：各逻辑行行首的括号嵌套深度，按修订号缓存。
-    pub(crate) bracket_depths: std::cell::RefCell<Option<(u64, Vec<u32>)>>,
+    /// 彩虹括号：各逻辑行行首的括号嵌套深度。
+    ///
+    /// 前缀有效：`depths[i]` 是第 i 行行首的深度，只保证 `0..depths.len()` 有效。
+    /// 编辑时按编辑日志把受影响起点之后的部分截掉（`truncate`），需要更深的行时
+    /// 再按行增量补算——否则每敲一个字都要整篇重扫（10MB 约 8ms）。
+    pub(crate) bracket_depths: std::cell::RefCell<Vec<u32>>,
 }
 
 impl EventEmitter<EditorEvent> for CodeEditor {}
@@ -548,7 +552,7 @@ impl CodeEditor {
             read_only: false,
             minimap_painted: std::cell::Cell::new(0),
             minimap_cache: std::cell::RefCell::new(None),
-            bracket_depths: std::cell::RefCell::new(None),
+            bracket_depths: std::cell::RefCell::new(Vec::new()),
         };
         // 光标闪烁：约 530ms 翻转可见性并重绘；编辑 / 移动时在下方钩子处复位为可见。
         editor
@@ -838,17 +842,37 @@ impl CodeEditor {
         (self.doc.scalar_count(), self.doc.word_count())
     }
 
-    /// 第 `line` 行行首的括号嵌套深度（彩虹括号用）；按文档修订号缓存。
+    /// 第 `line` 行行首的括号嵌套深度（彩虹括号用）。
+    ///
+    /// 深度表按行前缀增量构建：编辑时把受影响行之后的部分截掉
+    /// （见 `invalidate_from_edit_log`），这里只补算到 `line` 为止，
+    /// 不再整篇重扫（10MB 文档全扫约 8ms，每敲一个字都会触发）。
     pub(crate) fn bracket_depth_at_line(&self, line: usize) -> u32 {
-        let epoch = self.doc.edit_epoch();
-        let mut cache = self.bracket_depths.borrow_mut();
-        if cache.as_ref().is_none_or(|(cached, _)| *cached != epoch) {
-            *cache = Some((epoch, compute_bracket_depths(&self.doc)));
+        let mut depths = self.bracket_depths.borrow_mut();
+        if depths.is_empty() {
+            depths.push(0);
         }
-        cache
-            .as_ref()
-            .and_then(|(_, depths)| depths.get(line).copied())
-            .unwrap_or(0)
+        if line < depths.len() {
+            return depths[line];
+        }
+        // 需要补算：从已算到的最后一行（depths.len()-1）扫到目标行。
+        let mut depth = *depths.last().unwrap_or(&0);
+        let start = self.doc.line_start(depths.len() - 1);
+        let last_line = self.doc.line_count().saturating_sub(1);
+        let end = self.doc.line_end(line.min(last_line));
+        for c in self.doc.text_slice(start..end).chars() {
+            match c {
+                '(' | '[' | '{' => depth = depth.saturating_add(1),
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                '\n' => depths.push(depth),
+                _ => {}
+            }
+        }
+        // 目标行超过文档末尾（调用方越界）时补到目标下标，返回当前深度。
+        while depths.len() <= line {
+            depths.push(depth);
+        }
+        depths[line]
     }
 
     /// 当前编辑器状态快照（供 app 层统一底部状态栏读取）。
@@ -903,6 +927,7 @@ impl CodeEditor {
         self.dirty = false;
         self.hl.reset();
         self.wrap = WrapLayout::default();
+        self.bracket_depths.borrow_mut().clear();
         self.pending_scroll_line = None;
         self.scroll.set_offset(0.0);
         cx.notify();
@@ -948,6 +973,7 @@ impl CodeEditor {
         self.column_dragged = false;
         self.dirty = true;
         self.hl.reset();
+        self.bracket_depths.borrow_mut().clear();
         self.scroll.set_offset(0.0);
         self.scroll.set_max(0.0);
         cx.notify();
@@ -1004,6 +1030,7 @@ impl CodeEditor {
         if log.overflow {
             self.hl.reset();
             self.wrap.invalidate_all();
+            self.bracket_depths.borrow_mut().clear();
             // 批量编辑（超上限）：折叠锚点无法逐条平移，按文本重算时会自然失效
             return;
         }
@@ -1032,6 +1059,10 @@ impl CodeEditor {
                 .iter()
                 .map(|record| (record.first_line, record.last_line, record.line_delta)),
         );
+        // 彩虹括号深度表：受影响行及之后的行深度都可能变化，截掉重算。
+        // 截到 start_line 而不是 start_line+1：删除换行时 start_line 行首
+        // 本身可能被合并，多截一行最安全。
+        self.bracket_depths.borrow_mut().truncate(start_line);
     }
 
     // ---- 光标 / 选区 ----
@@ -3704,6 +3735,10 @@ fn context_click_selection(selection: std::ops::Range<usize>, offset: usize) -> 
 ///
 /// 仅按字符统计（不区分字符串/注释中的括号），作为彩虹括号着色的起点；
 /// 流式遍历 rope 分块，避免整文复制。返回长度 = 行数（首行深度为 0）。
+///
+/// 生产代码走 `CodeEditor::bracket_depth_at_line` 的行前缀增量路径；
+/// 全量版本只在测试里做交叉校验（增量结果必须与全量一致）。
+#[cfg(test)]
 fn compute_bracket_depths(doc: &TextDocument) -> Vec<u32> {
     let mut depths: Vec<u32> = Vec::with_capacity(doc.line_count());
     depths.push(0);
