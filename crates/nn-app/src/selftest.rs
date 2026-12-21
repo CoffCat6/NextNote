@@ -944,6 +944,54 @@ fn run_probes(
         editor.update(cx, |editor, cx| editor.set_cursor_for_test(end, cx));
     }
 
+    // 19) 新增编辑命令（真实窗口链路）：块注释 / 合并行 / 状态栏字数
+    {
+        editor.update(cx, |editor, cx| {
+            editor.replace_all_text("let x = 1;", cx);
+            editor.set_cursor_for_test(0, cx);
+        });
+        key(window, "secondary-shift-/", cx);
+        let wrapped = text(editor, cx);
+        key(window, "secondary-shift-/", cx);
+        let unwrapped = text(editor, cx);
+
+        editor.update(cx, |editor, cx| {
+            editor.replace_all_text("one\ntwo", cx);
+            editor.set_cursor_for_test(0, cx);
+        });
+        key(window, "secondary-j", cx);
+        let joined = text(editor, cx);
+        let words = editor.read(cx).status_snapshot().words;
+        probe(
+            "块注释切换 / 合并行 / 状态栏字数",
+            wrapped == "/*let x = 1;*/"
+                && unwrapped == "let x = 1;"
+                && joined == "one two"
+                && words == 2,
+            format!("wrapped={wrapped:?} unwrapped={unwrapped:?} joined={joined:?} words={words}"),
+        );
+    }
+
+    // 20) 只读模式：真实按键输入被拦下，且状态栏可读（is_read_only 为真）
+    {
+        editor.update(cx, |editor, cx| {
+            editor.replace_all_text("keep", cx);
+            editor.set_cursor_for_test(4, cx);
+            editor.set_read_only(true, cx);
+        });
+        key(window, "z", cx);
+        let readonly_text = text(editor, cx);
+        let readonly_flag = editor.read(cx).is_read_only();
+        editor.update(cx, |editor, cx| editor.set_read_only(false, cx));
+        key(window, "z", cx);
+        let after_unlock = text(editor, cx);
+        probe(
+            "只读模式拦截输入",
+            readonly_flag && readonly_text == "keep" && after_unlock == "keepz",
+            format!("readonly={readonly_flag} text={readonly_text:?} unlocked={after_unlock:?}"),
+        );
+    }
+
     probes
 }
 
